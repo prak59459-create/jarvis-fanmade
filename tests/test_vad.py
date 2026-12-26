@@ -106,14 +106,27 @@ def test_only_the_end_is_kept() -> None:
 def test_nothing_more_than_the_name() -> None:
     ears = make()
     feed(ears, (3, True))
-    # The recogniser was early: the name is not quite over.
-    ears.keep_behind_the_name(0.1)
+    # The recogniser was early: the name is not quite over. And then it echoes.
+    ears.keep_behind_the_name(-0.2)
     feed(ears, (0.3, True))
     assert ears.faint
     [(_, paused), (_, ended)] = feed(ears, (1, False))
     assert isinstance(paused, Paused)
     assert isinstance(ended, Ended)
     assert ended.faint
+
+
+def test_the_name_is_not_over_yet() -> None:
+    ears = make()
+    feed(ears, (3, True))
+    ears.keep_behind_the_name(-0.2)
+    feed(ears, (0.2, True))
+    # Nothing of it is read, and the user is still talking.
+    assert ears.in_speech
+    assert ears.length == pytest.approx(0, abs=0.05)
+    feed(ears, (1, True))
+    assert ears.length == pytest.approx(1, abs=0.05)
+    assert not ears.faint
 
 
 def test_a_request_behind_the_name() -> None:

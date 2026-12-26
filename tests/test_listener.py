@@ -269,8 +269,8 @@ async def test_the_name_in_the_middle_of_other_talk() -> None:
     await ear.hear((4, 1), (1, 0), pause=0.002)
     assert ear.heard == ["今日の予定を教えて"]
     assert ear.modes == [Mode.STANDBY, Mode.OPEN]
-    # What was said before the name is not read again.
-    assert ear.stt.read == pytest.approx([2.4, 2.4, 1.3], abs=0.2)
+    # Neither what was said before the name is read again, nor its last sound, which begins at 3 seconds.
+    assert ear.stt.read == pytest.approx([2.4, 2.4, 1.0], abs=0.1)
 
 
 async def test_nothing_but_the_name_in_the_middle_of_other_talk() -> None:

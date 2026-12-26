@@ -17,8 +17,8 @@ _VAD_DELAY = 0.1
 # The model looks at the end of the previous block too.
 _CONTEXT = 64
 _MOSTLY_LOUD = 0.25
-# The recogniser knows the name before it is over, so for so many blocks what is heard may still be the name.
-_NAME_FADES = round(0.5 / _FRAME)
+# For so many blocks after it, what is heard may still be the name in an echoing room.
+_NAME_FADES = round(0.15 / _FRAME)
 
 
 class SileroVad:
@@ -101,6 +101,8 @@ class Endpointer:
         # How many blocks sounded like speech, and how many of them were as loud as the user. The first ones
         # do not count if they still belong to the name.
         self._talk = self._loud = self._uncounted = 0
+        # For so many blocks the name goes on.
+        self._name_goes_on = 0
 
     @property
     def in_speech(self) -> bool:
@@ -121,8 +123,9 @@ class Endpointer:
         return np.concatenate(self._end_of_it(seconds))
 
     def keep_behind_the_name(self, seconds: float) -> None:
-        """The name was called so long ago. Forgets what came before; it is faint until the user goes on."""
+        """The name was over so long ago, or will be. Forgets what came before; it is faint until the user goes on."""
         self._blocks = self._end_of_it(seconds)
+        self._name_goes_on = max(0, round(-seconds / _FRAME))
         self._uncounted = _NAME_FADES
         self._talk, self._loud = self.levels.count(len(self._blocks) - _NAME_FADES)
 
@@ -141,7 +144,7 @@ class Endpointer:
         self._before.clear()
         self._blocks = []
         self._silence, self._paused, self._patience = 0.0, False, self._end_silence
-        self._talk = self._loud = self._uncounted = 0
+        self._talk = self._loud = self._uncounted = self._name_goes_on = 0
 
     def feed(self, clear: Samples, voice: Samples | None = None) -> Signal | None:
         speech = self._is_speech(clear if voice is None else voice)
@@ -159,6 +162,9 @@ class Endpointer:
             self._blocks = list(self._before)
             self._before.clear()
             return Began()
+        if self._name_goes_on:
+            self._name_goes_on -= 1
+            self._blocks.clear()
         self._blocks.append(clear)
         if speech:
             resumed = self._paused

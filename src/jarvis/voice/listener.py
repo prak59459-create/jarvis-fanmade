@@ -322,7 +322,7 @@ class Listener:
         call = name.last_call(heard.text, cut=begins < utterance.doubtful)
         if not call or not heard.times or self._is_echo(utterance, heard.text):
             return
-        called = begins + heard.times[call.end - 1]
+        called = begins + heard.times[call.end - 1] + _LAST_SOUND
         if call.doubtful and not self._endpointer.levels.stands_out(_CALL):
             utterance.doubtful = called
             return
@@ -417,6 +417,8 @@ class Listener:
 
 # The name was called in so many of the last seconds.
 _CALL = 1.6
+# The recogniser tells when the last sound of the name begins, and so long it lasts.
+_LAST_SOUND = 0.2
 
 
 def _is_speech(text: str) -> bool:
