@@ -497,7 +497,7 @@ class _Job:
             return allowed or [core._pool.here]
         may_choose = core.consent is Consent.GIVEN and core.first == HERE and not self.route.ask
         if may_choose and (core.gpu.taken or core._pool.here.crowded_out or self.route.job is Job.CODE):
-            # Nobody has to wait for the GPU, and the big models outside write far better programs.
+            # Nobody has to wait for the GPU, and the services write a long program in seconds.
             return sorted(experts, key=lambda expert: expert.id == HERE)
         return experts
 

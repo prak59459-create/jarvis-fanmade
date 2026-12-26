@@ -87,7 +87,7 @@ async def first_and_whole(pieces: AsyncGenerator[str]) -> tuple[float, float]:
     first = 0.0
     async with aclosing(pieces):
         async for piece in pieces:
-            # An empty one only means that the model is thinking.
+            # An empty one only means that the model is at work.
             if piece and not first:
                 first = time.perf_counter() - began
     return first, time.perf_counter() - began
