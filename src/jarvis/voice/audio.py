@@ -68,8 +68,12 @@ class _Devices:
             return
         for loudspeaker in self.loudspeakers:
             loudspeaker.let_go()
-        sd._terminate()
-        sd._initialize()
+        for step in (sd._terminate, sd._initialize):
+            try:
+                step()
+            except sd.PortAudioError as error:
+                # The sound service of Windows may be down for a moment. The next time it may work.
+                log.warning("the devices can't be looked for: %s", error)
         for loudspeaker in self.loudspeakers:
             loudspeaker.open()
 

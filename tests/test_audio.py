@@ -32,14 +32,21 @@ class PortAudio(ModuleType):
         self.default = SimpleNamespace(hostapi=0)
         self.open: list[Stream] = []
         self.starts = 0
+        self.running = self.broken = False
         self._initialize()
 
     def _initialize(self) -> None:
+        if self.broken:
+            raise self.PortAudioError("no sound service")
+        self.running = True
         self.starts += 1
         self._known = [{**device, "index": n, "hostapi": 0} for n, device in enumerate(self.plugged)]
 
     def _terminate(self) -> None:
         assert not self.open, "PortAudio must not be shut down under a stream"
+        if not self.running:
+            raise self.PortAudioError("not initialized")
+        self.running, self._known = False, []
 
     def query_devices(self) -> list[dict[str, Any]]:
         return self._known
@@ -146,6 +153,27 @@ async def test_a_microphone_that_is_plugged_in_later(setting: Setting) -> None:
         await waiting
     loudspeaker.close()
     assert not port.open
+
+
+async def test_the_sound_service_may_be_down_for_a_while(setting: Setting) -> None:
+    port, audio = setting(MIC, SPEAKER)
+    loudspeaker = audio.Loudspeaker()
+    async with aclosing(audio.Microphone().frames()) as frames:
+        waiting = asyncio.ensure_future(anext(frames))
+        await asyncio.sleep(0.01)
+        port.broken = True
+        for device in (MIC, SPEAKER):
+            port.pull_out(device)
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        assert not port.running
+        port.broken = False
+        port.plugged += [MIC, SPEAKER]
+        while len(port.open) < 2:
+            await asyncio.sleep(0.01)
+        port.open[-1].record()
+        await waiting
+    loudspeaker.close()
 
 
 async def test_nothing_is_cut_off_to_look_for_a_microphone(setting: Setting) -> None:
