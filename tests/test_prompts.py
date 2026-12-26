@@ -54,6 +54,28 @@ def test_the_clock_is_last_here_and_first_outside() -> None:
     assert outside[-1]["content"] == "今日は何の日"
 
 
+def test_notes_come_before_the_answer_to_a_sum() -> None:
+    turn = Turn(1, "17かける23は", at=NOW)
+    system, asked = prompts.for_expert_here(turn, web=True, notes=True)
+    assert "\n途中: " in system["content"]
+    assert "「最新の情報が必要です。」とだけ答えます" in system["content"]
+    assert asked["content"].endswith("（現在の日時: 2026年12月26日 土曜日 15時20分）")
+    alone = prompts.for_expert_here(turn, notes=True)[0]["content"]
+    assert "とだけ答えます" not in alone
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["途中: 17×23=391\n答え: 391です。", "途中：…\n\n**答え：** 391です。", "17×23=391 答え:391です。"],
+)
+def test_where_the_notes_end(text: str) -> None:
+    end = prompts.NOTES_END.search(text)
+    assert end
+    assert text[end.end() :] == "391です。"
+    # What follows has not arrived yet.
+    assert not prompts.NOTES_END.search(text.removesuffix("391です。"))
+
+
 def test_what_the_expert_is_told_about_the_web() -> None:
     turn = Turn(1, "天気は", at=NOW)
     hands_over = prompts.for_expert_here(turn, web=True)[0]["content"]

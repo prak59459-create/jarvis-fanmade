@@ -48,7 +48,6 @@ class Model:
     def __init__(self) -> None:
         self.scripts: list[list[Any]] = []
         self.asked: list[list[dict[str, str]]] = []
-        self.thought: list[bool] = []
         self.room: list[int] = []
         self.cut_short = False
 
@@ -57,12 +56,10 @@ class Model:
         messages: Sequence[dict[str, str]],
         *,
         max_tokens: int,
-        think: bool = False,
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         self.asked.append(list(messages))
-        self.thought.append(think)
         self.room.append(max_tokens)
         for step in self.scripts.pop(0):
             if step is DELIVERED:
@@ -364,7 +361,7 @@ async def test_long_work_is_mentioned_once() -> None:
 
 
 async def test_stop_ends_the_work(table: Table) -> None:
-    table.expert.scripts = [[DELIVERED, "始めます。", 5.0, "言わないはず。"]]
+    table.expert.scripts = [[DELIVERED, "答え: 始めます。", 5.0, "言わないはず。"]]
     await table.say("17かける23は？")
     await asyncio.sleep(0.01)
     await table.say("ストップ")
@@ -938,14 +935,26 @@ async def test_stop_ends_what_goes_on_outside(cloud: Cloud) -> None:
     assert table.core.state is State.IDLE
 
 
-async def test_sums_are_thought_about(cloud: Cloud) -> None:
+async def test_sums_are_worked_out_before_they_are_answered() -> None:
     table = Table()
-    table.expert.scripts = [[DELIVERED, "", "", "九千八百五十六円です。"], [DELIVERED, "北岳です。"]]
-    await table.say("12800円の3割引に消費税10パーセントでいくら")
-    await table.quiet()
-    await table.say("日本で二番目に高い山は")
-    await table.quiet()
-    assert table.expert.thought == [True, False]
+    notes = [
+        "途中: 12800 * 0.7 = 8960、",
+        "8960 * 1.1 = 9856\n答",
+        "え:",
+        " ",
+        "9856円です。",
+        "税込みです。",
+    ]
+    table.expert.scripts = [[DELIVERED, *notes], [DELIVERED, "391です。"], [DELIVERED, "北岳です。"]]
+    for question in ("12800円の3割引に消費税10パーセントでいくら", "17かける23は", "日本で二番目に高い山は"):
+        await table.say(question)
+        await table.quiet()
+    # The notes are not told, not even to the expert itself in the next turn; and it can do without them.
+    said = [text for source, text in table.heard if source is Source.EXPERT]
+    assert said == ["9856円です。", "税込みです。", "391です。", "北岳です。"]
+    sums, sum_, fact = table.expert.asked
+    assert ["途中: " in asked[0]["content"] for asked in (sums, sum_, fact)] == [True, True, False]
+    assert sum_[2]["content"] == "9856円です。税込みです。"
 
 
 async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -> None:
@@ -960,6 +969,16 @@ async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -
     await table.quiet()
     asked = [m["content"] for m in cloud.asked(GROQ)[0]["messages"][1:]]
     assert asked == ["二つ目の話をして", long, "三つ目の話をして", "短い話です。", "どの話が一番いい"]
+
+
+async def test_the_clock_that_comes_with_a_question_is_not_repeated() -> None:
+    table = Table()
+    clock = ["（", "現在の日時: 2026年", "12月26日 土曜日", " 8時56分", "）"]
+    table.expert.scripts = [[DELIVERED, "利益は100円（税別）です。", *clock]]
+    await table.say("原価800円で定価が900円だと利益はいくら")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "利益は100円（税別）です。")
+    assert table.core.conversation.last_reply() == "利益は100円（税別）です。"
 
 
 async def test_thinking_for_too_long_is_too_slow_only_if_somebody_else_can_answer(cloud: Cloud) -> None:

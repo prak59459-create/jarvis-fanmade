@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from .model import Message, ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from .text import BracketFilter
 
 log = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ class CloudModel:
         self.cut_short = False
         began = time.perf_counter()
         body = _body(self.provider, self.name, messages, max_tokens, think, search)
-        marks = _SourceMarks()
+        marks = BracketFilter(_SOURCE_MARK, "【】")
         try:
             async with self._http.stream(
                 "POST", "/chat/completions", json=body, extensions={"trace": trace}
@@ -296,27 +297,8 @@ def _note_pages(receipt: Receipt, delta: dict[str, Any]) -> None:
 _NO_SPACE = "\u200b"
 
 
-class _SourceMarks:
-    """Takes marks like 【0†L4-L7】 out of an answer, even when they arrive in several pieces."""
-
-    _MARK = re.compile(r"\s?【[^】]*†[^】]*】")
-    _LONGEST = 60
-
-    def __init__(self) -> None:
-        self._held = ""
-
-    def without(self, piece: str) -> str:
-        text = self._MARK.sub("", self._held + piece)
-        at = text.rfind("【")
-        if at < 0 or "】" in text[at:] or len(text) - at > self._LONGEST:
-            self._held = ""
-            return text
-        self._held = text[at:]
-        return text[:at]
-
-    def rest(self) -> str:
-        rest, self._held = self._held, ""
-        return rest
+# Like 【0†L4-L7】.
+_SOURCE_MARK = re.compile(r"\s?【[^】]*†[^】]*】")
 
 
 def _refused(answer: httpx.Response, body: bytes) -> ModelError:

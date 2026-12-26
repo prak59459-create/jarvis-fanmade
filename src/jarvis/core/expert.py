@@ -14,6 +14,7 @@ from .cloud import WebPage
 from .conversation import Turn
 from .model import Message, Model, ModelError, ModelTooSlow
 from .router import Job
+from .text import BracketFilter
 
 HERE = "local"
 
@@ -103,18 +104,21 @@ class LocalExpert:
         return self.model.cut_short
 
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
-        think = task.job is Job.REASON
+        notes = task.job is Job.REASON
         pieces = self.model.stream(
-            prompts.for_expert_here(task.turn, task.past, web=task.web),
-            # Thoughts count as part of the answer.
-            max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
-            think=think,
+            prompts.for_expert_here(task.turn, task.past, web=task.web, notes=notes),
+            max_tokens=longest(task.job, self._max_tokens),
             on_delivered=on_delivered,
         )
+        if notes:
+            pieces = _after_the_notes(pieces)
         start = self._patience if task.replaceable else math.inf
+        clock = BracketFilter(prompts.CLOCK, "（）")
         async with aclosing(in_time(pieces, self._timeout, start)) as timed:
             async for piece in timed:
-                yield piece
+                yield clock.without(piece)
+        if rest := clock.rest():
+            yield rest
 
     async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
         pieces = self.model.stream(messages, max_tokens=self._max_tokens)
@@ -123,12 +127,26 @@ class LocalExpert:
                 yield piece
 
 
-_THOUGHTS = 2000
-
-
 def longest(job: Job, usual: int) -> int:
     """How many tokens an answer may have. A program is longer than anything that is read aloud."""
     return usual * 4 if job is Job.CODE else usual
+
+
+async def _after_the_notes(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]:
+    """Only the answer itself. While the expert notes down how it gets there, the pieces are empty."""
+    notes = ""
+    answers = False
+    async with aclosing(pieces):
+        async for piece in pieces:
+            if not answers:
+                notes += piece
+                if end := prompts.NOTES_END.search(notes):
+                    answers = True
+                    piece = notes[end.end() :]
+            yield piece if answers else ""
+    if not answers:
+        # It has answered in a way of its own.
+        yield notes
 
 
 async def in_time(
@@ -137,7 +155,7 @@ async def in_time(
     """The same pieces, or an error when it takes too long.
 
     That is when nothing at all comes for the time of `silence`, or when the
-    first word has not come within `start`, even if the model is still thinking.
+    first word has not come within `start`, even if there are signs of life.
     """
     due = time.monotonic() + start
     async with aclosing(pieces):

@@ -33,8 +33,23 @@ _PERSON = """あなたは「JARVIS（ジャービス）」という名前の、�
 """
 # The clock goes last where the model is on this computer: what stays the same from turn to turn is read
 # from its cache. The big models on the internet like to repeat it when it is part of the question.
-_CLOCK_LAST = "正しい現在の日時が、発言の後ろの（）の中に毎回付いています。"
+_CLOCK_LAST = "現在の日時は、相手の発言の後ろの（）に、参考として付いています。答えには付けません。"
 _CLOCK_FIRST = "現在の日時は、{}です。"
+
+# Sums go wrong if the answer comes at once, and the models' own way of thinking takes hundreds of words for
+# each of them. So they note down the way to the answer first, and only what follows is the answer.
+_NOTES_FIRST = f"""あなたは「JARVIS（ジャービス）」という名前の、持ち主を支える音声アシスタントです。計算や推理の質問に、次の形で答えます。
+
+途中: 式や筋道を短く書きます。持ち主には見えません。
+答え: 結論を最初に言い、3文以内の丁寧な話し言葉で伝えます。箇条書きや記号の飾りは使いません。
+
+- {_CLOCK_LAST}
+"""
+NOTES_END = re.compile(r"答え[\s*]{0,3}[:：][\s*]*(?=[^\s*])")
+_NOTES_HAND_OVER = (
+    f"- 今の値段や天気のように、最新の情報がないと答えられないときは「{_NEEDS_THE_WEB}」とだけ答えます。"
+)
+_NOTES_ALONE = "- 最新の情報が必要なときや、分からないときは、そう伝えます。"
 
 _HANDS_OVER = f"""
 今の情報が要る質問:
@@ -69,19 +84,29 @@ _PUT_TOGETHER = """同じ質問に、別々のAIが答えました。その答�
 _WEEKDAYS = "月火水木金土日"
 
 
+# Some models repeat it at the end of their answer all the same.
+CLOCK = re.compile(r"\s*（現在の日時[^）]*）")
+
+
 def gives_up(sentence: str) -> bool:
     """Whether the first sentence of an answer says that this can't be known without the web."""
     return bool(_GIVES_UP.search(sentence)) and not _CANT_DO.search(sentence)
 
 
-def for_expert_here(turn: Turn, past: Iterable[Turn] = (), *, web: bool = False) -> list[Message]:
+def for_expert_here(
+    turn: Turn, past: Iterable[Turn] = (), *, web: bool = False, notes: bool = False
+) -> list[Message]:
     """What the expert on this computer gets to read: its part, what was said before, and the question.
 
     `web`: somebody else can look it up, if the expert says that it takes that.
+    `notes`: it notes down the way to the answer first, up to NOTES_END.
     """
     *before, asked = messages(past, turn)
     asked = {"role": "user", "content": f"{asked['content']}\n\n（現在の日時: {_clock(turn)}）"}
-    return [_part(_CLOCK_LAST, web=web), *before, asked]
+    part = _part(_CLOCK_LAST, web=web)
+    if notes:
+        part = {"role": "system", "content": _NOTES_FIRST + (_NOTES_HAND_OVER if web else _NOTES_ALONE)}
+    return [part, *before, asked]
 
 
 def for_expert_outside(

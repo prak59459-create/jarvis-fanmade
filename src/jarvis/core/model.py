@@ -32,12 +32,11 @@ class Model(Protocol):
         messages: Sequence[Message],
         *,
         max_tokens: int,
-        think: bool = False,
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         """The answer piece by piece.
 
         `on_delivered` is called once the model has the whole request. An empty
-        piece is a sign of life from a model that is still thinking.
+        piece is a sign of life from a model that has nothing to show yet.
         """
         ...

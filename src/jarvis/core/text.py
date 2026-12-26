@@ -79,6 +79,32 @@ class SentenceSplitter:
         return None
 
 
+class BracketFilter:
+    """Takes notes in brackets out of an answer, even when they arrive in several pieces."""
+
+    _LONGEST = 60
+
+    def __init__(self, note: re.Pattern[str], brackets: str) -> None:
+        self._note = note
+        self._open, self._close = brackets[0], brackets[1]
+        self._held = ""
+
+    def without(self, piece: str) -> str:
+        """What can be passed on by now."""
+        text = self._note.sub("", self._held + piece)
+        at = text.rfind(self._open)
+        if at < 0 or self._close in text[at:] or len(text) - at > self._LONGEST:
+            self._held = ""
+            return text
+        self._held = text[at:]
+        return text[:at]
+
+    def rest(self) -> str:
+        """What was held back until the end but was no such note."""
+        rest, self._held = self._held, ""
+        return rest
+
+
 def cut(text: str) -> list[Segment]:
     """A text that is there in full, as sentences."""
     splitter = SentenceSplitter()
