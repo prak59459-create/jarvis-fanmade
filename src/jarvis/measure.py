@@ -82,10 +82,12 @@ async def timed(work: Awaitable[Any]) -> float:
 
 
 async def first_and_whole(pieces: AsyncGenerator[str]) -> tuple[float, float]:
-    """Seconds until the first piece of an answer and until all of it."""
+    """Seconds until the first word of an answer and until all of it."""
     began = time.perf_counter()
     first = 0.0
     async with aclosing(pieces):
-        async for _ in pieces:
-            first = first or time.perf_counter() - began
+        async for piece in pieces:
+            # An empty one only means that the model is thinking.
+            if piece and not first:
+                first = time.perf_counter() - began
     return first, time.perf_counter() - began

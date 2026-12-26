@@ -56,6 +56,7 @@ EXPERT_FAILED = "すみません。うまく答えを作れませんでした。
 _MAY_I_ASK = "手元のモデルでは答えられませんでした。{}に聞いてもよろしいですか。"
 _I_ASK = "{}に聞いてみます。"
 _INSTEAD = "お答えがなかったので、代わりに{}で答えます。"
+_LOOKS_UP_INSTEAD = "{}では調べられないので、{}で調べます。"
 _ONLY_ONE = "答えたのは、{}だけでした。"
 _NOT_THERE = "{}は今は使えないので、手元のモデルで答えます。"
 _FROM_NOW_ON = "はい、これからは{}で答えます。"
@@ -78,6 +79,10 @@ def i_ask(who: str) -> str:
 
 def instead(who: str) -> str:
     return _INSTEAD.format(who)
+
+
+def looks_up_instead(wanted: str, who: str) -> str:
+    return _LOOKS_UP_INSTEAD.format(wanted, who)
 
 
 def only_one(who: str) -> str:

@@ -291,6 +291,8 @@ class Core:
         if expert is None:
             return instant.ASKING_EVERYBODY
         if expert.search:
+            if wanted and expert.id not in wanted and Switch.CLOUD not in wanted:
+                return instant.looks_up_instead(self._pool.spoken(wanted[0]), expert.spoken)
             return instant.starting(Work.SEARCH)
         if not wanted or expert.id == HERE:
             absent = wanted and HERE not in wanted

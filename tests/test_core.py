@@ -934,6 +934,18 @@ async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -
     assert asked == ["二つ目の話をして", long, "三つ目の話をして", "短い話です。", "どの話が一番いい"]
 
 
+async def test_whoever_is_named_but_can_not_search_is_replaced_openly(cloud: Cloud) -> None:
+    table = Table()
+    cloud.has_key(GEMINI)
+    ready(cloud, table)
+    await table.say("ジェミニで今日の東京の天気を調べて")
+    await table.quiet()
+    assert table.heard[0] == (Source.INSTANT, "ジェミニでは調べられないので、グロックで調べます。")
+    await table.say("グロックで明日の東京の天気を調べて")
+    await table.quiet()
+    assert table.heard[0][1] in ("はい、お調べします。", "調べてみます。")
+
+
 async def test_what_was_said_last_goes_along_however_long_it_is(cloud: Cloud) -> None:
     table = Table()
     program = "```\n" + "print(1)\n" * 2000 + "```"

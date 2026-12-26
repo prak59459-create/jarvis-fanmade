@@ -208,6 +208,24 @@ async def test_another_model_on_the_gpu(
     assert freed == ["big", "small", "other"]
 
 
+async def test_a_model_that_does_not_load_is_not_kept(
+    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def answer(request: dict[str, Any]) -> Any:
+        if request["model"] == "broken":
+            return 500, {"error": "not enough memory"}
+        # Nobody has downloaded the model from the settings.
+        return (404, {"error": "none"}) if request["model"] == "big" else chat(request)
+
+    ollama.routes |= {"POST /api/chat": answer, "POST /api/show": lambda request: {}}
+    lines = await converse(monkeypatch, capsys, cloud, "/model broken", "/model", "/model other", "/model")
+    assert "[!] broken を読み込めません: broken: 500 not enough memory" in lines
+    assert [line for line in lines if line.startswith("手元のモデル: ")] == [
+        "手元のモデル: big",
+        "手元のモデル: other",
+    ]
+
+
 async def test_the_user_is_told_when_the_gpu_is_full(
     ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

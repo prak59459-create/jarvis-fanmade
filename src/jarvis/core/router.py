@@ -153,7 +153,8 @@ _TOGETHER = (
     r"(?:みんな|全員|両方|それぞれ|いろんな|いろいろな|複数の|いくつかの|全部の|すべての|二つの|三つの|2つの|3つの)"
     r"(?:ai|エーアイ|モデル|人工知能)?"
 )
-_WHO = rf"(?:(?:{_ANY}){_AI}(?:(?:と|や|、|,)(?:{_ANY}){_AI})*|{_TOGETHER})"
+_BY_NAME = rf"(?:{_ANY}){_AI}(?:(?:と|や|、|,)(?:{_ANY}){_AI})*"
+_WHO = rf"(?:{_BY_NAME}|{_TOGETHER})"
 _ASK = r"(?:聞い|きい|訊い|尋ね|質問し|相談し|頼ん|お願いし|答えさせ|考えさせ|調べさせ|書かせ)"
 _PLEASE = r"(?:てみて|てきて|といて|ておいて|て)(?:ください|下さい|くれる|くれない|ほしい|欲しい|もらえる|もらって|ね|よ)?"
 # 「ジェミニに聞いて、空はなぜ青いの」, 「空はなぜ青いのかジェミニに聞いて」, 「ジェミニで俳句を作って」
@@ -174,6 +175,12 @@ _HAD_DONE_BY = re.compile(
     re.I,
 )
 _DONE_BY = re.compile(rf"^(?P<who>{_WHO})(?:で|を使って)(?:も)?[、,\s]*(?P<what>.+)$", re.I)
+# 「ジェミニはどう思う」, 「グロックの意見も聞きたい」
+_WHAT_ABOUT = re.compile(
+    rf"^(?P<who>{_BY_NAME})(?:(?:は|なら|だったら|だと)[、,\s]*(?=(?:どう|何て|なんて|何と|なんと)(?:思|考え|答え|言|見|感じ))"
+    r"|の(?=(?:意見|考え|見解|答え)(?:は|も|を|が)))(?P<what>.{1,20}?)[。!?]*$",
+    re.I,
+)
 
 # 「調べて」 alone: what was asked before is meant.
 _JUST_LOOK_UP = re.compile(
@@ -208,7 +215,7 @@ def route(text: str) -> Route:
     text = unicodedata.normalize("NFKC", text).strip()
     if _JUST_LOOK_UP.match(text):
         return Route("", Job.SEARCH)
-    for pattern in (_ASKED_FIRST, _ASKED_BETWEEN, _HAD_DONE_BY, _DONE_BY, _ASKED_LAST):
+    for pattern in (_ASKED_FIRST, _ASKED_BETWEEN, _HAD_DONE_BY, _DONE_BY, _WHAT_ABOUT, _ASKED_LAST):
         if found := pattern.match(text):
             what = _JUST_ANSWER.sub("", found["what"].strip("、。, "))
             who = _who(found["who"])

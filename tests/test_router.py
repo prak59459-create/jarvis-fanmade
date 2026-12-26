@@ -29,6 +29,11 @@ def test_requests_go_where_they_belong(file: str) -> None:
         ("田中さんに聞いて", (), "田中さんに聞いて", Job.TALK),
         ("クラウドで二次方程式を解いて", ("cloud",), "二次方程式を解いて", Job.REASON),
         ("Geminiに聞いて", ("gemini",), "", Job.TALK),
+        ("ジェミニはどう思う？", ("gemini",), "どう思う", Job.TALK),
+        ("グロックならどう答えるかな", ("groq",), "どう答えるかな", Job.TALK),
+        ("ジェミニの意見も聞きたい", ("gemini",), "意見も聞きたい", Job.TALK),
+        ("クラウドはどう使うの", (), "クラウドはどう使うの", Job.TALK),
+        ("みんなはどう思うかな", (), "みんなはどう思うかな", Job.TALK),
         ("明日の天気", (), "明日の天気", Job.SEARCH),
     ],
 )

@@ -5,7 +5,7 @@ import logging
 import math
 import time
 from collections.abc import Coroutine
-from contextlib import AsyncExitStack, aclosing
+from contextlib import AsyncExitStack, aclosing, suppress
 from typing import Any
 
 from . import config as settings
@@ -268,9 +268,11 @@ class App:
             self._pool.here.model = self._expert_model = model
             core.prefer(HERE)
             began = time.perf_counter()
-            await before.unload()
+            with suppress(ModelMissing):
+                await before.unload()
             await model.load()
         except ModelError as error:
+            self._pool.here.model = self._expert_model = before
             self._tell(f"{name} を読み込めません: {error}")
             return
         self._console.note(f"{name} に切り替えました（{time.perf_counter() - began:.1f} 秒）。")

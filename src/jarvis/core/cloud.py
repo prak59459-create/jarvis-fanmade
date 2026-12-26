@@ -160,7 +160,7 @@ class CloudModel:
                         delta = choice.get("delta") or {}
                         self.cut_short |= choice.get("finish_reason") == "length"
                         _note_pages(receipt, delta)
-                        piece = marks.without(delta.get("content") or "")
+                        piece = marks.without((delta.get("content") or "").replace(_NO_SPACE, ""))
                         if piece and not receipt.first_piece:
                             receipt.first_piece = time.perf_counter() - began
                         yield piece
@@ -272,6 +272,10 @@ def _note_pages(receipt: Receipt, delta: dict[str, Any]) -> None:
     for page in found:
         if page.url.startswith("http") and all(page.url != known.url for known in receipt.pages):
             receipt.pages.append(page)
+
+
+# Groq puts one in front of its source marks.
+_NO_SPACE = "\u200b"
 
 
 class _SourceMarks:
