@@ -273,6 +273,23 @@ async def test_the_name_in_the_middle_of_other_talk() -> None:
     assert ear.stt.read == pytest.approx([2.4, 2.4, 1.0], abs=0.1)
 
 
+async def test_the_name_tells_how_loud_the_user_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    ear = Ear(Mode.STANDBY)
+    ear.stt.texts = ["次のニュースです", "ニュースですジャービス", "今日の予定を教えて"]
+    looked_at: list[float] = []
+    monkeypatch.setattr(ear.listener._endpointer.levels, "single_out", looked_at.append)
+    await ear.hear((4, 1), (1, 0), pause=0.002)
+    # Not what was said before it, which may have come from a television.
+    assert looked_at == [pytest.approx(0.5, abs=0.1)]
+
+
+async def test_a_television_that_goes_on_after_the_name() -> None:
+    ear = Ear(Mode.STANDBY)
+    ear.stt.texts, ear.stt.few_words = ["次のニュースです"], "ジャービス"
+    await ear.hear((25, 0.1), (0.7, 0), (0.8, 1), (0.3, 0), (3, 0.15), (1, 0))
+    assert ear.heard == [NAME]
+
+
 async def test_nothing_but_the_name_in_the_middle_of_other_talk() -> None:
     ear = Ear(Mode.STANDBY)
     ear.stt.texts = ["次のニュースです", "ニュースですジャービス", ""]

@@ -123,7 +123,10 @@ class Endpointer:
         return np.concatenate(self._end_of_it(seconds))
 
     def keep_behind_the_name(self, seconds: float) -> None:
-        """The name was over so long ago, or will be. Forgets what came before; it is faint until the user goes on."""
+        """The name was over so long ago, or will be; it is faint until the user goes on.
+
+        What came before is forgotten.
+        """
         self._blocks = self._end_of_it(seconds)
         self._name_goes_on = max(0, round(-seconds / _FRAME))
         self._uncounted = _NAME_FADES
@@ -204,9 +207,9 @@ class Levels:
     _LOUD = 0.8
     # The user has to be so many dB louder than the others to be told from them, or than a television.
     _APART, _APART_FROM_TV = 12.0, 6.0
-    # So much quieter than their call the user may begin to talk. If there is a television that is not much
-    # quieter than that, the line is drawn half way.
-    _QUIETER = 10.0
+    # So much quieter than their call the user may begin to talk, and even more if they are still so much
+    # louder than the others. If there is a television that is hardly quieter, the line is drawn half way.
+    _QUIETER, _AT_MOST, _CLEARLY_LOUDER = 10.0, 15.0, 6.0
     # They may go on more quietly, as long as they are this much louder than the others.
     _FADING, _STILL_LOUDER = 3.0, 1.0
     # How much louder than the television somebody is taken to be who has clapped, and for how long they
@@ -281,7 +284,8 @@ class Levels:
         if user is not None:
             apart = user - others
             if apart > (self._APART_FROM_TV if television else self._APART):
-                self.begins = user - (min(self._QUIETER, apart / 2) if television else self._QUIETER)
+                quieter = max(apart / 2 if television else self._QUIETER, apart - self._CLEARLY_LOUDER)
+                self.begins = user - min(quieter, self._AT_MOST)
                 self.goes_on = min(others + self._STILL_LOUDER, self.begins - self._FADING)
         elif television and not seconds:
             self.begins, self.goes_on = others + self._LOUDER, others + self._STILL_LOUDER

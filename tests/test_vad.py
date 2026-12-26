@@ -184,6 +184,18 @@ def test_in_a_quiet_room_the_user_may_walk_away() -> None:
     assert note(levels, -50, 1) == "user"
 
 
+@pytest.mark.parametrize("before", [30, 8])
+def test_the_louder_the_call_the_quieter_the_user_may_get(before: float) -> None:
+    levels = Levels()
+    note(levels, -50, before)
+    note(levels, -26, 1.6)
+    levels.single_out(1.6)
+    # The last words of a long sentence are much quieter than the name in front of it.
+    assert note(levels, -40, 1) == "user"
+    assert note(levels, -43, 1) == "perhaps"
+    assert note(levels, -50, 1) == "other"
+
+
 def test_who_has_talked_before_may_call_in_a_louder_voice() -> None:
     levels = Levels()
     note(levels, -38, 8)

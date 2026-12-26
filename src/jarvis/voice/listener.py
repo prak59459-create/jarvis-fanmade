@@ -35,6 +35,16 @@ _SILENCE_AFTER_THE_NAME = 0.8
 _SEARCHED = 2.4
 _SEARCH_EVERY = 0.6
 
+# The recogniser tells when the last sound of the name begins. So long it lasts, and for so long before it
+# nothing is heard but the name.
+_LAST_SOUND = 0.2
+_BEFORE_IT = 0.5
+
+# If all that is known is that the name has come up, it was called in so many of the last seconds.
+_CALL = 1.6
+# Somebody may have gone on so long before that is noticed.
+_LEAD_IN = 0.2
+
 # JARVIS lowers its voice when somebody starts to talk, and stops when it turns out to be more than a word.
 _LOWERED = 0.3
 _MORE_THAN_A_WORD = 1.2
@@ -298,7 +308,11 @@ class Listener:
         if self._mode is Mode.STANDBY:
             if not self._is_call(utterance, text):
                 return text
-            self._wake(utterance)
+            self._wake(utterance, _CALL)
+            if self._asked(text) == name.NAME:
+                # A television may go on, but only the user can say what this is about.
+                utterance.picked_out = True
+                self._endpointer.keep_behind_the_name(_LEAD_IN)
         if utterance.picked_out and not _is_speech(text):
             text = name.NAME
         found = instant.match(text)
@@ -322,20 +336,21 @@ class Listener:
         call = name.last_call(heard.text, cut=begins < utterance.doubtful)
         if not call or not heard.times or self._is_echo(utterance, heard.text):
             return
-        called = begins + heard.times[call.end - 1] + _LAST_SOUND
-        if call.doubtful and not self._endpointer.levels.stands_out(_CALL):
-            utterance.doubtful = called
+        last_sound = begins + heard.times[call.end - 1]
+        ago = self._endpointer.length - last_sound
+        if call.doubtful and not self._endpointer.levels.stands_out(ago + _BEFORE_IT):
+            utterance.doubtful = last_sound
             return
         utterance.picked_out = True
-        self._wake(utterance)
-        self._endpointer.keep_behind_the_name(self._endpointer.length - called)
+        self._wake(utterance, ago + _BEFORE_IT)
+        self._endpointer.keep_behind_the_name(ago - _LAST_SOUND)
 
     async def _take(self, utterance: _Utterance, sound: Samples, stopped: float) -> None:
         """Passes on what was said, if it was said to JARVIS."""
         try:
             text = await utterance.draft if utterance.draft else await self._text_of(sound)
             if self._mode is Mode.STANDBY and self._is_call(utterance, text):
-                self._wake(utterance)
+                self._wake(utterance, _CALL)
             if utterance.picked_out and not _is_speech(text):
                 text = name.NAME
             if self._mode is not Mode.OPEN or not _is_speech(text) or self._is_echo(utterance, text):
@@ -387,8 +402,9 @@ class Listener:
         same = difflib.SequenceMatcher(None, text, saying, autojunk=False).get_matching_blocks()
         return sum(part.size for part in same if part.size > 1) >= _ECHO * max(2, len(text))
 
-    def _wake(self, utterance: _Utterance) -> None:
-        self._endpointer.levels.single_out(_CALL)
+    def _wake(self, utterance: _Utterance, seconds: float) -> None:
+        """Somebody has called JARVIS in the last seconds."""
+        self._endpointer.levels.single_out(seconds)
         self._change(Mode.OPEN)
         utterance.silence(self._room)
 
@@ -413,12 +429,6 @@ class Listener:
             self._utterance.over()
             self._utterance = None
         self._room.turn(1)
-
-
-# The name was called in so many of the last seconds.
-_CALL = 1.6
-# The recogniser tells when the last sound of the name begins, and so long it lasts.
-_LAST_SOUND = 0.2
 
 
 def _is_speech(text: str) -> bool:
