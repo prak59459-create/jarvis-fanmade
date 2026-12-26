@@ -949,6 +949,19 @@ async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -
     assert asked == ["二つ目の話をして", long, "三つ目の話をして", "短い話です。", "どの話が一番いい"]
 
 
+async def test_thinking_for_too_long_is_too_slow_only_if_somebody_else_can_answer(cloud: Cloud) -> None:
+    thoughts = [step for _ in range(12) for step in ("", 0.01)]
+    table = Table(patience=0.05)
+    table.expert.scripts = [[DELIVERED, *thoughts, "391です。"], [DELIVERED, *thoughts, "391です。"]]
+    await table.say("17かける23は")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "391です。")
+    ready(cloud, table)
+    await table.say("17かける23は")
+    await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.may_i_ask("グロック"))
+
+
 async def test_whoever_is_named_but_can_not_search_is_replaced_openly(cloud: Cloud) -> None:
     table = Table()
     cloud.has_key(GEMINI)

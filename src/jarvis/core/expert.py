@@ -1,7 +1,9 @@
 """The experts: whoever does the real thinking, on the GPU here or on the internet."""
 
 import asyncio
+import math
 import re
+import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -90,7 +92,7 @@ class LocalExpert:
         self.pages: list[WebPage] = []
         self._max_tokens = max_tokens
         self._timeout = timeout
-        self._patience = min(patience, timeout)
+        self._patience = patience
 
     @property
     def name(self) -> str:
@@ -109,14 +111,14 @@ class LocalExpert:
             think=think,
             on_delivered=on_delivered,
         )
-        limit = self._patience if task.replaceable else self._timeout
-        async with aclosing(in_time(pieces, limit, self._timeout)) as timed:
+        start = self._patience if task.replaceable else math.inf
+        async with aclosing(in_time(pieces, self._timeout, start)) as timed:
             async for piece in timed:
                 yield piece
 
     async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
         pieces = self.model.stream(messages, max_tokens=self._max_tokens)
-        async with aclosing(in_time(pieces, self._timeout, self._timeout)) as timed:
+        async with aclosing(in_time(pieces, self._timeout)) as timed:
             async for piece in timed:
                 yield piece
 
@@ -129,19 +131,27 @@ def longest(job: Job, usual: int) -> int:
     return usual * 4 if job is Job.CODE else usual
 
 
-async def in_time(pieces: AsyncGenerator[str], first: float, later: float) -> AsyncGenerator[str]:
-    """The same pieces, or an error when nothing comes for too long: at the start, or between two of them."""
-    limit = first
+async def in_time(
+    pieces: AsyncGenerator[str], silence: float, start: float = math.inf
+) -> AsyncGenerator[str]:
+    """The same pieces, or an error when it takes too long.
+
+    That is when nothing at all comes for the time of `silence`, or when the
+    first word has not come within `start`, even if the model is still thinking.
+    """
+    due = time.monotonic() + start
     async with aclosing(pieces):
         while True:
+            limit = min(silence, max(0.0, due - time.monotonic()))
             try:
                 async with asyncio.timeout(limit):
                     piece = await anext(pieces, None)
             except TimeoutError as error:
-                raise ModelTooSlow(f"no answer for {limit:.0f} s") from error
+                raise ModelTooSlow(f"no answer within {min(silence, start):.0f} s") from error
             if piece is None:
                 return
-            limit = later
+            if piece:
+                due = math.inf
             yield piece
 
 

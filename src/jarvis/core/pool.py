@@ -124,7 +124,7 @@ class CloudExpert:
             on_delivered=on_delivered,
         )
         try:
-            async with aclosing(in_time(pieces, pool.patience, pool.patience)) as timed:
+            async with aclosing(in_time(pieces, pool.patience)) as timed:
                 async for piece in timed:
                     yield piece
             end = "ok"

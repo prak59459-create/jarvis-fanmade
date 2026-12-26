@@ -132,7 +132,7 @@ async def compare(config: Config, names: list[str], *, download: bool) -> bool:
                 results.append(await _try(config, model))
             except ModelError as error:
                 results.append(_Result(name, failed=str(error)))
-            _tell(report, results[-1])
+            _tell(report, results[-1], gpu=found is not None)
     if not results:
         return False
     _recommend(report, results, config.expert.model)
@@ -183,15 +183,16 @@ async def _answer(expert: LocalExpert, task: Assignment) -> _Said:
     return _Said(text, first)
 
 
-def _tell(report: Report, result: _Result) -> None:
+def _tell(report: Report, result: _Result, *, gpu: bool) -> None:
     if result.failed:
         report.add(result.name, f"使えませんでした（{result.failed}）")
         return
     share = result.resident.on_gpu if result.resident else 0
+    room = f"VRAM +{result.vram:,} MiB（GPU に {share:.0%}）" if gpu else "GPU なし"
     report.add(
         result.name,
         f"正解 {result.right}/{len(_TASKS)}、{result.speed:.1f} トークン/秒、最初の文字まで {result.first:.1f} 秒、"
-        f"読み込み {result.load:.1f} 秒、VRAM +{result.vram:,} MiB（GPU に {share:.0%}）",
+        f"読み込み {result.load:.1f} 秒、{room}",
     )
 
 
