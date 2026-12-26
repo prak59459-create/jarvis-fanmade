@@ -9,7 +9,7 @@
 ## 必要なもの
 
 - Windows 10（22H2 以降）か 11 の 64 ビット版
-- NVIDIA の GPU（VRAM 8 GB 以上、ドライバ 551.61 以降）。なくても動きますが、本格的な答えが遅くなります。
+- NVIDIA の GPU（VRAM 10 GB 以上、ドライバ 551.61 以降）。8 GB なら、`config.toml` の `[expert]` で `model = "qwen3.5:9b"` にします。GPU がなくても動きますが、本格的な答えが遅くなります。
 - RAM 16 GB 以上、ディスクの空き 20 GB
 - マイクとスピーカー（なければ文字だけで使えます）
 - クラウドの AI を使うなら、そのサービスの API キー（無料で作れます）
@@ -26,7 +26,7 @@
 | [uv](https://docs.astral.sh/uv/) と Python 3.13 | プログラムの実行 | 約 0.1 GB |
 | [Ollama](https://ollama.com/) | AI モデルの実行 | 約 2.1 GB |
 | sarashina2.2-0.5b | 即答用のモデル（CPU・RAM） | 約 0.5 GB |
-| Qwen3.5 9B | 本格処理用のモデル（GPU） | 約 6.6 GB |
+| Gemma 4 12B | 本格処理用のモデル（GPU） | 約 7.2 GB |
 | ReazonSpeech k2 v2、Silero VAD | 音声認識、声の検出 | 約 0.2 GB |
 | [VOICEVOX エンジン](https://github.com/VOICEVOX/voicevox_engine) | 音声合成（CPU 版）。VOICEVOX が入っていればそれを使います。 | 約 2.0 GB |
 
@@ -88,7 +88,7 @@ jarvis.bat key groq
 | 「これからはグロックで答えて」「ローカルに戻して」「おまかせに戻して」 | 次に変えるまでずっと |
 | 「クラウドは使わないで」「これからは確認しないで」 | 終了するまでの間、使わない、確認しない |
 
-画面では `/model` で今の AI を見て、`/model groq` や `/model gemma4:12b-it-qat` のように切り替えられます。`/usage` で使った回数と料金が分かります。
+画面では `/model` で今の AI を見て、`/model groq` や `/model qwen3.5:9b` のように切り替えられます。`/usage` で使った回数と料金が分かります。
 
 お金がかかるのは、`monthly_dollars` に上限を書いて OpenRouter の有料モデルや検索を使ったときだけです。初期値は 0 です。
 
@@ -114,7 +114,7 @@ jarvis.bat key groq
    jarvis.bat bench
    ```
 
-3. 本格処理用のモデルを選ぶ。3 つの候補（合わせて約 20 GB）をダウンロードし、同じ問題を解かせて、このパソコンに合うものをすすめます。使わないものは `ollama rm gemma4:12b-it-qat` のように消せます。
+3. 本格処理用のモデルを選ぶ。3 つの候補（合わせて約 20 GB）をダウンロードし、同じ問題を解かせて、このパソコンに合うものをすすめます。使わないものは `ollama rm qwen3.5:9b` のように消せます。
 
    ```bat
    jarvis.bat compare --download
@@ -196,7 +196,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 | もの | ライセンス |
 |---|---|
 | [sarashina2.2-0.5b-instruct-v0.1](https://huggingface.co/sbintuitions/sarashina2.2-0.5b-instruct-v0.1) | MIT |
-| [Qwen3.5 9B](https://ollama.com/library/qwen3.5) | Apache-2.0 |
+| [Gemma 4 12B](https://ollama.com/library/gemma4) | Apache-2.0 |
 | [ReazonSpeech k2 v2](https://huggingface.co/reazon-research/reazonspeech-k2-v2) | Apache-2.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Apache-2.0 |

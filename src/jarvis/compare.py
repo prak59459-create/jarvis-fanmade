@@ -23,7 +23,7 @@ from .install import ProgressLine
 from .measure import Peak, Report, timed, unload
 
 # All fit into 11 GB of VRAM with the usual context.
-CANDIDATES = ("qwen3.5:9b", "gemma4:12b-it-qat", "gemma4:e4b-it-qat")
+CANDIDATES = ("gemma4:12b-it-qat", "qwen3.5:9b", "gemma4:e4b-it-qat")
 # Slower than this, and the answer comes in more slowly than it is read aloud.
 _SLOWEST = 10.0
 

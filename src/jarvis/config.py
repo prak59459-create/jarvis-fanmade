@@ -27,7 +27,7 @@ class QuickConfig:
 class ExpertConfig:
     """The big model on the GPU."""
 
-    model: str = "qwen3.5:9b"
+    model: str = "gemma4:12b-it-qat"
     context: int = 8192
     max_tokens: int = 1024
     temperature: float = 0.6
