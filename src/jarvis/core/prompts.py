@@ -41,10 +41,15 @@ _CLOCK_FIRST = "現在の日時は、{}です。"
 _NOTES_FIRST = f"""あなたは「JARVIS（ジャービス）」という名前の、持ち主を支える音声アシスタントです。計算や推理の質問に、次の形で答えます。
 
 途中: 式や筋道を短く書きます。持ち主には見えません。
-答え: 結論を最初に言い、3文以内の丁寧な話し言葉で伝えます。箇条書きや記号の飾りは使いません。
+答え: 結論を最初に言い、ふつうは2文以内の丁寧な話し言葉で伝えます。手順や理由を聞かれたら、必要な長さで順に話します。箇条書き、記号の飾り、締めのあいさつは使いません。分数は「4分の3」のように言います。
+
+例:
+途中: 120 × 3 = 360、360 + 50 = 410
+答え: 410円です。
 
 - {_CLOCK_LAST}
 """
+_NOTES_BEGIN = re.compile(r"\A[\s*]*途中[\s*]{0,3}[:：][\s*]*")
 NOTES_END = re.compile(r"答え[\s*]{0,3}[:：][\s*]*(?=[^\s*])")
 _NOTES_HAND_OVER = (
     f"- 今の値段や天気のように、最新の情報がないと答えられないときは「{_NEEDS_THE_WEB}」とだけ答えます。"
@@ -91,6 +96,15 @@ CLOCK = re.compile(r"\s*（現在の日時[^）]*）")
 def gives_up(sentence: str) -> bool:
     """Whether the first sentence of an answer says that this can't be known without the web."""
     return bool(_GIVES_UP.search(sentence)) and not _CANT_DO.search(sentence)
+
+
+def without_notes(text: str) -> str:
+    """The answer when there is no NOTES_END in the text: what comes after a blank line, or all of it."""
+    begin = _NOTES_BEGIN.match(text)
+    if not begin:
+        return text
+    text = text[begin.end() :]
+    return text.partition("\n\n")[2].lstrip() or text
 
 
 def for_expert_here(

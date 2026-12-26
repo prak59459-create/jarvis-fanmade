@@ -945,11 +945,11 @@ async def test_sums_are_worked_out_before_they_are_answered() -> None:
         "9856円です。",
         "税込みです。",
     ]
-    table.expert.scripts = [[DELIVERED, *notes], [DELIVERED, "391です。"], [DELIVERED, "北岳です。"]]
+    table.expert.scripts = [[DELIVERED, *notes], [DELIVERED, "途中:", "391です。"], [DELIVERED, "北岳です。"]]
     for question in ("12800円の3割引に消費税10パーセントでいくら", "17かける23は", "日本で二番目に高い山は"):
         await table.say(question)
         await table.quiet()
-    # The notes are not told, not even to the expert itself in the next turn; and it can do without them.
+    # The notes are not told, not even to the expert itself in the next turn. An answer without them is told.
     said = [text for source, text in table.heard if source is Source.EXPERT]
     assert said == ["9856円です。", "税込みです。", "391です。", "北岳です。"]
     sums, sum_, fact = table.expert.asked

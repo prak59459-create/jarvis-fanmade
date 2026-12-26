@@ -76,6 +76,20 @@ def test_where_the_notes_end(text: str) -> None:
     assert not prompts.NOTES_END.search(text.removesuffix("391です。"))
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "391です。",
+        "途中: 391です。",
+        "途中:\n17×20=340\n17×3=51\n\n391です。",
+        "途中: 17×23=391\n\n391です。",
+    ],
+)
+def test_the_answer_when_the_mark_is_missing(text: str) -> None:
+    assert not prompts.NOTES_END.search(text)
+    assert prompts.without_notes(text) == "391です。"
+
+
 def test_what_the_expert_is_told_about_the_web() -> None:
     turn = Turn(1, "天気は", at=NOW)
     hands_over = prompts.for_expert_here(turn, web=True)[0]["content"]

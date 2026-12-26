@@ -145,8 +145,7 @@ async def _after_the_notes(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]:
                     piece = notes[end.end() :]
             yield piece if answers else ""
     if not answers:
-        # It has answered in a way of its own.
-        yield notes
+        yield prompts.without_notes(notes)
 
 
 async def in_time(
