@@ -176,6 +176,9 @@ async def unless_it_gives_up(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]
         yield begun
 
 
-# It is only read aloud as a whole anyway.
-_FIRST_SENTENCE = re.compile(r"\s*[^。！？!?\n]+[。！？!?\n]")
+# It is only read aloud as a whole anyway. 「申し訳ございません。」 alone does not yet say what is the matter.
+_SORRY = (
+    r"(?:申し訳(?:ございません|ありません)|すみません|恐れ入ります|お詫び(?:し|いたし|申し上げ)ます)[。！!\n]"
+)
+_FIRST_SENTENCE = re.compile(rf"\s*(?:{_SORRY}\s*|(?!{_SORRY}))[^。！？!?\n]+[。！？!?\n]")
 _LONGEST_START = 120

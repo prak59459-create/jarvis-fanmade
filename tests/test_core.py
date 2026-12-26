@@ -582,15 +582,28 @@ async def test_look_it_up_means_the_last_question(cloud: Cloud) -> None:
     assert cloud.asked(GROQ)[0]["messages"][-1]["content"] == "バラが咲くのは何月"
 
 
-async def test_the_expert_hands_over_what_takes_the_web(cloud: Cloud) -> None:
+@pytest.mark.parametrize(
+    "said", [("最新の", "情報が必要です。"), ("申し訳ございません。", "最新の星の情報は、", "分かりません。")]
+)
+async def test_the_expert_hands_over_what_takes_the_web(cloud: Cloud, said: tuple[str, ...]) -> None:
     table = Table()
-    table.expert.scripts = [[DELIVERED, "最新の", "情報が必要です。"]]
+    table.expert.scripts = [[DELIVERED, *said]]
     ready(cloud, table)
     await table.say("カシオペア座流星群のピークを教えて")
     await table.quiet()
     # Nothing is said of the attempt.
     assert [text for _, text in table.heard][1:] == ["雲の上の答えです。"]
     assert "とだけ答えます。すると、別の担当が Web で調べます" in table.expert.asked[0][0]["content"]
+
+
+async def test_what_the_web_can_not_help_with_is_not_handed_over(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "申し訳ございません。", "家電の操作は、まだできません。"]]
+    ready(cloud, table)
+    await table.say("エアコンを26度にして")
+    await table.quiet()
+    assert [text for _, text in table.heard][1:] == ["申し訳ございません。", "家電の操作は、まだできません。"]
+    assert cloud.asked(GROQ) == []
 
 
 async def test_if_nobody_can_search_the_expert_is_told_so(cloud: Cloud) -> None:
