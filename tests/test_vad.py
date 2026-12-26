@@ -189,6 +189,16 @@ def test_somebody_much_quieter_is_not_the_user() -> None:
     assert note(levels, -38, 1) == "user"
 
 
+def test_who_stands_out() -> None:
+    levels = Levels()
+    note(levels, -45, 1.6)
+    assert not levels.stands_out(1.6)
+    note(levels, -45, 5)
+    assert not levels.stands_out(1.6)
+    note(levels, -37, 1.6)
+    assert levels.stands_out(1.6)
+
+
 def test_somebody_as_loud_as_the_television_is_still_heard() -> None:
     levels = Levels()
     note(levels, -32, 30)

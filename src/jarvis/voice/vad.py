@@ -242,6 +242,25 @@ class Levels:
             elif not self._provisional:
                 self.welcome_everybody()
 
+    def stands_out(self, seconds: float) -> bool:
+        """Whether whoever has talked in the last seconds is clearly louder than somebody before them."""
+        user, others, _ = self._voices(seconds)
+        return user is not None and others is not None and user - others > self._APART_FROM_TV
+
+    def _voices(self, seconds: float) -> tuple[float | None, float | None, bool]:
+        """How loud the talk was in the last seconds, and how loud before; None if there was none.
+
+        And whether what came before was a television.
+        """
+        past = list(self._past)
+        before = past[: len(past) - round(seconds / _FRAME)]
+        call, talk = _talk(past[len(before) :]), _talk(before[-self._MEMORY :])
+        return (
+            float(np.quantile(call, self._LOUD)) if call else None,
+            float(np.quantile(talk, self._LOUD)) if len(talk) >= self._ENOUGH else None,
+            len(_talk(before)) > self._ENDLESS * self._ENDLESS_FOR,
+        )
+
     def single_out(self, seconds: float = 0.0) -> None:
         """Somebody has just called JARVIS, and from now on only they are listened to.
 
@@ -250,16 +269,10 @@ class Levels:
         nobody to tell them from, and they are heard from further away too.
         """
         self.welcome_everybody()
-        past = list(self._past)
-        before = past[: len(past) - round(seconds / _FRAME)]
-        call = _talk(past[len(before) :])
-        talk = _talk(before[-self._MEMORY :])
-        if len(talk) < self._ENOUGH:
+        user, others, television = self._voices(seconds)
+        if others is None:
             return
-        others = float(np.quantile(talk, self._LOUD))
-        television = len(_talk(before)) > self._ENDLESS * self._ENDLESS_FOR
-        if call:
-            user = float(np.quantile(call, self._LOUD))
+        if user is not None:
             apart = user - others
             if apart > (self._APART_FROM_TV if television else self._APART):
                 self.begins = user - (min(self._QUIETER, apart / 2) if television else self._QUIETER)

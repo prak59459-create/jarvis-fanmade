@@ -318,7 +318,7 @@ class Listener:
         if utterance is not self._utterance or self._mode is not Mode.STANDBY:
             return
         end = name.called_until(heard.text)
-        if end and heard.times and not self._is_echo(utterance, heard.text):
+        if end and heard.times and self._is_certain(heard.text) and not self._is_echo(utterance, heard.text):
             called = length - _SEARCHED + heard.times[end - 1]
             utterance.picked_out = True
             self._wake(utterance)
@@ -353,7 +353,12 @@ class Listener:
         """Whether somebody wants something from JARVIS although there is no conversation."""
         found = instant.match(text)
         stops = self._room.audible and found is not None and found.action is Action.STOP
-        return (stops or name.request(text) is not None) and not self._is_echo(utterance, text)
+        named = name.request(text) is not None and self._is_certain(text)
+        return (stops or named) and not self._is_echo(utterance, text)
+
+    def _is_certain(self, text: str) -> bool:
+        """What only may be the name has to be said by somebody louder than whoever talked before."""
+        return not name.is_doubtful(text) or self._endpointer.levels.stands_out(_CALL)
 
     def _is_no_conversation(self, utterance: _Utterance, text: str) -> bool:
         """Whether it comes from a television, or from people who talk with each other."""

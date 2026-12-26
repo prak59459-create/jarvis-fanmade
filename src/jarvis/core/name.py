@@ -21,6 +21,9 @@ _ABOUT = r"(?:[のはがをにと]|も(?!う)|って|みたい|じゃな)"
 _CALL = re.compile(rf"(?:{_SPOKEN})(?:{_BREAK}+|(?!{_ABOUT}))", re.I)
 _IN_FRONT = re.compile(rf"^{_HEY}?{_BREAK}*(?:{_SPOKEN})(?:{_BREAK}+|(?!{_ABOUT}))", re.I)
 _AT_THE_END = re.compile(rf"(?<![のはがをにとも])(?:{_BREAK}|{_HEY})*(?:{_SPOKEN}){_BREAK}*$", re.I)
+# The recogniser expects the name, so 「メジャーデビュー」 may become 「メジャービス」. It writes the same for
+# 「ねえ、ジャービス」, but there nothing comes before it.
+_IN_A_WORD = re.compile(r"[^ァ-ヶー](?!(?:ヘイ|ハイ|オーケー|オッケー)$)[ァ-ヶー]+$")
 # With silence around it, this is no service that anybody talks about.
 _ALONE = re.compile(rf"{_HEY}?{_BREAK}*サービス{_BREAK}*", re.I)
 
@@ -41,6 +44,12 @@ def called_until(text: str) -> int | None:
     """Where in the text the last call by the name ends; None if there is none."""
     calls = list(_CALL.finditer(text))
     return calls[-1].end() if calls else None
+
+
+def is_doubtful(text: str) -> bool:
+    """Whether the last call may be nothing but a part of another word in the middle of a sentence."""
+    calls = list(_CALL.finditer(text))
+    return bool(calls) and _IN_A_WORD.search(text[: calls[-1].start()]) is not None
 
 
 def without(text: str) -> str:

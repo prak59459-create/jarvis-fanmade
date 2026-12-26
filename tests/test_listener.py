@@ -88,7 +88,7 @@ class Ear:
     def _clapped(self, when: float) -> None:
         self.claps += 1
 
-    async def hear(self, *sounds: tuple[float, int], pause: float = 0.001) -> None:
+    async def hear(self, *sounds: tuple[float, float], pause: float = 0.001) -> None:
         async def microphone() -> AsyncGenerator[tuple[Samples, Samples]]:
             self.opened += 1
             for seconds, loud in sounds:
@@ -278,6 +278,15 @@ async def test_nothing_but_the_name_in_the_middle_of_other_talk() -> None:
     ear.stt.texts = ["次のニュースです", "ニュースですジャービス", ""]
     await ear.hear((3.2, 1), (1, 0), pause=0.002)
     assert ear.heard == [NAME]
+
+
+async def test_another_word_on_television_is_not_the_name() -> None:
+    for loud, modes in ((0.3, [Mode.STANDBY]), (1.0, [Mode.STANDBY, Mode.OPEN])):
+        ear = Ear(Mode.STANDBY)
+        ear.stt.texts = ["次のニュースです", "バイトをしながらメジャービス"]
+        await ear.hear((6, 0.3), (1, 0), (1.6, loud), (1, 0))
+        # Unless somebody says it who is louder than the television.
+        assert ear.modes == modes
 
 
 async def test_stopping_jarvis_takes_no_name() -> None:
