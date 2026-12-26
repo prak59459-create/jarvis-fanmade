@@ -61,6 +61,8 @@ class OllamaModel:
         self.http = http
         self.stats: Stats | None = None
         self.cut_short = False
+        # Not known before the first look.
+        self._can_think: bool | None = None
         self._options = options
         self._keep_alive = keep_alive
 
@@ -76,6 +78,8 @@ class OllamaModel:
             answer = await self.http.post("/api/show", json={"model": self.name}, timeout=10)
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
+        if answer.is_success:
+            self._can_think = "thinking" in answer.json().get("capabilities", ["thinking"])
         return answer.is_success
 
     async def pull(self, on_progress: Callable[[int, int], None]) -> None:
@@ -116,8 +120,10 @@ class OllamaModel:
     ) -> AsyncGenerator[str]:
         """The answer piece by piece. `on_delivered` is called once Ollama has the whole request.
 
-        While the model is only thinking, the pieces are empty.
+        While the model is only thinking, the pieces are empty. One that can't think just answers.
         """
+        if think and self._can_think is None:
+            await self.installed()
 
         async def trace(name: str, info: dict[str, Any]) -> None:
             if name == "http11.send_request_body.complete" and on_delivered:
@@ -127,7 +133,7 @@ class OllamaModel:
             {
                 "messages": list(messages),
                 "stream": True,
-                "think": think,
+                "think": think and self._can_think is not False,
                 "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
             }
         )

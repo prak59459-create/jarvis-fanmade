@@ -59,6 +59,20 @@ async def test_delivered_is_reported_before_the_first_word(stub: StubServer) -> 
         await pieces.aclose()
 
 
+async def test_only_who_can_think_is_told_to(stub: StubServer) -> None:
+    can = {"thinker": ["completion", "thinking"], "talker": ["completion"]}
+    stub.routes["POST /api/show"] = lambda request: {"capabilities": can[request["model"]]}
+    stub.routes["POST /api/chat"] = lambda request: [said("はい"), {"done": True}]
+    async with client(stub.url) as http:
+        for name in can:
+            model = OllamaModel(http, name, {}, "30m")
+            for _ in range(2):
+                assert [piece async for piece in model.stream([], max_tokens=10, think=True)] == ["はい"]
+                assert stub.requests[-1][1]["think"] is (name == "thinker")
+    # It is looked up only once.
+    assert [path for path, _ in stub.requests].count("/api/show") == 2
+
+
 async def test_an_answer_that_hit_its_limit(stub: StubServer) -> None:
     ends = [{"done": True, "done_reason": reason} for reason in ("length", "stop")]
     stub.routes["POST /api/chat"] = lambda request: [said("途中"), ends.pop(0)]
