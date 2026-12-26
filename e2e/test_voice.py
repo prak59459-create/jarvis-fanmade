@@ -16,15 +16,16 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 
 import numpy as np
 import pytest
 import sounddevice as sd
 
-from jarvis import config
+from jarvis import config, services
 from jarvis.core import instant
 from jarvis.core.instant import Work
+from jarvis.core.ollama import client
 from jarvis.measure import clap
 from jarvis.voice.sound import MIC_RATE, Samples
 
@@ -75,6 +76,16 @@ def a_room() -> Iterator[None]:
 
     with sd.OutputStream(MIC_RATE, channels=1, dtype="float32", latency=0.2, callback=murmur):
         yield
+
+
+@pytest.fixture
+async def engine() -> AsyncIterator[None]:
+    """VOICEVOX, where no JARVIS has started it: the voice of the user is made by it too."""
+    async with client(SETTINGS.voice.url) as http:
+        server = services.voicevox(http, SETTINGS.voice.engine_path)
+        assert await server.ensure()
+        yield
+        server.close()
 
 
 class Program:
@@ -185,7 +196,7 @@ def test_a_spoken_conversation(start: Callable[..., Program]) -> None:
     assert jarvis.process.wait(timeout=30) == 0
 
 
-def test_the_microphone_check(start: Callable[..., Program]) -> None:
+def test_the_microphone_check(engine: None, start: Callable[..., Program]) -> None:
     trial = start("mic")
     trial.expect("the question for its name", lambda line: line.startswith("いつもの場所から"), 60)
     for _ in range(3):
