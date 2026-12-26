@@ -289,6 +289,36 @@ async def test_another_word_on_television_is_not_the_name() -> None:
         assert ear.modes == modes
 
 
+async def test_another_word_of_which_the_beginning_is_missing_is_not_the_name_either() -> None:
+    ear = Ear(Mode.STANDBY)
+    # What is searched begins later each time.
+    ear.stt.texts = [
+        "次のニュースです",
+        "バイトをしながらメジャービス",
+        "メジャービスしました",
+        "目指しました",
+    ]
+    await ear.hear((5, 1), (1, 0), pause=0.002)
+    assert ear.modes == [Mode.STANDBY]
+    # Who calls after that is heard.
+    ear = Ear(Mode.STANDBY)
+    ear.stt.texts = [
+        "次のニュースです",
+        "バイトをしながらメジャービス",
+        *["目指しました"] * 4,
+        "ジャービス今何時",
+    ]
+    await ear.hear((7, 1), (1, 0), pause=0.002)
+    assert ear.modes == [Mode.STANDBY, Mode.OPEN]
+
+
+async def test_another_word_in_a_conversation_is_not_the_name() -> None:
+    ear = Ear()
+    ear.stt.texts = ["去年メジャービスした歌手を教えて"]
+    await ear.hear((1, 1), (1, 0))
+    assert ear.heard == ["去年メジャービスした歌手を教えて"]
+
+
 async def test_stopping_jarvis_takes_no_name() -> None:
     ear = Ear(Mode.STANDBY)
     ear.stt.texts = ["ストップ"]

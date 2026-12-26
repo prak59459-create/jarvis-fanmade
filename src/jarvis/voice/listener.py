@@ -88,6 +88,8 @@ class _Utterance:
         self.draft: asyncio.Task[str] | None = None
         # The name was found while somebody talked, and only what came after it was kept.
         self.picked_out = False
+        # Where something ended that was probably not the name but a part of another word, in seconds.
+        self.doubtful = 0.0
         # It is of no concern to JARVIS, which can go on talking.
         self.passing = False
         # It comes after a long time of nothing but talk.
@@ -313,16 +315,20 @@ class Listener:
         return text
 
     async def _search_for_the_name(self, utterance: _Utterance) -> None:
-        length = self._endpointer.length
+        begins = self._endpointer.length - _SEARCHED
         heard = await self._read(self._endpointer.last(_SEARCHED))
         if utterance is not self._utterance or self._mode is not Mode.STANDBY:
             return
-        end = name.called_until(heard.text)
-        if end and heard.times and self._is_certain(heard.text) and not self._is_echo(utterance, heard.text):
-            called = length - _SEARCHED + heard.times[end - 1]
-            utterance.picked_out = True
-            self._wake(utterance)
-            self._endpointer.keep_behind_the_name(self._endpointer.length - called)
+        call = name.last_call(heard.text, cut=begins < utterance.doubtful)
+        if not call or not heard.times or self._is_echo(utterance, heard.text):
+            return
+        called = begins + heard.times[call.end - 1]
+        if call.doubtful and not self._endpointer.levels.stands_out(_CALL):
+            utterance.doubtful = called
+            return
+        utterance.picked_out = True
+        self._wake(utterance)
+        self._endpointer.keep_behind_the_name(self._endpointer.length - called)
 
     async def _take(self, utterance: _Utterance, sound: Samples, stopped: float) -> None:
         """Passes on what was said, if it was said to JARVIS."""
@@ -338,7 +344,7 @@ class Listener:
                 log.info("somebody talks all the time, and not to JARVIS")
                 self.mode = Mode.STANDBY
                 return
-            asked = name.request(text)
+            asked = self._asked(text)
             self._called = asked == name.NAME
             # The first reply is on its way when this returns. Only then may JARVIS speak again.
             await self._on_heard(asked or text, stopped)
@@ -353,12 +359,14 @@ class Listener:
         """Whether somebody wants something from JARVIS although there is no conversation."""
         found = instant.match(text)
         stops = self._room.audible and found is not None and found.action is Action.STOP
-        named = name.request(text) is not None and self._is_certain(text)
-        return (stops or named) and not self._is_echo(utterance, text)
+        return (stops or self._asked(text) is not None) and not self._is_echo(utterance, text)
 
-    def _is_certain(self, text: str) -> bool:
-        """What only may be the name has to be said by somebody louder than whoever talked before."""
-        return not name.is_doubtful(text) or self._endpointer.levels.stands_out(_CALL)
+    def _asked(self, text: str) -> str | None:
+        """What somebody wants from JARVIS who calls it by its name.
+
+        If that may be a part of another word, they have to be louder than whoever talked before.
+        """
+        return name.request(text, certain=not self._endpointer.levels.stands_out(_CALL))
 
     def _is_no_conversation(self, utterance: _Utterance, text: str) -> bool:
         """Whether it comes from a television, or from people who talk with each other."""
