@@ -117,6 +117,7 @@ class CloudModel:
         self.name = name
         self.provider = provider
         self.receipt = Receipt()
+        self.cut_short = False
         self._http = http
 
     async def stream(
@@ -141,6 +142,7 @@ class CloudModel:
                 on_delivered()
 
         self.receipt = receipt = Receipt()
+        self.cut_short = False
         began = time.perf_counter()
         body = _body(self.provider, self.name, messages, max_tokens, think, search)
         marks = _SourceMarks()
@@ -156,6 +158,7 @@ class CloudModel:
                     _note_usage(receipt, part)
                     for choice in part.get("choices") or []:
                         delta = choice.get("delta") or {}
+                        self.cut_short |= choice.get("finish_reason") == "length"
                         _note_pages(receipt, delta)
                         piece = marks.without(delta.get("content") or "")
                         if piece and not receipt.first_piece:

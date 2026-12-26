@@ -139,6 +139,15 @@ def test_the_user_is_told_in_plain_words() -> None:
     assert plainly(ModelError("503 " + "x" * 500)) == "503 " + "x" * 76
 
 
+async def test_an_answer_that_hit_its_limit(stub: StubServer, http: httpx.AsyncClient) -> None:
+    ends: list[Any] = [{"choices": [{"finish_reason": reason}]} for reason in ("length", "stop")]
+    stub.routes[CHAT] = lambda request: events("途中", ends.pop(0))
+    model = CloudModel(http, GROQ, "x")
+    for cut_short in (True, False):
+        assert await whole(model) == "途中"
+        assert model.cut_short is cut_short
+
+
 async def test_an_error_in_the_middle_of_an_answer(stub: StubServer, http: httpx.AsyncClient) -> None:
     stub.routes[CHAT] = lambda request: events("はい、", {"error": {"code": 429, "message": "too many"}})
     with pytest.raises(LimitReached) as caught:

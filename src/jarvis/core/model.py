@@ -24,6 +24,8 @@ class ModelTooSlow(ModelError):
 
 class Model(Protocol):
     name: str
+    # Whether the last answer ended only because it had reached the limit of its length.
+    cut_short: bool
 
     def stream(
         self,

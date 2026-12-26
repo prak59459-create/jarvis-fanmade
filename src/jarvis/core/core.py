@@ -49,7 +49,7 @@ _LATE_ANSWER_LIMIT = 10.0
 # The free services answer only so much per minute. That is waited for if it takes no longer than this.
 _WORTH_WAITING = 30.0
 # How much of the conversation an AI service gets to read. The free ones allow only so many words per minute.
-_MOST_CHARACTERS = 3000
+_MOST_LETTERS = 3000
 # A question that JARVIS asked longer ago than this is no longer waiting for an answer.
 _QUESTION_LIMIT = 60.0
 
@@ -621,11 +621,13 @@ class _Job:
 
 def _latest(past: list[Turn]) -> list[Turn]:
     """The last turns, as many as an AI service takes in without complaint."""
-    room = _MOST_CHARACTERS
+    room: float = _MOST_LETTERS
     kept: list[Turn] = []
     for turn in reversed(past):
-        room -= len(turn.user) + len(turn.reply)
-        if room < 0:
+        # The models read about three Latin letters at a time, but only one Japanese.
+        room -= sum(1 if letter > "\u2fff" else 0.3 for letter in turn.user + turn.reply)
+        # The last turn is likely what the question is about, however long it is.
+        if room < 0 and kept:
             break
         kept.insert(0, turn)
     return kept
@@ -660,7 +662,10 @@ class _Answer:
             self._tell(segment)
 
     def complete(self, expert: Expert | None) -> None:
-        for segment in self._splitter.flush():
+        rest = self._splitter.flush()
+        if expert and expert.cut_short and (self.told or rest):
+            rest += cut(instant.CUT_SHORT)
+        for segment in rest:
             self._tell(segment)
         if expert and expert.search:
             self._turn.looked_up = True

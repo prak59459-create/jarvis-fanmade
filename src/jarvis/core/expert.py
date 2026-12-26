@@ -62,6 +62,11 @@ class Expert(Protocol):
         """What the last answer is based on, if it was looked up."""
         ...
 
+    @property
+    def cut_short(self) -> bool:
+        """Whether the last answer ended only because it had reached the limit of its length."""
+        ...
+
     def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
         """The answer piece by piece. An empty piece only says that the expert is at work."""
         ...
@@ -91,12 +96,16 @@ class LocalExpert:
     def name(self) -> str:
         return self.model.name
 
+    @property
+    def cut_short(self) -> bool:
+        return self.model.cut_short
+
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
         think = task.job is Job.REASON
         pieces = self.model.stream(
             prompts.for_expert_here(task.turn, task.past, web=task.web),
             # Thoughts count as part of the answer.
-            max_tokens=self._max_tokens * (3 if think else 1),
+            max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
             think=think,
             on_delivered=on_delivered,
         )
@@ -110,6 +119,14 @@ class LocalExpert:
         async with aclosing(in_time(pieces, self._timeout, self._timeout)) as timed:
             async for piece in timed:
                 yield piece
+
+
+_THOUGHTS = 2000
+
+
+def longest(job: Job, usual: int) -> int:
+    """How many tokens an answer may have. A program is longer than anything that is read aloud."""
+    return usual * 4 if job is Job.CODE else usual
 
 
 async def in_time(pieces: AsyncGenerator[str], first: float, later: float) -> AsyncGenerator[str]:

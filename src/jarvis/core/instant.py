@@ -38,6 +38,7 @@ QUEUED = "今の作業が終わりしだい、取りかかります。"
 SEARCH_QUEUED = "少し待ってから、お調べします。"
 STILL_WORKING = "もう少しかかります。"
 CODE_ON_SCREEN = "コードは画面に表示しました。"
+CUT_SHORT = "長いので、ここで切りました。「続きを書いて」と言えば、続けます。"
 # Only shown, not said.
 NO_OPINION = "（答えがありませんでした）"
 SHARED_OUT = "はい、それぞれ進めます。"
@@ -363,6 +364,7 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         SEARCH_QUEUED,
         STILL_WORKING,
         CODE_ON_SCREEN,
+        CUT_SHORT,
     ]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED]
     phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]

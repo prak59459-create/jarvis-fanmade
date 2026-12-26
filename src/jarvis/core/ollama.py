@@ -60,6 +60,7 @@ class OllamaModel:
         self.name = name
         self.http = http
         self.stats: Stats | None = None
+        self.cut_short = False
         self._options = options
         self._keep_alive = keep_alive
 
@@ -130,6 +131,7 @@ class OllamaModel:
                 "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
             }
         )
+        self.cut_short = False
         try:
             async with self.http.stream(
                 "POST", "/api/chat", json=body, extensions={"trace": trace}
@@ -147,6 +149,7 @@ class OllamaModel:
                         yield piece or ""
                     if part.get("done"):
                         self.stats = _stats(part)
+                        self.cut_short = part.get("done_reason") == "length"
                         return
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error

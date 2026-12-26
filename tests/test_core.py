@@ -29,6 +29,7 @@ from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
 from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
 from jarvis.core.router import Job
+from jarvis.core.text import cut
 from jarvis.core.usage import Usage
 
 DELIVERED = object()
@@ -48,6 +49,8 @@ class Model:
         self.scripts: list[list[Any]] = []
         self.asked: list[list[dict[str, str]]] = []
         self.thought: list[bool] = []
+        self.room: list[int] = []
+        self.cut_short = False
 
     async def stream(
         self,
@@ -60,6 +63,7 @@ class Model:
     ) -> AsyncGenerator[str]:
         self.asked.append(list(messages))
         self.thought.append(think)
+        self.room.append(max_tokens)
         for step in self.scripts.pop(0):
             if step is DELIVERED:
                 assert on_delivered
@@ -432,6 +436,23 @@ async def test_code_is_shown_but_not_read(table: Table) -> None:
     await table.quiet()
     assert [text for _, text in table.heard][1:] == ["こちらです。", "a = 1", "b = 2", "お試しください。"]
     assert table.mouth.replies[-1] == ["こちらです。", instant.CODE_ON_SCREEN, "お試しください。"]
+
+
+async def test_a_program_may_be_long_and_whoever_cuts_it_says_so(table: Table) -> None:
+    table.expert.scripts = [[DELIVERED, "```\na = 1\nb ="], [DELIVERED, "晴れです。"]]
+    table.expert.cut_short = True
+    await table.say("Pythonのコードを書いて")
+    await table.quiet()
+    told = ["a = 1", "b =", *(segment.text for segment in cut(instant.CUT_SHORT))]
+    assert [text for _, text in table.heard][1:] == told
+    assert table.core.conversation.last_reply() == "```\na = 1\nb ="
+
+    table.expert.cut_short = False
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert [text for _, text in table.heard][1:] == ["晴れです。"]
+    code, talk = table.expert.room
+    assert code == 4 * talk
 
 
 async def test_repeating_an_answer_with_code_does_not_read_the_code(table: Table) -> None:
@@ -911,3 +932,17 @@ async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -
     await table.quiet()
     asked = [m["content"] for m in cloud.asked(GROQ)[0]["messages"][1:]]
     assert asked == ["二つ目の話をして", long, "三つ目の話をして", "短い話です。", "どの話が一番いい"]
+
+
+async def test_what_was_said_last_goes_along_however_long_it_is(cloud: Cloud) -> None:
+    table = Table()
+    program = "```\n" + "print(1)\n" * 2000 + "```"
+    table.expert.scripts = [[DELIVERED, "北岳です。"], [DELIVERED, program]]
+    ready(cloud, table)
+    for question in ("日本で二番目に高い山は", "Pythonでプログラムを書いて"):
+        await table.say(question)
+        await table.quiet()
+    await table.say("グロックで続きを書いて")
+    await table.quiet()
+    asked = [m["content"] for m in cloud.asked(GROQ)[0]["messages"][1:]]
+    assert asked == ["Pythonでプログラムを書いて", program, "続きを書いて"]

@@ -59,6 +59,16 @@ async def test_delivered_is_reported_before_the_first_word(stub: StubServer) -> 
         await pieces.aclose()
 
 
+async def test_an_answer_that_hit_its_limit(stub: StubServer) -> None:
+    ends = [{"done": True, "done_reason": reason} for reason in ("length", "stop")]
+    stub.routes["POST /api/chat"] = lambda request: [said("途中"), ends.pop(0)]
+    async with client(stub.url) as http:
+        model = OllamaModel(http, "big", {}, "30m")
+        for cut_short in (True, False):
+            assert [piece async for piece in model.stream([], max_tokens=10)] == ["途中"]
+            assert model.cut_short is cut_short
+
+
 async def test_not_delivered_when_nobody_listens() -> None:
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))

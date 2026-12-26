@@ -25,7 +25,7 @@ from .cloud import (
     WebPage,
     models_of,
 )
-from .expert import HERE, Assignment, Expert, LocalExpert, in_time
+from .expert import HERE, Assignment, Expert, LocalExpert, in_time, longest
 from .model import Message, ModelError, ModelMissing
 from .router import Job, Route
 from .usage import Usage
@@ -93,6 +93,10 @@ class CloudExpert:
     def pages(self) -> list[WebPage]:
         return self.model.receipt.pages
 
+    @property
+    def cut_short(self) -> bool:
+        return self.model.cut_short
+
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
         messages = prompts.for_expert_outside(task.turn, task.past, search=self.search, web=task.web)
 
@@ -114,7 +118,7 @@ class CloudExpert:
         pool, began, end = self._pool, time.perf_counter(), "stopped"
         pieces = self.model.stream(
             messages,
-            max_tokens=pool.max_tokens,
+            max_tokens=longest(job, pool.max_tokens),
             think=job in _HARD,
             search=self.search,
             on_delivered=on_delivered,
