@@ -7,19 +7,7 @@ from typing import Any
 
 import httpx
 
-Message = dict[str, str]
-
-
-class ModelError(Exception):
-    """The model gave no usable answer."""
-
-
-class ModelUnreachable(ModelError):
-    """Ollama is not running, or stopped half way."""
-
-
-class ModelMissing(ModelError):
-    """Ollama is running, but this model has not been downloaded."""
+from .model import Message, ModelError, ModelMissing, ModelUnreachable
 
 
 @dataclass(frozen=True)
@@ -41,6 +29,16 @@ class Resident:
     size: int
     size_vram: int
 
+    @property
+    def on_gpu(self) -> float:
+        """How much of it is on the GPU, from 0 to 1."""
+        return self.size_vram / self.size if self.size else 0.0
+
+    @property
+    def fits(self) -> bool:
+        """Whether nearly all of it is on the GPU. The rest works on the CPU, and that makes it slow."""
+        return self.on_gpu >= 0.9
+
 
 def client(url: str) -> httpx.AsyncClient:
     """A client for a server on this computer.
@@ -49,6 +47,10 @@ def client(url: str) -> httpx.AsyncClient:
     How long an answer may take is up to the caller; only connecting has a limit.
     """
     return httpx.AsyncClient(base_url=url, trust_env=False, timeout=httpx.Timeout(None, connect=2.0))
+
+
+# These could think, but take hundreds of words for every sum, most of them about how to put the answer.
+_LONG_THINKERS = ("gemma4",)
 
 
 class OllamaModel:
@@ -60,8 +62,11 @@ class OllamaModel:
 
     def __init__(self, http: httpx.AsyncClient, name: str, options: dict[str, Any], keep_alive: str) -> None:
         self.name = name
+        self.http = http
         self.stats: Stats | None = None
-        self._http = http
+        self.cut_short = False
+        # Not known before the first look.
+        self._thinks: bool | None = None
         self._options = options
         self._keep_alive = keep_alive
 
@@ -74,15 +79,25 @@ class OllamaModel:
 
     async def installed(self) -> bool:
         try:
-            answer = await self._http.post("/api/show", json={"model": self.name}, timeout=10)
+            answer = await self.http.post("/api/show", json={"model": self.name}, timeout=10)
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
+        if answer.is_success:
+            about = answer.json()
+            can = "thinking" in about.get("capabilities", [])
+            self._thinks = can and about.get("details", {}).get("family") not in _LONG_THINKERS
         return answer.is_success
+
+    async def thinks(self) -> bool:
+        """Whether it gets a sum right by thinking first in the way it has learned, without taking too long."""
+        if self._thinks is None:
+            await self.installed()
+        return bool(self._thinks)
 
     async def pull(self, on_progress: Callable[[int, int], None]) -> None:
         """Downloads the model. What is there already is not fetched again."""
         try:
-            async with self._http.stream("POST", "/api/pull", json={"model": self.name}) as answer:
+            async with self.http.stream("POST", "/api/pull", json={"model": self.name}) as answer:
                 if answer.is_error:
                     raise self._refused(answer.status_code, await answer.aread())
                 async for line in answer.aiter_lines():
@@ -97,7 +112,7 @@ class OllamaModel:
     async def resident(self) -> Resident | None:
         """Where the model is in memory; None if it is not loaded."""
         try:
-            answer = await self._http.get("/api/ps", timeout=5)
+            answer = await self.http.get("/api/ps", timeout=5)
             answer.raise_for_status()
         except httpx.HTTPError as error:
             raise ModelUnreachable(str(error)) from error
@@ -111,10 +126,14 @@ class OllamaModel:
         messages: Sequence[Message],
         *,
         max_tokens: int,
+        think: bool = False,
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
-        """The answer piece by piece. `on_delivered` is called once Ollama has the whole request."""
+        """The answer piece by piece. `on_delivered` is called once Ollama has the whole request.
+
+        While the model is only thinking, the pieces are empty.
+        """
 
         async def trace(name: str, info: dict[str, Any]) -> None:
             if name == "http11.send_request_body.complete" and on_delivered:
@@ -124,12 +143,13 @@ class OllamaModel:
             {
                 "messages": list(messages),
                 "stream": True,
-                "think": False,
+                "think": think,
                 "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
             }
         )
+        self.cut_short = False
         try:
-            async with self._http.stream(
+            async with self.http.stream(
                 "POST", "/api/chat", json=body, extensions={"trace": trace}
             ) as answer:
                 if answer.is_error:
@@ -140,10 +160,12 @@ class OllamaModel:
                     part = json.loads(line)
                     if "error" in part:
                         raise ModelError(part["error"])
-                    if piece := part.get("message", {}).get("content"):
-                        yield piece
+                    said = part.get("message", {})
+                    if (piece := said.get("content")) or said.get("thinking"):
+                        yield piece or ""
                     if part.get("done"):
                         self.stats = _stats(part)
+                        self.cut_short = part.get("done_reason") == "length"
                         return
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
@@ -151,7 +173,7 @@ class OllamaModel:
 
     async def _post(self, extra: dict[str, Any]) -> None:
         try:
-            answer = await self._http.post("/api/chat", json=self._body({"options": self._options, **extra}))
+            answer = await self.http.post("/api/chat", json=self._body({"options": self._options, **extra}))
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
         if answer.is_error:

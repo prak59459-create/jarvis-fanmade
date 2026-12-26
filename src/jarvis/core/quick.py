@@ -10,7 +10,8 @@ import re
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 
-from .ollama import Message, ModelError, OllamaModel
+from .model import Message, ModelError
+from .ollama import OllamaModel
 
 log = logging.getLogger(__name__)
 

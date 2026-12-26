@@ -17,10 +17,11 @@
 
 [expert]
 # 本格処理用のモデル。GPU で動きます。変えたら setup.bat を実行してください。
-# model = "qwen3.5:9b"
+# VRAM が 8 GB なら "qwen3.5:9b" にします。
+# model = "gemma4:12b-it-qat"
 # 一度に読める長さ（トークン）。長くするほど VRAM を使います。
 # context = 8192
-# 1 回の答えの長さの上限（トークン）
+# 1 回の答えの長さの上限（トークン）。プログラムを頼んだときは、この 4 倍まで書きます。
 # max_tokens = 1024
 # 0 に近いほど堅実、大きいほど自由な答えになります。
 # temperature = 0.6
@@ -30,6 +31,31 @@
 # progress_after = 8.0
 # この秒数のあいだ何も出てこなければ中止します。
 # timeout = 120.0
+# クラウドの AI を使えるとき、答えがこの秒数で始まらなければ、そちらに切り替えます。
+# patience = 30.0
+
+[cloud]
+# クラウドの AI（APIキーは `jarvis.bat key groq` などで登録します。ここには書きません）
+# "ask":  手元のモデルが答えられないとき、質問を送ってよいか毎回確認する。
+# "auto": 確認せずに使う。GPU が使用中のときや、プログラムを書くときも、クラウドにまかせる。
+# "off":  使わない。何も外に送らない。
+# Web で調べるときだけは、"ask" でも確認せずに、質問の文だけを送ります。
+# use = "ask"
+# 最初に答えるのは誰か: "local"（手元のモデル）, "cloud"（下の順）, "groq", "gemini", "openrouter"
+# first = "local"
+# 使うサービスと、その順番
+# services = ["groq", "gemini", "openrouter"]
+# モデルの名前。空なら自動で選びます。
+# groq_model = ""
+# gemini_model = ""
+# openrouter_model = ""
+# この秒数のあいだ何も出てこなければ、次の AI に切り替えます。
+# timeout = 20.0
+# 1 日に送る回数の上限
+# daily_requests = 100
+# 1 か月に使ってよい金額の上限（ドル）。0 なら、OpenRouter の無料のモデルだけを使います。
+# 上限に達したら止めますが、最後の 1 回分は少し超えることがあります。
+# monthly_dollars = 0.0
 
 [voice]
 # VOICEVOX の場所

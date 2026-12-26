@@ -4,12 +4,15 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+
+from jarvis.core.cloud import Provider
 
 
 class _Server(ThreadingHTTPServer):
@@ -26,12 +29,14 @@ class StubServer:
 
     A route maps "METHOD /path" to a function that gets the request and
     returns the answer: bytes, something to send as JSON, or a list of lines
-    to stream, in which a number is a pause in seconds.
+    to stream, in which a number is a pause in seconds and bytes are sent as they are.
     """
 
     def __init__(self) -> None:
         self.routes: dict[str, Callable[[Any], Any]] = {}
         self.requests: list[tuple[str, Any]] = []
+        # Sent along with every answer.
+        self.headers: dict[str, str] = {}
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -53,6 +58,8 @@ class StubServer:
                 else:
                     status = 404 if answer is None else 200
                 self.send_response(status)
+                for name, value in stub.headers.items():
+                    self.send_header(name, value)
                 if isinstance(answer, list) and status == 200:
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
@@ -60,7 +67,7 @@ class StubServer:
                         if isinstance(line, int | float):
                             time.sleep(line)
                             continue
-                        data = json.dumps(line).encode() + b"\n"
+                        data = line if isinstance(line, bytes) else json.dumps(line).encode() + b"\n"
                         self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
                         self.wfile.flush()
                     self.wfile.write(b"0\r\n\r\n")
@@ -82,11 +89,55 @@ class StubServer:
         self._server.server_close()
 
 
+def events(*parts: str | dict[str, Any] | float) -> list[Any]:
+    """An answer in the way the AI services stream it: a text is a piece of it, a number a pause."""
+    lines: list[Any] = []
+    for part in parts:
+        if isinstance(part, int | float):
+            lines.append(part)
+            continue
+        said = {"choices": [{"delta": {"content": part}}]} if isinstance(part, str) else part
+        lines.append(f"data: {json.dumps(said, ensure_ascii=False)}\n\n".encode())
+    return [*lines, b"data: [DONE]\n\n"]
+
+
 @pytest.fixture
 def stub() -> Iterator[StubServer]:
     server = StubServer()
     yield server
     server.close()
+
+
+class Cloud:
+    """The AI services on the internet, all played by one server. At first none of them has a key."""
+
+    def __init__(self, stub: StubServer) -> None:
+        self.services: dict[Provider, httpx.AsyncClient] = {}
+        self._stub = stub
+
+    def answers(self, provider: Provider, *answers: Any) -> None:
+        """What a service answers to one question after the other; the last answer is given again and again."""
+        left = list(answers)
+        self._stub.routes[f"POST /{provider.id}/chat/completions"] = lambda request: (
+            left.pop(0) if len(left) > 1 else left[0]
+        )
+        self.has_key(provider)
+
+    def has_key(self, provider: Provider) -> None:
+        if provider not in self.services:
+            url = f"{self._stub.url}/{provider.id}"
+            self.services[provider] = httpx.AsyncClient(base_url=url, trust_env=False)
+
+    def asked(self, provider: Provider) -> list[Any]:
+        return [r for path, r in self._stub.requests if path == f"/{provider.id}/chat/completions"]
+
+
+@pytest.fixture
+async def cloud(stub: StubServer) -> AsyncIterator[Cloud]:
+    cloud = Cloud(stub)
+    yield cloud
+    for client in cloud.services.values():
+        await client.aclose()
 
 
 @pytest.fixture(autouse=True)

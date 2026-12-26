@@ -38,6 +38,11 @@ def test_values_from_the_file(home: Path) -> None:
         ("quick = 1", "quick は設定の集まり"),
         ("[voice]\nspeaker = 1", 'voice.speaker は「"」で囲んだ文字'),
         ("[quick\n", "読めません"),
+        ('[cloud]\nuse = "yes"', "cloud.use に使えるのは ask, auto, off"),
+        ('[cloud]\nfirst = "chatgpt"', "cloud.first に使えるのは local, cloud, groq"),
+        ('[cloud]\nservices = "groq"', r'cloud.services は \["…", "…"\] の形'),
+        ('[cloud]\nservices = ["groq", "chatgpt"]', "cloud.services に使えるのは groq"),
+        ('[cloud]\nopenrouter_model = "some/expensive"', "monthly_dollars"),
     ],
 )
 def test_mistakes_are_explained(home: Path, text: str, message: str) -> None:
@@ -53,6 +58,13 @@ def test_a_file_that_was_asked_for_must_exist(home: Path) -> None:
 
 def test_the_example_shows_every_setting_with_its_default() -> None:
     example = (PROJECT / "config.example.toml").read_text(encoding="utf-8")
-    assert tomllib.loads(example) == {name: {} for name in ("quick", "expert", "voice", "mic")}
+    assert tomllib.loads(example) == {name: {} for name in ("quick", "expert", "cloud", "voice", "mic")}
     switched_on = re.sub(r"^# (\w+ = )", r"\1", example, flags=re.MULTILINE)
-    assert tomllib.loads(switched_on) == asdict(Config())
+    defaults = asdict(Config())
+    defaults["cloud"]["services"] = list(defaults["cloud"]["services"])
+    assert tomllib.loads(switched_on) == defaults
+
+
+def test_the_services_and_their_order(home: Path) -> None:
+    (home / "config.toml").write_text('[cloud]\nservices = ["gemini", "groq"]\n', encoding="utf-8")
+    assert load().cloud.services == ("gemini", "groq")

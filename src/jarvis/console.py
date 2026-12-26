@@ -8,17 +8,32 @@ from prompt_toolkit import PromptSession, print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.patch_stdout import patch_stdout
 
-from .core.events import Event, EventBus, JarvisSaid, Problem, State, StateChanged, UserSaid
+from .core.events import (
+    Asking,
+    Event,
+    EventBus,
+    JarvisSaid,
+    LookedUp,
+    Opinion,
+    Problem,
+    State,
+    StateChanged,
+    UserSaid,
+)
 
 _JARVIS = "ansicyan"
 _USER = "ansigreen"
 _NOTE = "ansibrightblack"
 _PROBLEM = "ansiyellow"
 
+_MOST_PAGES = 3
+
 HELP = """\
 文字を入力して Enter      JARVIS に話しかける
 何も入力せずに Enter      話している途中なら黙る。そうでなければマイクのオン・オフ
 /stop                    話も作業も止める（「ストップ」でも同じ）
+/model                   答える AI を見る・切り替える（例: /model gemini、/model local）
+/usage                   クラウドの AI を使った回数を見る
 /quit                    終了（Ctrl+C でも同じ）"""
 
 
@@ -52,8 +67,18 @@ class Console:
                 # What was typed is on the screen already.
                 if by_voice or not self.interactive:
                     self._print((_USER, "あなた  "), ("", text))
-            case JarvisSaid(text=text, first=first):
-                self._print((_JARVIS, "JARVIS  " if first else "        "), ("", text))
+            case JarvisSaid(text=text, first=first, by=by):
+                name = f"JARVIS（{by}）  " if by else "JARVIS  "
+                self._print((_JARVIS, name if first else "        "), ("", text))
+            case Asking(who=who, search=search):
+                self._print(
+                    (_NOTE, f"        … {who} {'で調べています' if search else 'に質問を送りました'}")
+                )
+            case Opinion(who=who, text=text):
+                self._print((_NOTE, f"        [{who}] {text}"))
+            case LookedUp(pages=pages):
+                for title, url in pages[:_MOST_PAGES]:
+                    self._print((_NOTE, f"        出典: {title}  {url}"))
             case Problem(text=text):
                 self._print((_PROBLEM, f"[!] {text}"))
             case StateChanged(state=state):

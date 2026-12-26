@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from enum import StrEnum
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,8 @@ class Task:
     def __init__(self, id: int, title: str, on_change: Callable[[], None]) -> None:
         self.id = id
         self.title = title
-        self.status = TaskStatus.QUEUED
+        self.status = TaskStatus.STARTING
+        self.searching = False
         self.producing = False
         self.created = time.perf_counter()
         self._on_change = on_change
@@ -37,10 +39,30 @@ class Task:
     def over(self) -> bool:
         return self.status in _OVER
 
+    @property
+    def began_already(self) -> bool:
+        return self.status is TaskStatus.RUNNING
+
     def began(self) -> None:
         """Called by the work when it has really started."""
         if self.status is TaskStatus.STARTING:
             self._become(TaskStatus.RUNNING)
+
+    def waits(self) -> None:
+        """Called by the work when it can't start yet."""
+        if self.status is TaskStatus.STARTING:
+            self._become(TaskStatus.QUEUED)
+
+    def goes_on(self) -> None:
+        """Called by the work when it can start now."""
+        if self.status is TaskStatus.QUEUED:
+            self._become(TaskStatus.STARTING)
+
+    def searches(self, now: bool) -> None:
+        """Called by the work when it begins or stops to look something up."""
+        if self.searching is not now:
+            self.searching = now
+            self._on_change()
 
     def produces(self) -> None:
         """Called by the work when the first part of the result is there."""
@@ -68,60 +90,68 @@ class WorkFailed(Exception):
     """The work ended without a result, and the user has been told."""
 
 
-class TaskManager:
-    """Runs work in the background, `slots` at a time; the rest waits its turn."""
+class Slots:
+    """Something that only so many tasks can use at the same time, like the GPU. The rest wait their turn."""
 
-    def __init__(self, slots: int = 1, on_change: Callable[[], None] = lambda: None) -> None:
-        self._free = slots
-        self._waiting: list[tuple[Task, Callable[[Task], Awaitable[None]]]] = []
-        self._running: dict[Task, asyncio.Task[None]] = {}
+    def __init__(self, count: int) -> None:
+        self._free = asyncio.Semaphore(count)
+
+    @property
+    def taken(self) -> bool:
+        return self._free.locked()
+
+    @asynccontextmanager
+    async def used_by(self, task: Task) -> AsyncIterator[None]:
+        if self._free.locked():
+            task.waits()
+        async with self._free:
+            task.goes_on()
+            yield
+
+
+class TaskManager:
+    """Runs work in the background."""
+
+    def __init__(self, on_change: Callable[[], None] = lambda: None) -> None:
+        self._running: dict[Task, asyncio.Task[TaskStatus]] = {}
         self._on_change = on_change
         self._count = 0
 
     @property
     def active(self) -> list[Task]:
-        return [*self._running, *(task for task, _ in self._waiting)]
+        return list(self._running)
 
     def submit(self, title: str, work: Callable[[Task], Awaitable[None]]) -> Task:
         self._count += 1
         task = Task(self._count, title, self._on_change)
-        if self._free > 0:
-            self._start(task, work)
-        else:
-            self._waiting.append((task, work))
-            task._become(TaskStatus.QUEUED)
+        job = asyncio.create_task(_run(task, work), name=f"task-{task.id}")
+        self._running[task] = job
+        # Not at the end of the work itself: what is cancelled before its first step has no end.
+        job.add_done_callback(lambda job: self._over(task, job))
+        self._on_change()
         return task
 
     async def cancel_all(self) -> int:
         """Ends everything, waiting or running; returns how many there were."""
-        waiting, self._waiting = self._waiting, []
-        for task, _ in waiting:
-            task._become(TaskStatus.CANCELLED)
         running = list(self._running.values())
         for job in running:
             job.cancel()
         await asyncio.gather(*running, return_exceptions=True)
-        return len(waiting) + len(running)
+        return len(running)
 
-    def _start(self, task: Task, work: Callable[[Task], Awaitable[None]]) -> None:
-        self._free -= 1
-        task._become(TaskStatus.STARTING)
-        self._running[task] = asyncio.create_task(self._run(task, work), name=f"task-{task.id}")
-
-    async def _run(self, task: Task, work: Callable[[Task], Awaitable[None]]) -> None:
-        try:
-            await work(task)
-            end = TaskStatus.DONE
-        except asyncio.CancelledError:
-            end = TaskStatus.CANCELLED
-        except WorkFailed:
-            end = TaskStatus.FAILED
-        except Exception:
-            log.exception("task %d failed: %s", task.id, task.title)
-            end = TaskStatus.FAILED
+    def _over(self, task: Task, job: asyncio.Task[TaskStatus]) -> None:
         self._running.pop(task, None)
-        self._free += 1
+        end = TaskStatus.CANCELLED if job.cancelled() else job.result()
         task._become(end)
         log.info("task %d %s after %.1f s", task.id, end, time.perf_counter() - task.created)
-        if self._waiting:
-            self._start(*self._waiting.pop(0))
+
+
+async def _run(task: Task, work: Callable[[Task], Awaitable[None]]) -> TaskStatus:
+    try:
+        await work(task)
+    except WorkFailed:
+        return TaskStatus.FAILED
+    except Exception:
+        log.exception("task %d failed: %s", task.id, task.title)
+        return TaskStatus.FAILED
+    return TaskStatus.DONE

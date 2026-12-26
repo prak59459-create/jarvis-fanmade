@@ -9,6 +9,13 @@ _LONGEST = 120
 
 _FENCE = "```"
 
+# Told to say the conclusion first, some models write the word in front of it.
+_LABEL = re.compile(r"\A[\s*]*(?:結論|答え|回答)[\s*]*[:：][\s*]*")
+
+
+def without_label(answer: str) -> str:
+    return _LABEL.sub("", answer)
+
 
 @dataclass(frozen=True)
 class Segment:
@@ -25,6 +32,7 @@ class SentenceSplitter:
     def __init__(self) -> None:
         self._rest = ""
         self._in_code = False
+        self._begun = False
 
     def feed(self, piece: str) -> list[Segment]:
         self._rest += piece
@@ -36,8 +44,8 @@ class SentenceSplitter:
         if self._in_code:
             if not rest.strip().startswith(_FENCE) and rest.strip():
                 done.append(Segment(rest, code=True))
-        elif rest.strip() and not rest.strip().startswith(_FENCE):
-            done.append(Segment(rest.strip()))
+        elif not rest.strip().startswith(_FENCE):
+            done += self._sentence(rest)
         self._in_code = False
         return done
 
@@ -60,9 +68,13 @@ class SentenceSplitter:
             cut = self._sentence_end()
             if cut is None:
                 return done
-            sentence, self._rest = self._rest[:cut].strip(), self._rest[cut:]
-            if sentence:
-                done.append(Segment(sentence))
+            sentence, self._rest = self._rest[:cut], self._rest[cut:]
+            done += self._sentence(sentence)
+
+    def _sentence(self, text: str) -> list[Segment]:
+        text = text.strip() if self._begun else without_label(text).strip()
+        self._begun = self._begun or bool(text)
+        return [Segment(text)] if text else []
 
     def _sentence_end(self) -> int | None:
         text = self._rest
@@ -77,6 +89,32 @@ class SentenceSplitter:
             cut = max(text.rfind(c, 0, _LONGEST) for c in "、，, ")
             return cut + 1 if cut > 0 else _LONGEST
         return None
+
+
+class BracketFilter:
+    """Takes notes in brackets out of an answer, even when they arrive in several pieces."""
+
+    _LONGEST = 60
+
+    def __init__(self, note: re.Pattern[str], brackets: str) -> None:
+        self._note = note
+        self._open, self._close = brackets[0], brackets[1]
+        self._held = ""
+
+    def without(self, piece: str) -> str:
+        """What can be passed on by now."""
+        text = self._note.sub("", self._held + piece)
+        at = text.rfind(self._open)
+        if at < 0 or self._close in text[at:] or len(text) - at > self._LONGEST:
+            self._held = ""
+            return text
+        self._held = text[at:]
+        return text[:at]
+
+    def rest(self) -> str:
+        """What was held back until the end but was no such note."""
+        rest, self._held = self._held, ""
+        return rest
 
 
 def cut(text: str) -> list[Segment]:

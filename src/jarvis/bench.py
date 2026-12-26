@@ -4,27 +4,29 @@ The figures decide which models fit; they are written to data/bench as well.
 """
 
 import asyncio
-import statistics
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import AsyncExitStack, aclosing, contextmanager
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import psutil
 
 from . import config as settings
-from . import downloads, services, system
-from .app import models
+from . import downloads, services, system, team
 from .config import Config
 from .core import instant
+from .core.cloud import plainly
+from .core.conversation import Turn
 from .core.core import Core
 from .core.events import EventBus
-from .core.expert import Expert
-from .core.ollama import ModelError, OllamaModel, client
+from .core.expert import Assignment, Expert, LocalExpert
+from .core.model import ModelError
+from .core.ollama import OllamaModel, client
+from .core.pool import CloudExpert, Pool
 from .core.quick import QuickAI
+from .core.router import Job, Route
+from .measure import Peak, Report, first_and_whole, timed, unload
 from .voice.listener import Listener
 from .voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, Samples
 from .voice.speaker import Speaker
@@ -42,48 +44,15 @@ _SMALL_TALK = (
 )
 _FIXED = ("おはよう", "ありがとう", "お疲れさま")
 _QUESTIONS = ("富士山の高さを教えて", "眠れないときはどうしたらいい", "虹が見えるのはどうして")
+_LOOK_UP = "今日の東京の天気を教えて"
 _LONG_QUESTION = "量子コンピュータの仕組みを、高校生にも分かるように、800字くらいで説明してください。"
 # A computer that needs longer than this for an answer is too slow for the model.
 _LONGEST_WAIT = 60.0
 _NEW_SENTENCE = "今日もよく働きましたので、早めに休みましょう。"
 
 
-class _Report:
-    def __init__(self) -> None:
-        self._lines: list[str] = []
-
-    def title(self, text: str) -> None:
-        self._put("")
-        self._put(f"## {text}")
-        self._put("")
-
-    def add(self, what: str, result: str) -> None:
-        self._put(f"- {what}: {result}")
-
-    def times(self, what: str, seconds: list[float]) -> None:
-        if seconds:
-            middle, worst = statistics.median(seconds) * 1000, max(seconds) * 1000
-            self.add(what, f"中央値 {middle:,.0f} ms / 最大 {worst:,.0f} ms（{len(seconds)} 回）")
-        else:
-            self.add(what, "測れませんでした")
-
-    def save(self) -> Path:
-        folder = settings.home() / "data" / "bench"
-        folder.mkdir(parents=True, exist_ok=True)
-        now = datetime.now()
-        file = folder / f"{now:%Y%m%d-%H%M%S}.md"
-        file.write_text(
-            f"# JARVIS の測定 {now:%Y-%m-%d %H:%M}\n" + "\n".join(self._lines) + "\n", encoding="utf-8"
-        )
-        return file
-
-    def _put(self, line: str) -> None:
-        self._lines.append(line)
-        print(line, flush=True)
-
-
 async def bench(config: Config, *, soak: float) -> bool:
-    report = _Report()
+    report = Report()
     report.title("パソコン")
     report.add("構成", system.summary())
     found = system.gpu()
@@ -95,36 +64,38 @@ async def bench(config: Config, *, soak: float) -> bool:
         if not await server.ensure():
             print("Ollama が動いていないので測れません。`jarvis doctor` で確認してください。")
             return False
-        quick, expert = models(http, config)
+        models = team.models(http, config)
+        quick, expert = models.quick, models.expert
         try:
             await _measure_quick(report, config, quick, expert)
             await _measure_expert(report, expert)
             await _measure_together(report, config, quick, expert)
+            await _measure_cloud(report, at_end, config, models)
             await _measure_conversation(report, at_end, config, quick, expert, soak)
         except (ModelError, VoiceError) as error:
             report.add("途中で止まりました", str(error))
             return False
         finally:
-            for model in (quick, expert):
+            for _, model in models.all:
                 await model.unload()
             print(f"\n結果を保存しました: {report.save()}")
     return True
 
 
-async def _measure_quick(report: _Report, config: Config, quick: OllamaModel, expert: OllamaModel) -> None:
+async def _measure_quick(report: Report, config: Config, quick: OllamaModel, expert: OllamaModel) -> None:
     report.title(f"Quick AI（CPU・RAM 常駐）: {quick.name}")
-    await _unload(expert)
-    await _unload(quick)
+    await unload(expert)
+    await unload(quick)
     before = {p.pid for p in _runners()}
-    report.add("RAM への読み込み", f"{await _timed(quick.load()):.1f} 秒")
+    report.add("RAM への読み込み", f"{await timed(quick.load()):.1f} 秒")
     runners = [p for p in _runners() if p.pid not in before]
     # The first answer reads the instructions; every later one finds them in the cache.
     ai = QuickAI(quick, config.quick.timeout)
-    await _first_and_whole(ai.stream("こんにちは"))
+    await first_and_whole(ai.stream("こんにちは"))
     first, whole = [], []
     with _cpu(runners) as busy:
         for text in _SMALL_TALK:
-            a, b = await _first_and_whole(ai.stream(text))
+            a, b = await first_and_whole(ai.stream(text))
             first.append(a)
             whole.append(b)
     report.times("最初の文字まで", first)
@@ -136,15 +107,15 @@ async def _measure_quick(report: _Report, config: Config, quick: OllamaModel, ex
     report.add("CPU 使用率", f"返事を作る間 {busy():.0f}% / 待機中 {idle():.1f}%（全スレッドで 100%）")
 
 
-async def _measure_expert(report: _Report, expert: OllamaModel) -> None:
+async def _measure_expert(report: Report, expert: OllamaModel) -> None:
     report.title(f"本格処理用のモデル（GPU）: {expert.name}")
     before = system.gpu()
-    async with _Peak() as peak:
-        report.add("GPU への読み込み", f"{await _timed(expert.load()):.1f} 秒")
+    async with Peak() as peak:
+        report.add("GPU への読み込み", f"{await timed(expert.load()):.1f} 秒")
         resident = await expert.resident()
         if before and resident and resident.size:
-            report.add("GPU に載っている割合", f"{resident.size_vram / resident.size:.0%}")
-        first, _ = await _first_and_whole(
+            report.add("GPU に載っている割合", f"{resident.on_gpu:.0%}")
+        first, _ = await first_and_whole(
             expert.stream([{"role": "user", "content": _LONG_QUESTION}], max_tokens=200)
         )
     report.add("最初の文字まで", f"{first * 1000:,.0f} ms")
@@ -156,11 +127,11 @@ async def _measure_expert(report: _Report, expert: OllamaModel) -> None:
         )
 
 
-async def _measure_together(report: _Report, config: Config, quick: OllamaModel, expert: OllamaModel) -> None:
+async def _measure_together(report: Report, config: Config, quick: OllamaModel, expert: OllamaModel) -> None:
     report.title("本格処理を進めながらの Quick AI")
     await quick.load()
     ai = QuickAI(quick, config.quick.timeout)
-    await _first_and_whole(ai.stream("こんにちは"))
+    await first_and_whole(ai.stream("こんにちは"))
     work = expert.stream([{"role": "user", "content": _LONG_QUESTION}], max_tokens=1500)
     async with aclosing(work):
         await anext(work)
@@ -170,7 +141,7 @@ async def _measure_together(report: _Report, config: Config, quick: OllamaModel,
         for text in _SMALL_TALK:
             if going_on.done() or time.monotonic() > end:
                 break
-            a, b = await _first_and_whole(ai.stream(text))
+            a, b = await first_and_whole(ai.stream(text))
             first.append(a)
             whole.append(b)
         going_on.cancel()
@@ -179,8 +150,51 @@ async def _measure_together(report: _Report, config: Config, quick: OllamaModel,
     report.times("短い返事の完成まで", whole)
 
 
+async def _measure_cloud(
+    report: Report, at_end: AsyncExitStack[Any], config: Config, models: team.Models
+) -> None:
+    """How fast the AI services answer, and whether the expert here goes on undisturbed meanwhile."""
+    pool = team.pool(config, models, await team.connect(at_end, config))
+    if not pool.services:
+        return
+    report.title("クラウドの AI（送ったのは、この測定用の質問だけです）")
+    await pool.look_around()
+    for provider in pool.services:
+        asked = [e for e in pool.line_up(Route("", Job.TALK, (provider.id,)), "local") if e.id == provider.id]
+        await _measure_expert_outside(report, provider.name, asked, _QUESTIONS[2], Job.TALK)
+    searchers = [e for e in pool.line_up(Route("", Job.SEARCH), "local") if e.search]
+    await _measure_expert_outside(report, "Web 検索", searchers, _LOOK_UP, Job.SEARCH)
+    alone = models.expert.stats
+    if not searchers or not alone:
+        return
+    work = models.expert.stream([{"role": "user", "content": _LONG_QUESTION}], max_tokens=200)
+    await asyncio.gather(
+        _drain(work), _measure_expert_outside(report, "並行した Web 検索", searchers, _LOOK_UP, Job.SEARCH)
+    )
+    if together := models.expert.stats:
+        report.add(
+            "手元のモデルの速さ",
+            f"単独 {alone.tokens_per_second:.1f} → 並行 {together.tokens_per_second:.1f} トークン/秒",
+        )
+
+
+async def _measure_expert_outside(
+    report: Report, what: str, experts: list[Expert], question: str, job: Job
+) -> None:
+    for expert in experts:
+        try:
+            answer = expert.answer(Assignment(Turn(0, question), job), lambda: None)
+            first, whole = await first_and_whole(answer)
+        except ModelError as error:
+            report.add(what, f"失敗（{plainly(error)}）")
+            continue
+        model = expert.model.name if isinstance(expert, CloudExpert) else expert.name
+        report.add(what, f"最初の文字まで {first:.1f} 秒 / 全部で {whole:.1f} 秒（{model}）")
+        return
+
+
 async def _measure_conversation(
-    report: _Report,
+    report: Report,
     at_end: AsyncExitStack[Any],
     config: Config,
     quick: OllamaModel,
@@ -198,7 +212,7 @@ async def _measure_conversation(
     voice = Voicevox(http, config.voice, settings.home() / "data" / "voice")
     await voice.prepare()
     await voice.preload(instant.fixed_phrases())
-    report.add("新しい一文の音声合成", f"{await _timed(voice.synthesize(_NEW_SENTENCE)) * 1000:,.0f} ms")
+    report.add("新しい一文の音声合成", f"{await timed(voice.synthesize(_NEW_SENTENCE)) * 1000:,.0f} ms")
     async with _Room(config, voice, quick, expert) as room:
         await room.ask(_FIXED[0])
         for what, texts in (("定型の返事", _FIXED), ("Quick AI の返事", _SMALL_TALK[:4])):
@@ -210,7 +224,7 @@ async def _measure_conversation(
             await _soak(report, room, soak)
 
 
-async def _soak(report: _Report, room: "_Room", minutes: float) -> None:
+async def _soak(report: Report, room: "_Room", minutes: float) -> None:
     report.title(f"続けて動かしたときのメモリ（{minutes:g} 分、始め → 半分 → 終わり）")
     turns = 0
     # Caches fill up at first. What still grows in the second half goes on growing.
@@ -246,7 +260,10 @@ class _Room:
         self._speaker = Speaker(voice, _MuteLoudspeaker(), lambda error: None)
         self._core = Core(
             quick=QuickAI(quick, config.quick.timeout),
-            expert=Expert(expert, max_tokens=150, timeout=config.expert.timeout),
+            # Nothing leaves the computer here: this is about how fast the computer is.
+            pool=Pool(
+                LocalExpert(expert, max_tokens=150, timeout=config.expert.timeout), team.usage(config), {}
+            ),
             mouth=self._speaker,
             bus=EventBus(),
             progress_after=config.expert.progress_after,
@@ -326,25 +343,6 @@ class _MuteLoudspeaker:
         self._stopped.set()
 
 
-class _Peak:
-    """Watches how much GPU memory is in use."""
-
-    def __init__(self) -> None:
-        self.highest = 0
-
-    async def __aenter__(self) -> "_Peak":
-        self._watch = asyncio.create_task(self._look())
-        return self
-
-    async def __aexit__(self, *what: object) -> None:
-        self._watch.cancel()
-
-    async def _look(self) -> None:
-        while now := await asyncio.to_thread(system.gpu):
-            self.highest = max(self.highest, now.used)
-            await asyncio.sleep(0.3)
-
-
 def _for_microphone(sound: Samples) -> Samples:
     """The same sound at the sample rate of the microphone."""
     count = len(sound) * MIC_RATE // SPEAKER_RATE
@@ -368,30 +366,6 @@ def _cpu(group: list[psutil.Process]) -> Iterator[Callable[[], float]]:
     began, before = time.perf_counter(), used()
     yield lambda: share
     share = (used() - before) / (time.perf_counter() - began) / (psutil.cpu_count() or 1) * 100
-
-
-async def _unload(model: OllamaModel) -> None:
-    """Ollama only takes note of the wish, so this waits until the model is really gone."""
-    await model.unload()
-    end = time.monotonic() + 10
-    while await model.resident() and time.monotonic() < end:
-        await asyncio.sleep(0.1)
-
-
-async def _timed(work: Awaitable[Any]) -> float:
-    began = time.perf_counter()
-    await work
-    return time.perf_counter() - began
-
-
-async def _first_and_whole(pieces: AsyncGenerator[str]) -> tuple[float, float]:
-    """Seconds until the first piece of an answer and until all of it."""
-    began = time.perf_counter()
-    first = 0.0
-    async with aclosing(pieces):
-        async for _ in pieces:
-            first = first or time.perf_counter() - began
-    return first, time.perf_counter() - began
 
 
 async def _drain(pieces: AsyncGenerator[str]) -> None:

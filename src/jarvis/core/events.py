@@ -12,6 +12,7 @@ class State(StrEnum):
     IDLE = "IDLE"
     LISTENING = "LISTENING"
     THINKING = "THINKING"
+    SEARCHING = "SEARCHING"
     GENERATING = "GENERATING"
 
 
@@ -38,12 +39,39 @@ class UserSaid:
 
 @dataclass(frozen=True)
 class JarvisSaid:
-    """One sentence, or one line of code. `first` starts a new reply."""
+    """One sentence, or one line of code. `first` starts a new reply; `by` is the AI service that worded it."""
 
     turn: int
     text: str
     source: Source
     first: bool = True
+    by: str = ""
+
+
+@dataclass(frozen=True)
+class Asking:
+    """An AI service has been sent a question."""
+
+    turn: int
+    who: str
+    search: bool
+
+
+@dataclass(frozen=True)
+class Opinion:
+    """What one of several AIs answered, before the answers are put together."""
+
+    turn: int
+    who: str
+    text: str
+
+
+@dataclass(frozen=True)
+class LookedUp:
+    """The web pages an answer is based on, as title and address."""
+
+    turn: int
+    pages: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -53,7 +81,7 @@ class Problem:
     text: str
 
 
-type Event = StateChanged | UserSaid | JarvisSaid | Problem
+type Event = StateChanged | UserSaid | JarvisSaid | Asking | Opinion | LookedUp | Problem
 
 
 class EventBus:

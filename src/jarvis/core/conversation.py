@@ -1,10 +1,12 @@
 """The conversation so far: short-term memory, gone when JARVIS is closed."""
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .events import Source
+from .model import Message
 
 # A question asked longer ago than this is no longer waiting for an answer.
 _STILL_WAITING = 180.0
@@ -16,14 +18,17 @@ class Turn:
 
     id: int
     user: str
-    by_voice: bool
-    heard: float
+    by_voice: bool = False
+    heard: float = 0.0
     at: datetime = field(default_factory=datetime.now)
     reply: str = ""
     source: Source | None = None
     replied: float = 0.0
     # Seconds from the end of the utterance to the first sound of each kind of reply.
     waited: dict[str, float] = field(default_factory=dict)
+    # Which AI services have seen it, and whether it was about something on the web.
+    shared: set[str] = field(default_factory=set)
+    looked_up: bool = False
 
     def finish(self, reply: str, source: Source) -> None:
         self.reply, self.source, self.replied = reply, source, time.monotonic()
@@ -61,20 +66,24 @@ class Conversation:
 
     def answers_a_question(self, turn: Turn) -> bool:
         """Whether the expert has just asked the user something, so that this turn is the answer."""
-        before = self._before(turn)
+        before = self.before(turn)
         if not before or before[-1].source is not Source.EXPERT:
             return False
         asked = before[-1].reply.rstrip().endswith(("?", "？", "か。", "か"))
         return asked and time.monotonic() - before[-1].replied < _STILL_WAITING
 
-    def messages(self, turn: Turn, turns: int | None = None) -> list[dict[str, str]]:
-        """The turns answered before this one, then what the user said in it."""
-        before = self._before(turn)
-        chosen = before if turns is None else before[len(before) - min(turns, len(before)) :]
-        lines: list[dict[str, str]] = []
-        for past in chosen:
-            lines += [{"role": "user", "content": past.user}, {"role": "assistant", "content": past.reply}]
-        return [*lines, {"role": "user", "content": turn.user}]
+    def forget(self, turn: Turn) -> None:
+        """Takes out a turn that was no part of the conversation itself, like a yes to a question of JARVIS."""
+        self._turns = [t for t in self._turns if t is not turn]
 
-    def _before(self, turn: Turn) -> list[Turn]:
+    def before(self, turn: Turn) -> list[Turn]:
+        """The turns before this one that have been answered."""
         return [t for t in self._turns if t.id < turn.id and t.reply]
+
+
+def messages(past: Iterable[Turn], turn: Turn) -> list[Message]:
+    """What was said before, then what the user said in this turn."""
+    lines: list[Message] = []
+    for t in past:
+        lines += [{"role": "user", "content": t.user}, {"role": "assistant", "content": t.reply}]
+    return [*lines, {"role": "user", "content": turn.user}]

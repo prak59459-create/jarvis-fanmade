@@ -1,70 +1,208 @@
-"""The expert: the big model on the GPU that does the real thinking."""
+"""The experts: whoever does the real thinking, on the GPU here or on the internet."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable
+import math
+import re
+import time
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Protocol
 
-from .conversation import Conversation, Turn
-from .ollama import Message, ModelError, OllamaModel
+from . import prompts
+from .cloud import WebPage
+from .conversation import Turn
+from .model import Message, Model, ModelError, ModelTooSlow
+from .router import Job
+from .text import BracketFilter
 
-_SYSTEM = """あなたは「JARVIS（ジャービス）」という名前の、持ち主を支える音声アシスタントです。返答は音声で読み上げられます。
-
-話し方:
-- 落ち着いた丁寧な日本語の話し言葉で答えます。
-- 結論を最初に言い、ふつうは3文以内にまとめます。
-- 見出し、箇条書き、記号の飾り、絵文字、URLは使いません。
-- コードや文章の作成を頼まれたときは、必要な長さで書きます。コードは ``` で囲みます。
-
-できること:
-- 質問への回答、説明、相談、アイデア出し、計算、文章やコードの作成。
-- 日付と時刻の質問への回答。正しい現在の日時が、発言の後ろの（）の中に毎回付いています。
-
-まだできないこと:
-- 予定の確認、Web検索、天気やニュースなど最新の情報の取得、家電の操作、パソコンの操作。
-- 頼まれたら、まだできないことを一文で正直に伝えます。実行していないことを、実行したように言いません。
-
-守ること:
-- 知らないことや確かでないことは、そう伝えます。
-- 相手の発言は音声認識の結果なので、聞き間違いがあれば文脈から正しく読み取ります。"""
-
-_WEEKDAYS = "月火水木金土日"
+HERE = "local"
 
 
-class ExpertTooSlow(ModelError):
-    """Nothing came for longer than the limit."""
+class NeedsTheWeb(ModelError):
+    """The expert can't know this; somebody has to look it up."""
 
 
-class Expert:
-    def __init__(self, model: OllamaModel, *, max_tokens: int, timeout: float) -> None:
+@dataclass(frozen=True)
+class Assignment:
+    """One question for an expert."""
+
+    turn: Turn
+    job: Job
+    # What was said before, as far as this expert may know it.
+    past: tuple[Turn, ...] = ()
+    # Whether somebody else can look it up on the web if the expert says that it takes that.
+    web: bool = False
+    # Whether somebody else can take over if it takes too long.
+    replaceable: bool = False
+
+
+class Expert(Protocol):
+    """Somebody who can answer a question."""
+
+    @property
+    def id(self) -> str:
+        """Who it is: HERE or a service on the internet."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """The name to show, and..."""
+        ...
+
+    @property
+    def spoken(self) -> str:
+        """...the same as it is said."""
+        ...
+
+    @property
+    def search(self) -> bool:
+        """Whether it looks things up before it answers."""
+        ...
+
+    @property
+    def pages(self) -> list[WebPage]:
+        """What the last answer is based on, if it was looked up."""
+        ...
+
+    @property
+    def cut_short(self) -> bool:
+        """Whether the last answer ended only because it had reached the limit of its length."""
+        ...
+
+    def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
+        """The answer piece by piece. An empty piece only says that the expert is at work."""
+        ...
+
+    def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
+        """One answer made from the answers of several experts."""
+        ...
+
+
+class LocalExpert:
+    """The big model on the GPU of this computer."""
+
+    id = HERE
+    spoken = "手元のモデル"
+    search = False
+
+    def __init__(self, model: Model, *, max_tokens: int, timeout: float, patience: float = 30.0) -> None:
         self.model = model
+        # Set when other programs have left too little room on the GPU, so that part of the model is on the CPU.
+        self.crowded_out = False
+        self.pages: list[WebPage] = []
         self._max_tokens = max_tokens
         self._timeout = timeout
+        self._patience = patience
 
-    async def answer(
-        self, conversation: Conversation, turn: Turn, on_delivered: Callable[[], None]
-    ) -> AsyncGenerator[str]:
-        """The answer to a turn, piece by piece."""
+    @property
+    def name(self) -> str:
+        return self.model.name
+
+    @property
+    def cut_short(self) -> bool:
+        return self.model.cut_short
+
+    async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
+        # Answered at once, sums go wrong: either it thinks first, or it notes down how it gets there.
+        think = task.job is Job.REASON and await self.model.thinks()
+        notes = task.job is Job.REASON and not think
         pieces = self.model.stream(
-            _prompt(conversation, turn), max_tokens=self._max_tokens, on_delivered=on_delivered
+            prompts.for_expert_here(task.turn, task.past, web=task.web, notes=notes),
+            # Thoughts count as part of the answer.
+            max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
+            think=think,
+            on_delivered=on_delivered,
         )
-        async with aclosing(pieces):
-            while True:
-                try:
-                    async with asyncio.timeout(self._timeout):
-                        piece = await anext(pieces, None)
-                except TimeoutError as error:
-                    raise ExpertTooSlow(f"no answer for {self._timeout:.0f} s") from error
-                if piece is None:
-                    return
+        if notes:
+            pieces = _after_the_notes(pieces)
+        start = self._patience if task.replaceable else math.inf
+        clock = BracketFilter(prompts.CLOCK, "（）")
+        async with aclosing(in_time(pieces, self._timeout, start)) as timed:
+            async for piece in timed:
+                yield clock.without(piece)
+        if rest := clock.rest():
+            yield rest
+
+    async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
+        pieces = self.model.stream(messages, max_tokens=self._max_tokens)
+        async with aclosing(in_time(pieces, self._timeout)) as timed:
+            async for piece in timed:
                 yield piece
 
 
-def _prompt(conversation: Conversation, turn: Turn) -> list[Message]:
-    messages = conversation.messages(turn)
-    at = turn.at
-    # The clock goes last, so that everything before it stays the same from turn to turn and is read
-    # from the model's cache.
-    clock = f"{at.year}年{at.month}月{at.day}日 {_WEEKDAYS[at.weekday()]}曜日 {at.hour}時{at.minute}分"
-    asked = messages[-1]["content"]
-    messages[-1] = {"role": "user", "content": f"{asked}\n\n（現在の日時: {clock}）"}
-    return [{"role": "system", "content": _SYSTEM}, *messages]
+_THOUGHTS = 2000
+
+
+def longest(job: Job, usual: int) -> int:
+    """How many tokens an answer may have. A program is longer than anything that is read aloud."""
+    return usual * 4 if job is Job.CODE else usual
+
+
+async def _after_the_notes(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]:
+    """Only the answer itself. While the expert notes down how it gets there, the pieces are empty."""
+    notes = ""
+    answers = False
+    async with aclosing(pieces):
+        async for piece in pieces:
+            if not answers:
+                notes += piece
+                if end := prompts.NOTES_END.search(notes):
+                    answers = True
+                    piece = notes[end.end() :]
+            yield piece if answers else ""
+    if not answers:
+        yield prompts.without_notes(notes)
+
+
+async def in_time(
+    pieces: AsyncGenerator[str], silence: float, start: float = math.inf
+) -> AsyncGenerator[str]:
+    """The same pieces, or an error when it takes too long.
+
+    That is when nothing at all comes for the time of `silence`, or when the
+    first word has not come within `start`, even if there are signs of life.
+    """
+    due = time.monotonic() + start
+    async with aclosing(pieces):
+        while True:
+            limit = min(silence, max(0.0, due - time.monotonic()))
+            try:
+                async with asyncio.timeout(limit):
+                    piece = await anext(pieces, None)
+            except TimeoutError as error:
+                raise ModelTooSlow(f"no answer within {min(silence, start):.0f} s") from error
+            if piece is None:
+                return
+            if piece:
+                due = math.inf
+            yield piece
+
+
+async def unless_it_gives_up(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]:
+    """Holds the first sentence back until it is clear that it is the beginning of an answer."""
+    begun = ""
+    clear = False
+    async with aclosing(pieces):
+        async for piece in pieces:
+            if clear or not piece:
+                yield piece
+                continue
+            begun += piece
+            if (end := _FIRST_SENTENCE.match(begun)) or len(begun) > _LONGEST_START:
+                if end and prompts.gives_up(end.group()):
+                    raise NeedsTheWeb(end.group())
+                clear = True
+                yield begun
+    if not clear and begun.strip():
+        if prompts.gives_up(begun):
+            raise NeedsTheWeb(begun)
+        yield begun
+
+
+# It is only read aloud as a whole anyway. 「申し訳ございません。」 alone does not yet say what is the matter.
+_SORRY = (
+    r"(?:申し訳(?:ございません|ありません)|すみません|恐れ入ります|お詫び(?:し|いたし|申し上げ)ます)[。！!\n]"
+)
+_FIRST_SENTENCE = re.compile(rf"\s*(?:{_SORRY}\s*|(?!{_SORRY}))[^。！？!?\n]+[。！？!?\n]")
+_LONGEST_START = 120

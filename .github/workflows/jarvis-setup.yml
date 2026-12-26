@@ -45,6 +45,8 @@ jobs:
       - run: call setup.bat
       - run: call jarvis.bat doctor
       - run: call jarvis.bat bench
+      - run: call jarvis.bat compare qwen3:0.6b
+      - run: call jarvis.bat key
       - name: A spoken conversation
         env:
           PYTHONUTF8: 1

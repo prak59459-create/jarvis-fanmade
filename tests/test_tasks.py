@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from jarvis.core.tasks import Task, TaskManager, TaskStatus, WorkFailed
+from jarvis.core.tasks import Slots, Task, TaskManager, TaskStatus, WorkFailed
 
 
 async def settle() -> None:
@@ -40,15 +40,33 @@ async def test_outcome_of_start_does_not_wait_forever() -> None:
     assert await tasks.cancel_all() == 1
 
 
-async def test_the_second_waits_for_the_first() -> None:
+async def test_all_go_on_side_by_side() -> None:
+    end = asyncio.Event()
+
+    async def work(task: Task) -> None:
+        task.began()
+        await end.wait()
+
+    tasks = TaskManager()
+    both = [tasks.submit("一", work), tasks.submit("二", work)]
+    assert [await task.outcome_of_start(1) for task in both] == [TaskStatus.RUNNING] * 2
+    assert tasks.active == both
+    end.set()
+    await settle()
+    assert tasks.active == []
+
+
+async def test_who_needs_the_same_thing_waits_for_it() -> None:
+    gpu = Slots(1)
     ends = [asyncio.Event(), asyncio.Event()]
     order: list[str] = []
 
     def work(number: int) -> Callable[[Task], Awaitable[None]]:
         async def run(task: Task) -> None:
-            task.began()
-            order.append(task.title)
-            await ends[number].wait()
+            async with gpu.used_by(task):
+                task.began()
+                order.append(task.title)
+                await ends[number].wait()
 
         return run
 
@@ -56,16 +74,16 @@ async def test_the_second_waits_for_the_first() -> None:
     first, second = tasks.submit("一", work(0)), tasks.submit("二", work(1))
     assert await first.outcome_of_start(1) is TaskStatus.RUNNING
     assert await second.outcome_of_start(1) is TaskStatus.QUEUED
-    assert tasks.active == [first, second]
+    assert gpu.taken
     ends[0].set()
     assert await now(second) is TaskStatus.RUNNING
     ends[1].set()
     await settle()
     assert order == ["一", "二"]
-    assert tasks.active == []
+    assert not gpu.taken
 
 
-async def test_failures_do_not_block_what_waits() -> None:
+async def test_failures_are_kept_apart() -> None:
     async def fails(task: Task) -> None:
         raise WorkFailed
 
@@ -82,14 +100,16 @@ async def test_failures_do_not_block_what_waits() -> None:
 
 
 async def test_cancel_all_ends_what_runs_and_what_waits() -> None:
+    gpu = Slots(1)
     cleaned_up = []
 
     async def work(task: Task) -> None:
-        task.began()
-        try:
-            await asyncio.sleep(10)
-        finally:
-            cleaned_up.append(task.title)
+        async with gpu.used_by(task):
+            task.began()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                cleaned_up.append(task.title)
 
     tasks = TaskManager()
     done = [tasks.submit(name, work) for name in ("一", "二", "三")]
@@ -97,17 +117,30 @@ async def test_cancel_all_ends_what_runs_and_what_waits() -> None:
     assert await tasks.cancel_all() == 3
     assert [t.status for t in done] == [TaskStatus.CANCELLED] * 3
     assert cleaned_up == ["一"]
-    # The slot is free again.
+    # The GPU is free again.
     again = tasks.submit("四", work)
     assert await again.outcome_of_start(1) is TaskStatus.RUNNING
     await tasks.cancel_all()
 
 
+async def test_work_can_be_cancelled_before_its_first_step() -> None:
+    async def work(task: Task) -> None:
+        task.began()
+
+    tasks = TaskManager()
+    task = tasks.submit("仕事", work)
+    assert await tasks.cancel_all() == 1
+    assert task.status is TaskStatus.CANCELLED
+    assert tasks.active == []
+
+
 async def test_changes_are_reported() -> None:
-    seen: list[tuple[TaskStatus, bool]] = []
-    tasks = TaskManager(on_change=lambda: seen.append((task.status, task.producing)))
+    seen: list[tuple[TaskStatus, bool, bool]] = []
+    tasks = TaskManager(on_change=lambda: seen.append((task.status, task.searching, task.producing)))
 
     async def work(task: Task) -> None:
+        task.searches(True)
+        task.searches(True)
         task.began()
         task.produces()
         task.produces()
@@ -115,4 +148,9 @@ async def test_changes_are_reported() -> None:
     task = Task(0, "", lambda: None)
     task = tasks.submit("仕事", work)
     await settle()
-    assert seen[-3:] == [(TaskStatus.RUNNING, False), (TaskStatus.RUNNING, True), (TaskStatus.DONE, True)]
+    assert seen[-4:] == [
+        (TaskStatus.STARTING, True, False),
+        (TaskStatus.RUNNING, True, False),
+        (TaskStatus.RUNNING, True, True),
+        (TaskStatus.DONE, True, True),
+    ]
