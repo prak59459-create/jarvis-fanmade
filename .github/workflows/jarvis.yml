@@ -1,10 +1,8 @@
-# JARVIS CORE (jarvis/): checked and tested on Windows, where it is used,
-# and on Linux.
+# JARVIS CORE: checked and tested on Windows, where it is used, and on Linux.
 name: JARVIS
 
 on:
   push:
-    paths: ['jarvis/**', '.github/workflows/jarvis.yml']
   workflow_dispatch:
 
 permissions:
@@ -22,9 +20,6 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: jarvis
     steps:
       - uses: actions/checkout@v4
       - run: pipx install uv

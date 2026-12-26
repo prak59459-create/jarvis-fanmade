@@ -7,15 +7,15 @@ name: JARVIS (setup on Windows)
 on:
   push:
     paths:
-      - jarvis/*.bat
-      - jarvis/setup.ps1
-      - jarvis/uv.lock
-      - jarvis/e2e/**
-      - jarvis/src/jarvis/downloads.py
-      - jarvis/src/jarvis/install.py
-      - jarvis/src/jarvis/services.py
-      - jarvis/src/jarvis/winjob.py
-      - jarvis/src/jarvis/voice/audio.py
+      - '*.bat'
+      - setup.ps1
+      - uv.lock
+      - e2e/**
+      - src/jarvis/downloads.py
+      - src/jarvis/install.py
+      - src/jarvis/services.py
+      - src/jarvis/winjob.py
+      - src/jarvis/voice/audio.py
       - .github/workflows/jarvis-setup.yml
   workflow_dispatch:
 
@@ -32,7 +32,6 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: jarvis
         shell: cmd
     env:
       JARVIS_NO_PAUSE: 1
@@ -57,5 +56,5 @@ jobs:
         with:
           name: logs
           path: |
-            jarvis/data/logs
-            jarvis/data/bench
+            data/logs
+            data/bench

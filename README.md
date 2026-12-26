@@ -1,8 +1,8 @@
-# JARVIS CORE（Phase 1）
+# jarvis-fanmade
 
 話しかけると RAM に常駐する軽いしくみがすぐに返事をし、その裏で GPU の大きなモデルが本格的な答えを作る、Windows 用の音声アシスタントです。すべてパソコンの中だけで動きます。
 
-Phase 1 で何を作り、なぜそう決めたかは [docs/phase1.md](docs/phase1.md) にあります。
+今あるのは Phase 1 の「JARVIS CORE」です。何を作り、なぜそう決めたかは [docs/phase1.md](docs/phase1.md) にあります。
 
 ## 必要なもの
 
@@ -13,7 +13,7 @@ Phase 1 で何を作り、なぜそう決めたかは [docs/phase1.md](docs/phas
 
 ## セットアップ
 
-1. このリポジトリをダウンロードして展開し、中の `jarvis` フォルダを `C:\jarvis` のような短い場所に置きます。
+1. このリポジトリをダウンロードして展開し、`setup.bat` の入っているフォルダを `C:\jarvis` のような短い場所に置きます。
 2. `setup.bat` をダブルクリックします。「Windows によって PC が保護されました」と出たら、「詳細情報」→「実行」を選びます。
 
 足りないものだけを、それぞれの公式の配布元から入れます。途中で止まっても、もう一度実行すれば続きから進みます。
@@ -54,7 +54,7 @@ Phase 1 で何を作り、なぜそう決めたかは [docs/phase1.md](docs/phas
 
 ## 確認手順
 
-コマンドプロンプトで `jarvis` フォルダを開いて実行します。
+コマンドプロンプトで `setup.bat` のあるフォルダに移動して実行します。
 
 1. そろっているか調べる。すべて `[OK]` なら使えます。
 
@@ -88,7 +88,7 @@ Phase 1 で何を作り、なぜそう決めたかは [docs/phase1.md](docs/phas
 ## ファイル構成
 
 ```text
-jarvis/
+jarvis-fanmade/
 ├─ setup.bat / setup.ps1    必要なものを入れる
 ├─ jarvis.bat               起動
 ├─ config.example.toml      設定の見本
@@ -120,7 +120,8 @@ jarvis/
 │  ├─ doctor.py             doctor の中身
 │  └─ bench.py / system.py  bench の中身
 ├─ tests/                   自動テスト
-└─ e2e/                     本物のモデルと音声機器で会話するテスト
+├─ e2e/                     本物のモデルと音声機器で会話するテスト
+└─ .github/workflows/       GitHub での自動テストと、Windows への導入テスト
 ```
 
 ## 開発
