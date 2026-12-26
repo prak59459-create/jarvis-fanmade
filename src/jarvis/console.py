@@ -20,6 +20,7 @@ from .core.events import (
     StateChanged,
     UserSaid,
 )
+from .terminal import Terminal
 
 _JARVIS = "ansicyan"
 _USER = "ansigreen"
@@ -41,6 +42,7 @@ HELP = """\
 class Console:
     def __init__(self, bus: EventBus) -> None:
         self.interactive = sys.stdin.isatty() and sys.stdout.isatty()
+        self._terminal = Terminal() if self.interactive else None
         self._state = State.IDLE
         self._session: PromptSession[str] | None = None
         bus.subscribe(self._show)
@@ -50,17 +52,21 @@ class Console:
 
     async def lines(self) -> AsyncGenerator[str]:
         """Each line the user types, until they want to leave."""
-        if not self.interactive:
+        if not self._terminal:
             while line := await asyncio.to_thread(sys.stdin.readline):
                 yield line.strip()
             return
-        self._session = PromptSession("> ", bottom_toolbar=self._toolbar)
-        with patch_stdout():
-            while True:
-                try:
-                    yield (await self._session.prompt_async()).strip()
-                except (EOFError, KeyboardInterrupt):
-                    return
+        self._session = PromptSession("> ", bottom_toolbar=self._toolbar, output=self._terminal.output)
+        catching_up = asyncio.create_task(self._terminal.keep_up())
+        try:
+            with patch_stdout():
+                while True:
+                    try:
+                        yield (await self._session.prompt_async()).strip()
+                    except (EOFError, KeyboardInterrupt):
+                        return
+        finally:
+            catching_up.cancel()
 
     def _show(self, event: Event) -> None:
         match event:
@@ -91,7 +97,7 @@ class Console:
         return f" {self._state}   Enter: 黙る・会話の開始と終了   /help   /quit"
 
     def _print(self, *parts: tuple[str, str]) -> None:
-        if self.interactive:
-            print_formatted_text(FormattedText(parts))
+        if self._terminal:
+            print_formatted_text(FormattedText(parts), output=self._terminal.output)
         else:
             print("".join(text for _, text in parts), flush=True)
