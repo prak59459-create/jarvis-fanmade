@@ -51,6 +51,9 @@ class Player:
     def stop(self) -> None:
         self._stop.set()
 
+    def turn(self, volume: float) -> None:
+        pass
+
 
 class Stage:
     def __init__(self) -> None:

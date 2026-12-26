@@ -1,5 +1,5 @@
 @echo off
-rem Starts JARVIS. Also: jarvis.bat --text / key / doctor / bench / compare
+rem Starts JARVIS. Also: jarvis.bat --text / mic / autostart / key / doctor / bench / compare
 cd /d "%~dp0"
 set PYTHONUTF8=1
 if not exist ".venv\Scripts\jarvis.exe" (

@@ -76,6 +76,10 @@ class Mouth(Protocol):
     def open(self, *, urgent: bool, on_start: Callable[[], None]) -> Speech:
         """Starts a reply. An urgent one goes ahead of those that are still waiting."""
 
+    @property
+    def talking(self) -> bool:
+        """Whether a reply is being read."""
+
     def interrupt(self) -> bool:
         """Ends the reply that is being read; False if there was none."""
 
@@ -152,12 +156,16 @@ class Core:
                     self._tell_failure(turn, error)
 
     async def _answer(self, turn: Turn) -> None:
-        interrupted = self._mouth.interrupt()
-        if await self._settle_question(turn):
-            return
         asked = self.conversation.answers_a_question(turn)
         fixed = instant.match(turn.user)
         nods = fixed is not None and fixed.action is Action.NOD
+        if nods and turn.by_voice and self._mouth.talking and not asked and not self._question:
+            # Somebody who says 「へえ」 wants to hear the rest.
+            self.conversation.forget(turn)
+            return
+        interrupted = self._mouth.interrupt()
+        if await self._settle_question(turn):
+            return
         if fixed and not (nods and asked):
             await self._reply_instantly(turn, fixed, interrupted)
             return
@@ -181,6 +189,16 @@ class Core:
         self._bus.publish(JarvisSaid(0, text, Source.NOTICE))
         _read(self._mouth.open(urgent=False, on_start=lambda: None), text)
 
+    def attend(self, called: float) -> None:
+        """Stops talking and asks what the user wants. `called` is when they clapped."""
+
+        def begun() -> None:
+            log.info("the claps were answered after %.0f ms", (time.perf_counter() - called) * 1000)
+
+        self._mouth.interrupt()
+        self._bus.publish(JarvisSaid(0, instant.CALLED, Source.INSTANT))
+        _read(self._mouth.open(urgent=True, on_start=begun), instant.CALLED)
+
     async def stop(self) -> bool:
         """Falls silent and drops all work; False if there was nothing to stop."""
         speaking = self._mouth.interrupt()
@@ -192,6 +210,7 @@ class Core:
         text = fixed.text
         if fixed.action is Action.NOD and not text:
             if turn.by_voice:
+                self.conversation.forget(turn)
                 return
             text = instant.NOD
         if fixed.action is Action.STOP:

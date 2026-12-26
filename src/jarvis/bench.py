@@ -26,9 +26,9 @@ from .core.ollama import OllamaModel, client
 from .core.pool import CloudExpert, Pool
 from .core.quick import QuickAI
 from .core.router import Job, Route
-from .measure import Peak, Report, first_and_whole, timed, unload
-from .voice.listener import Listener
-from .voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, Samples
+from .measure import Peak, Report, clap, first_and_whole, timed, unload
+from .voice.listener import Listener, Mode
+from .voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, Samples, resample
 from .voice.speaker import Speaker
 from .voice.tts import VoiceError, Voicevox
 
@@ -49,6 +49,7 @@ _LONG_QUESTION = "量子コンピュータの仕組みを、高校生にも分�
 # A computer that needs longer than this for an answer is too slow for the model.
 _LONGEST_WAIT = 60.0
 _NEW_SENTENCE = "今日もよく働きましたので、早めに休みましょう。"
+_CALL = "ジャービス、おはよう"
 
 
 async def bench(config: Config, *, soak: float) -> bool:
@@ -220,8 +221,27 @@ async def _measure_conversation(
         waits = [await room.ask(text, until="answer") for text in _QUESTIONS]
         report.times("本格処理の受付の返事", [w["first reply"] for w in waits if "first reply" in w])
         report.times("本格処理の答え", [w["answer"] for w in waits if "answer" in w])
+        await _measure_standby(report, room, await voice.synthesize(_LONG_QUESTION))
         if soak:
             await _soak(report, room, soak)
+
+
+async def _measure_standby(report: Report, room: "_Room", talk: Samples) -> None:
+    report.title("待機中（呼ばれるのを待っている間）")
+    own = [psutil.Process()]
+    room.mode = Mode.STANDBY
+    with _cpu(own) as silent:
+        await asyncio.sleep(10)
+    room.speak(talk)
+    with _cpu(own) as busy:
+        await asyncio.sleep(min(10, len(talk) / SPEAKER_RATE))
+    report.add(
+        "CPU 使用率", f"静かなとき {silent():.1f}% / 話し声がするとき {busy():.1f}%（全スレッドで 100%）"
+    )
+    waits = [(await room.ask(_CALL, mode=Mode.STANDBY)).get("first reply") for _ in range(3)]
+    report.times(f"「{_CALL}」と呼んでから返事まで", [w for w in waits if w])
+    answers = [await room.clap_twice() for _ in range(3)]
+    report.times("手を 2 回たたいてから返事まで", [w for w in answers if w])
 
 
 async def _soak(report: Report, room: "_Room", minutes: float) -> None:
@@ -254,10 +274,12 @@ class _Room:
     """JARVIS with a microphone that hears made-up speech and a loudspeaker that makes no sound."""
 
     def __init__(self, config: Config, voice: Voicevox, quick: OllamaModel, expert: OllamaModel) -> None:
+        from .voice.claps import ClapDetector
         from .voice.stt import ReazonSpeech
         from .voice.vad import Endpointer, SileroVad
 
-        self._speaker = Speaker(voice, _MuteLoudspeaker(), lambda error: None)
+        self._loudspeaker = _MuteLoudspeaker()
+        self._speaker = Speaker(voice, self._loudspeaker, lambda error: None)
         self._core = Core(
             quick=QuickAI(quick, config.quick.timeout),
             # Nothing leaves the computer here: this is about how fast the computer is.
@@ -274,9 +296,12 @@ class _Room:
             ),
             ReazonSpeech(downloads.folder(), config.mic.threads),
             self._speaker,
+            echo=lambda near, far: (near, near),
+            claps=ClapDetector(config.mic.clap_level),
             on_heard=self._heard,
-            on_active=lambda on: None,
-            busy=lambda: True,
+            on_claps=self._core.attend,
+            on_mode=lambda mode: None,
+            busy=lambda: False,
             idle_after=0,
         )
         self._voice = voice
@@ -284,11 +309,18 @@ class _Room:
         self._waited: dict[str, float] = {}
         self._jobs: list[asyncio.Task[None]] = []
 
+    @property
+    def mode(self) -> Mode:
+        return self._listener.mode
+
+    @mode.setter
+    def mode(self, now: Mode) -> None:
+        self._listener.mode = now
+
     async def __aenter__(self) -> "_Room":
-        self._listener.active = True
         self._jobs = [
             asyncio.create_task(self._speaker.run()),
-            asyncio.create_task(self._listener.run(self._microphone())),
+            asyncio.create_task(self._listener.run(self._microphone)),
         ]
         return self
 
@@ -298,40 +330,66 @@ class _Room:
             job.cancel()
         await asyncio.gather(*self._jobs, return_exceptions=True)
 
-    async def ask(self, text: str, until: str = "first reply") -> dict[str, float]:
+    async def ask(self, text: str, until: str = "first reply", mode: Mode = Mode.OPEN) -> dict[str, float]:
         """Says something to JARVIS; gives the seconds until each reply began."""
-        sound = _for_microphone(await self._voice.synthesize(text))
-        while self._speaker.audible:
-            await asyncio.sleep(0.05)
+        sound = await self._voice.synthesize(text)
+        await self._silence()
+        self.mode = mode
         self._waited = {}
-        self._speech = [sound[at : at + MIC_BLOCK] for at in range(0, len(sound) - MIC_BLOCK, MIC_BLOCK)]
-        limit = time.monotonic() + _LONGEST_WAIT
+        self.speak(sound)
+        limit = time.monotonic() + (_LONGEST_WAIT if mode is Mode.OPEN else 10)
         while until not in self._waited and time.monotonic() < limit:
             await asyncio.sleep(0.02)
         # The rest of the answer would only take time.
         await self._core.stop()
         return self._waited
 
+    async def clap_twice(self) -> float | None:
+        """The seconds from the second clap until JARVIS says something."""
+        await self._silence()
+        self.mode = Mode.STANDBY
+        self._loudspeaker.began = 0.0
+        first, second = clap(0.5), clap(0.4, seed=2)
+        self._speech = _blocks(np.concatenate([first, np.zeros(MIC_RATE // 8, np.float32), second]))
+        while self._speech:
+            await asyncio.sleep(0.005)
+        clapped = time.perf_counter() - len(second) / MIC_RATE
+        while not self._loudspeaker.began and time.perf_counter() < clapped + 5:
+            await asyncio.sleep(0.005)
+        await self._core.stop()
+        return self._loudspeaker.began - clapped if self._loudspeaker.began else None
+
+    def speak(self, sound: Samples) -> None:
+        """This is what the microphone hears next."""
+        self._speech = _blocks(resample(sound, SPEAKER_RATE, MIC_RATE))
+
+    async def _silence(self) -> None:
+        while self._speech or self._speaker.audible:
+            await asyncio.sleep(0.05)
+
     async def _heard(self, text: str, stopped: float) -> None:
         await self._core.handle(text, by_voice=True, heard=stopped)
         if self._core.conversation.latest:
             self._waited = self._core.conversation.latest.waited
 
-    async def _microphone(self) -> AsyncGenerator[Samples]:
+    async def _microphone(self) -> AsyncGenerator[tuple[Samples, Samples]]:
         noise = np.random.default_rng(0)
         due = time.perf_counter()
         while True:
             due += MIC_BLOCK / MIC_RATE
             await asyncio.sleep(max(0, due - time.perf_counter()))
             silence = noise.normal(0, 0.0005, MIC_BLOCK).astype(np.float32)
-            yield self._speech.pop(0) + silence if self._speech else silence
+            yield (self._speech.pop(0) + silence if self._speech else silence), silence
 
 
 class _MuteLoudspeaker:
     def __init__(self) -> None:
+        # When it last had something to play.
+        self.began = 0.0
         self._stopped = asyncio.Event()
 
     async def play(self, samples: Samples) -> None:
+        self.began = time.perf_counter()
         self._stopped.clear()
         try:
             async with asyncio.timeout(len(samples) / SPEAKER_RATE):
@@ -342,12 +400,12 @@ class _MuteLoudspeaker:
     def stop(self) -> None:
         self._stopped.set()
 
+    def turn(self, volume: float) -> None:
+        pass
 
-def _for_microphone(sound: Samples) -> Samples:
-    """The same sound at the sample rate of the microphone."""
-    count = len(sound) * MIC_RATE // SPEAKER_RATE
-    spectrum = np.fft.rfft(sound)[: count // 2 + 1]
-    return (np.fft.irfft(spectrum, count) * count / len(sound)).astype(np.float32)
+
+def _blocks(sound: Samples) -> list[Samples]:
+    return [sound[at : at + MIC_BLOCK] for at in range(0, len(sound) - MIC_BLOCK, MIC_BLOCK)]
 
 
 def _runners() -> list[psutil.Process]:

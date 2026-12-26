@@ -9,6 +9,7 @@ dependencies = [
     "numpy>=2.1",
     "prompt-toolkit>=3.0.50",
     "psutil>=7.0",
+    "pywebrtc-audio>=0.2,<0.3",
     "sherpa-onnx>=2.0.4,<3",
     "sounddevice>=0.5.1",
 ]

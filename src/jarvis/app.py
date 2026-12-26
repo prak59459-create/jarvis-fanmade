@@ -22,8 +22,8 @@ from .core.ollama import OllamaModel, client
 from .core.pool import Pool
 from .core.quick import QuickAI
 from .services import Server
-from .voice.listener import Listener
-from .voice.sound import AudioError
+from .voice.listener import Listener, Mode
+from .voice.reference import Reference
 from .voice.speaker import Silence, Speaker
 from .voice.tts import VoiceError, Voicevox
 
@@ -35,17 +35,24 @@ _COMPLAINT_PAUSE = 60.0
 
 _RUN_SETUP = "setup.bat を実行してください。"
 _WHO = {HERE: "手元のモデル", "cloud": "クラウドの AI"}
+_MICROPHONE = {
+    Mode.OFF: "マイク: オフ（/mute でオン）",
+    Mode.STANDBY: "マイク: 待機中（「ジャービス」と呼ぶか、手を 2 回たたいてください）",
+    Mode.OPEN: "マイク: オン",
+}
 
 
 class App:
-    def __init__(self, config: Config, *, voice: bool) -> None:
+    def __init__(self, config: Config, *, voice: bool, standby: bool = False) -> None:
         self._config = config
         self._with_voice = voice
+        self._begins = Mode.STANDBY if standby else Mode.OPEN
         self._bus = EventBus()
         self._console = Console(self._bus)
         self._jobs: set[asyncio.Task[None]] = set()
         self._replies: set[asyncio.Task[None]] = set()
         self._listener: Listener | None = None
+        self._own_voice = Reference()
         self._complained = -math.inf
         self._core: Core
         self._pool: Pool
@@ -91,9 +98,10 @@ class App:
         self._spawn(pool.look_around(), "クラウドの AI の確認")
         if self._with_voice:
             self._listener = await self._open_ears(core, mouth)
-        core.announce(instant.READY)
+        waits = self._listener and self._begins is Mode.STANDBY
+        core.announce(instant.READY_WHEN_CALLED if waits else instant.READY)
         if self._listener:
-            self._listener.active = True
+            self._listener.mode = self._begins
         return core, mouth
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
@@ -163,8 +171,8 @@ class App:
             await voice.preload(phrases)
             from .voice.audio import Loudspeaker
 
-            loudspeaker = Loudspeaker(config.device)
-        except (VoiceError, AudioError, ImportError, OSError) as error:
+            loudspeaker = Loudspeaker(config.device, self._own_voice)
+        except (VoiceError, ImportError, OSError) as error:
             self._tell(f"声を出せないので、文字だけで答えます: {error}")
             return Silence()
         at_end.callback(loudspeaker.close)
@@ -180,30 +188,36 @@ class App:
         config = self._config.mic
         try:
             from .voice.audio import Microphone
+            from .voice.claps import ClapDetector
+            from .voice.echo import EchoCanceller
             from .voice.stt import ReazonSpeech
             from .voice.vad import Endpointer, SileroVad
 
-            microphone = Microphone(config.device, self._tell)
+            microphone = Microphone(config.device, self._tell, self._own_voice)
             stt = await asyncio.to_thread(ReazonSpeech, downloads.folder(), config.threads)
             vad = SileroVad(downloads.VAD.path, config.sensitivity)
-        except (AudioError, ImportError, OSError, RuntimeError) as error:
-            self._tell(f"マイクを使えないので、文字で入力してください: {error}")
+            echo = EchoCanceller(self._own_voice.move)
+        except (ImportError, OSError, RuntimeError) as error:
+            self._tell(f"マイクを使えないので、文字で入力してください: {error}（{_RUN_SETUP}）")
             return None
 
-        def turned(on: bool) -> None:
-            core.listening = on
-            self._console.note("マイク: オン" if on else "マイク: オフ（Enter でオン）")
+        def turned(mode: Mode) -> None:
+            core.listening = mode is Mode.OPEN
+            self._console.note(_MICROPHONE[mode])
 
         listener = Listener(
             Endpointer(vad, end_silence=config.end_silence),
             stt,
             mouth,
+            echo=echo,
+            claps=ClapDetector(config.clap_level) if config.claps else None,
             on_heard=lambda text, stopped: core.handle(text, by_voice=True, heard=stopped),
-            on_active=turned,
+            on_claps=core.attend,
+            on_mode=turned,
             busy=lambda: bool(core.tasks.active) or not mouth.idle,
             idle_after=config.idle_after,
         )
-        self._spawn(listener.run(microphone.frames()), "音声入力")
+        self._spawn(listener.run(microphone.frames), "音声入力")
         return listener
 
     async def _converse(self, core: Core, mouth: Speaker | Silence) -> None:
@@ -212,7 +226,9 @@ class App:
                 match line:
                     case "":
                         if not mouth.interrupt():
-                            self._toggle_microphone()
+                            self._switch_microphone(Mode.STANDBY)
+                    case "/mute":
+                        self._switch_microphone(Mode.OFF)
                     case "/quit":
                         return
                     case "/stop":
@@ -295,15 +311,16 @@ class App:
             except (ModelError, TimeoutError) as error:
                 log.info("%s was not unloaded: %s", model.name, error)
 
-    def _toggle_microphone(self) -> None:
+    def _switch_microphone(self, down: Mode) -> None:
+        """Down to this mode, or back to a conversation if that is where it is."""
         if self._listener:
-            self._listener.active = not self._listener.active
+            self._listener.mode = Mode.OPEN if self._listener.mode in (down, Mode.OFF) else down
         elif self._console.interactive:
             self._console.note("マイクは使えません。文字で入力してください。")
 
     def _sleep(self) -> None:
         if self._listener:
-            self._listener.active = False
+            self._listener.mode = Mode.STANDBY
 
     def _spawn(self, work: Coroutine[Any, Any, None], what: str) -> None:
         """Runs something that is meant to go on until the end."""

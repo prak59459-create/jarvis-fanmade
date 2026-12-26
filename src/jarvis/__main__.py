@@ -7,7 +7,7 @@ import logging
 import logging.handlers
 import sys
 
-from . import config
+from . import autostart, config
 from .core.cloud import PROVIDERS
 
 
@@ -29,6 +29,13 @@ def main() -> None:
                 from .doctor import doctor
 
                 done = asyncio.run(doctor(settings))
+            case "mic":
+                from .hearing import try_out
+
+                with autostart.only_one(config.home() / "data"):
+                    done = asyncio.run(try_out(settings))
+            case "autostart":
+                done = autostart.choose(args.switch)
             case "bench":
                 from .bench import bench
 
@@ -50,10 +57,13 @@ def main() -> None:
             case _:
                 from .app import App
 
-                asyncio.run(App(settings, voice=not args.text).run())
+                with autostart.only_one(config.home() / "data"):
+                    asyncio.run(App(settings, voice=not args.text, standby=args.standby).run())
                 done = True
     except config.ConfigError as error:
         sys.exit(str(error))
+    except autostart.AlreadyRunning:
+        sys.exit("JARVIS はもう動いています。先にそちらを終了してください（/quit）。")
     except KeyboardInterrupt:
         # The way to end a conversation, but not to finish a setup.
         done = args.command is None
@@ -63,9 +73,15 @@ def main() -> None:
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="jarvis", description="JARVIS CORE")
     parser.add_argument("--text", action="store_true", help="マイクと声を使わず、文字だけで会話する")
+    parser.add_argument("--standby", action="store_true", help="会話を始めずに、呼ばれるのを待つ")
     commands = parser.add_subparsers(dest="command", metavar="命令")
     commands.add_parser("setup", help="足りないモデルなどをダウンロードして、使える状態にする")
     commands.add_parser("doctor", help="必要なものがそろっているか調べる")
+    commands.add_parser("mic", help="呼びかけと拍手が聞こえるか、一緒に確かめる")
+    switch = commands.add_parser("autostart", help="Windows にサインインしたときに起動する・しない")
+    switch.add_argument(
+        "switch", nargs="?", choices=("on", "off"), metavar="on/off", help="省くと今の設定を表示"
+    )
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(
         "--soak", type=float, default=0, metavar="分", help="続けて動かしてメモリの増え方も測る"

@@ -72,10 +72,12 @@ class MicConfig:
     """Speech input."""
 
     device: str = ""
-    threads: int = 4
+    threads: int = 1
     sensitivity: float = 0.5
     end_silence: float = 0.6
-    idle_after: float = 60.0
+    idle_after: float = 20.0
+    claps: bool = True
+    clap_level: float = -40.0
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,7 @@ def _check(config: Config) -> None:
         ("mic.sensitivity", config.mic.sensitivity, 0.1, 0.9),
         ("mic.end_silence", config.mic.end_silence, 0.3, 3),
         ("mic.idle_after", config.mic.idle_after, 0, 86400),
+        ("mic.clap_level", config.mic.clap_level, -60, -3),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:
