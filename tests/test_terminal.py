@@ -78,7 +78,8 @@ async def test_the_console_shows_later_what_was_kept_back(monkeypatch: pytest.Mo
 def test_a_real_window(tmp_path: Path) -> None:
     report = tmp_path / "report.json"
     child = subprocess.Popen(
-        [sys.executable, Path(__file__).with_name("in_a_window.py"), report],
+        # Not in Windows Terminal, which stops nobody.
+        ["conhost.exe", sys.executable, Path(__file__).with_name("in_a_window.py"), report],
         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )
     try:
@@ -86,10 +87,9 @@ def test_a_real_window(tmp_path: Path) -> None:
     finally:
         child.kill()
     found = json.loads(report.read_text(encoding="utf-8"))
-    print(found)
     assert found["typed"] == "typed"
     if not found["selecting"]:
-        pytest.skip("there is no window here in which text can be selected")
+        pytest.skip(f"no text can be selected here: {found}")
     # Without this it would prove nothing.
     assert found["others are stopped"]
     assert found["stopped for"] < 2

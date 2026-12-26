@@ -83,7 +83,9 @@ async def main() -> dict[str, object]:
     await asyncio.sleep(1)
     console.note("said before")
     type_in("typed\r")
-    found: dict[str, object] = {"window": bool(window), "typed": await asyncio.wait_for(typed, 10)}
+    kind = ctypes.create_unicode_buffer(99)
+    USER.GetClassNameW(wintypes.HWND(window), kind, 99)
+    found: dict[str, object] = {"window": kind.value, "typed": await asyncio.wait_for(typed, 10)}
     typed = asyncio.ensure_future(anext(lines))
     await asyncio.sleep(1)
     USER.PostMessageW(window, COMMAND, MARK, 0)
