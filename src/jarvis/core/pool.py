@@ -102,7 +102,7 @@ class CloudExpert:
 
         def delivered() -> None:
             for turn in (*task.past, task.turn):
-                turn.shared = True
+                turn.shared.add(self.id)
             on_delivered()
 
         async for piece in self._ask(messages, task.job, delivered):

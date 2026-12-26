@@ -26,8 +26,8 @@ class Turn:
     replied: float = 0.0
     # Seconds from the end of the utterance to the first sound of each kind of reply.
     waited: dict[str, float] = field(default_factory=dict)
-    # Whether an AI on the internet has seen it, and whether it was about something on the web.
-    shared: bool = False
+    # Which AI services have seen it, and whether it was about something on the web.
+    shared: set[str] = field(default_factory=set)
     looked_up: bool = False
 
     def finish(self, reply: str, source: Source) -> None:

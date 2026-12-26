@@ -178,7 +178,7 @@ async def test_what_was_sent_is_remembered(make: Make, cloud: Cloud) -> None:
     past.finish("おはようございます。", Source.INSTANT)
     assert not past.shared
     await answer(pool.line_up(TALK, "groq")[0], TALK, past)
-    assert past.shared
+    assert past.shared == {"groq"}
     (request,) = cloud.asked(GROQ)
     said = [m["content"] for m in request["messages"][1:]]
     assert said == ["おはよう", "おはようございます。", "空はなぜ青い"]

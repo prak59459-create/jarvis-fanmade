@@ -528,9 +528,10 @@ class _Job:
         past = core.conversation.before(self.turn)
         if expert.id != HERE:
             if route.job is Job.SEARCH:
-                # What is only looked up goes out without what was said before, except what it is about.
+                # What is only looked up goes out without what was said before, except what it is about
+                # and what this service has seen anyway.
                 about = past[-1:] if router.leans_on_the_rest(self.turn.user) else []
-                past = [turn for turn in past if turn.shared or turn in about]
+                past = [turn for turn in past if expert.id in turn.shared or turn in about]
             past = _latest(past)
         # Whoever is asked by name is to answer; the others may hand over what takes the web.
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED

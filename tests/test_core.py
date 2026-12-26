@@ -556,6 +556,21 @@ async def test_a_search_gets_to_know_what_it_is_about(cloud: Cloud) -> None:
     ]
 
 
+async def test_what_one_service_was_told_is_not_passed_on_to_another(cloud: Cloud) -> None:
+    table = Table()
+    cloud.answers(GEMINI, events("それは大変でしたね。"))
+    ready(cloud, table)
+    await table.say("ジェミニに聞いて、試験に落ちたらどうすればいい")
+    await table.quiet()
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    await table.say("明日の東京の天気を教えて")
+    await table.quiet()
+    today, tomorrow = ([m["content"] for m in r["messages"][1:]] for r in cloud.asked(GROQ))
+    assert today == ["今日の東京の天気を教えて"]
+    assert tomorrow == ["今日の東京の天気を教えて", "雲の上の答えです。", "明日の東京の天気を教えて"]
+
+
 async def test_look_it_up_means_the_last_question(cloud: Cloud) -> None:
     table = Table()
     table.expert.scripts = [[DELIVERED, "五月ごろです。"]]
