@@ -114,3 +114,18 @@ async def test_candidates_are_downloaded_only_if_the_user_says_so(
     assert shelf.pulled == []
     assert await compare(config, [], download=True)
     assert shelf.pulled == ["now", "new"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [
+        ("2番目に速かったのはDです。", True),
+        ("二番目は、D さんです。", True),
+        ("Dが２番目です。", True),
+        ("二人目は D です。", True),
+        ("2番目に速かったのはAです。DがAより速く、CはDより速いためです。", False),
+    ],
+)
+def test_who_came_second(answer: str, right: bool) -> None:
+    (task,) = (task for task in module._TASKS if task.question.startswith("A、B、C、D"))
+    assert task.right(answer) is right

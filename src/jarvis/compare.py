@@ -67,7 +67,8 @@ _TASKS = (
     _Task(
         Job.REASON,
         "A、B、C、Dの4人が走りました。AはBより速く、CはDより速く、DはAより速かったです。2番目に速かったのは誰ですか。",
-        _says(r"D"),
+        # A wrong answer speaks of D as well.
+        _says(r"^\W*D|[2二](番目|人目|位|着)[^。]{0,14}D|D(さん)?[がはも][2二](番目|人目|位|着)"),
     ),
     _Task(Job.TALK, "日本で二番目に高い山は何ですか。", _says("北岳")),
     _Task(Job.TALK, "富士山の頂上では、水は何度くらいで沸騰しますか。", _says(r"(8[5-9]|90)(度|°C)")),
