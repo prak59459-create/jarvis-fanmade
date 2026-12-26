@@ -68,6 +68,7 @@ class Stream:
 
     def __init__(self, port: PortAudio, options: dict[str, Any]) -> None:
         self.alive = True
+        self.is_input = options["blocksize"] == MIC_BLOCK
         self._port, self._options = port, options
         port.open.append(self)
 
@@ -109,6 +110,7 @@ def setting(monkeypatch: pytest.MonkeyPatch) -> Setting:
         monkeypatch.setattr(audio.Microphone, "_SILENT", 0.05)
         monkeypatch.setattr(audio.Microphone, "_RETRY", (0.01, 0.02))
         monkeypatch.setattr(audio.Loudspeaker, "_SLACK", 0.05)
+        monkeypatch.setattr(audio.Loudspeaker, "_LOOK_EVERY", 0)
         return port, audio
 
     return arrange
@@ -199,6 +201,59 @@ async def test_a_loudspeaker_that_disappears_comes_back(setting: Setting) -> Non
     await asyncio.sleep(0)
     port.open[0].play()
     await playing
+    loudspeaker.close()
+
+
+async def test_a_loudspeaker_that_is_switched_on_later(setting: Setting) -> None:
+    port, audio = setting(MIC)
+    loudspeaker = audio.Loudspeaker("スピーカー")
+    trouble: list[str] = []
+    heard = 0
+
+    async def listen() -> None:
+        nonlocal heard
+        async with aclosing(audio.Microphone("", trouble.append).frames()) as frames:
+            async for _ in frames:
+                heard += 1
+
+    async def sound_card() -> None:
+        while True:
+            for stream in port.open:
+                if stream.is_input:
+                    stream.record()
+                else:
+                    stream.play()
+            await asyncio.sleep(0.005)
+
+    running = [asyncio.create_task(listen()), asyncio.create_task(sound_card())]
+    await asyncio.sleep(0.02)
+    with pytest.raises(AudioError, match="「スピーカー」という機器が見つかりません"):
+        await loudspeaker.play(np.ones(500, np.float32))
+    port.plugged.append(SPEAKER)
+    await loudspeaker.play(np.ones(500, np.float32))
+    assert port.starts == 3
+    # The microphone was closed for it, and is there again. That is nothing the user has to know.
+    before = heard
+    await asyncio.sleep(0.05)
+    assert heard > before
+    assert not trouble
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+    loudspeaker.close()
+    assert not port.open
+
+
+async def test_no_loudspeaker_is_looked_for_all_the_time(
+    setting: Setting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    port, audio = setting(MIC)
+    monkeypatch.setattr(audio.Loudspeaker, "_LOOK_EVERY", 60)
+    loudspeaker = audio.Loudspeaker()
+    for _ in range(3):
+        with pytest.raises(AudioError):
+            await loudspeaker.play(np.ones(500, np.float32))
+    assert port.starts == 2
     loudspeaker.close()
 
 

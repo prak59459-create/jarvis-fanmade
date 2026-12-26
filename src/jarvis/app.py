@@ -24,7 +24,6 @@ from .core.quick import QuickAI
 from .services import Server
 from .voice.listener import Listener, Mode
 from .voice.reference import Reference
-from .voice.sound import AudioError
 from .voice.speaker import Silence, Speaker
 from .voice.tts import VoiceError, Voicevox
 
@@ -173,7 +172,7 @@ class App:
             from .voice.audio import Loudspeaker
 
             loudspeaker = Loudspeaker(config.device, self._own_voice)
-        except (VoiceError, AudioError, ImportError, OSError) as error:
+        except (VoiceError, ImportError, OSError) as error:
             self._tell(f"声を出せないので、文字だけで答えます: {error}")
             return Silence()
         at_end.callback(loudspeaker.close)

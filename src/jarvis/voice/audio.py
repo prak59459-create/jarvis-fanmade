@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import math
 import sys
 import threading
+import time
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
@@ -47,20 +49,40 @@ def check(name: str, kind: str) -> str:
         raise AudioError(str(error)) from error
 
 
-# There is one PortAudio for the whole program, and this is what plays through it.
-_loudspeakers: list["Loudspeaker"] = []
+class _Devices:
+    """Finds devices that were not there before.
+
+    There is one PortAudio for the whole program. It only looks for devices
+    when it is started, and that ends all streams.
+    """
+
+    def __init__(self) -> None:
+        self.loudspeakers: list[Loudspeaker] = []
+        # A microphone holds this while it is open. When it is wanted, the microphone makes way for a moment.
+        self.in_use = asyncio.Lock()
+        self.wanted = False
+
+    def look_again(self) -> None:
+        """No microphone may be open."""
+        if any(loudspeaker.playing for loudspeaker in self.loudspeakers):
+            return
+        for loudspeaker in self.loudspeakers:
+            loudspeaker.let_go()
+        sd._terminate()
+        sd._initialize()
+        for loudspeaker in self.loudspeakers:
+            loudspeaker.open()
+
+    async def make_way_and_look_again(self) -> None:
+        self.wanted = True
+        try:
+            async with self.in_use:
+                self.look_again()
+        finally:
+            self.wanted = False
 
 
-def _look_again() -> None:
-    """Finds devices that were not there before: PortAudio only looks for them when it is started."""
-    if any(loudspeaker.playing for loudspeaker in _loudspeakers):
-        return
-    for loudspeaker in _loudspeakers:
-        loudspeaker.let_go()
-    sd._terminate()
-    sd._initialize()
-    for loudspeaker in _loudspeakers:
-        loudspeaker.open()
+_devices = _Devices()
 
 
 class Microphone:
@@ -100,20 +122,22 @@ class Microphone:
                 )
 
             try:
-                with sd.InputStream(
-                    device=find_device(self._device, "input"),
-                    samplerate=MIC_RATE,
-                    blocksize=MIC_BLOCK,
-                    channels=1,
-                    dtype="float32",
-                    callback=take,
-                ) as stream:
-                    self._reference.latency_in = stream.latency
-                    while True:
-                        async with asyncio.timeout(self._SILENT):
-                            block = await blocks.get()
-                        failed = 0
-                        yield block
+                async with _devices.in_use:
+                    with sd.InputStream(
+                        device=find_device(self._device, "input"),
+                        samplerate=MIC_RATE,
+                        blocksize=MIC_BLOCK,
+                        channels=1,
+                        dtype="float32",
+                        callback=take,
+                    ) as stream:
+                        self._reference.latency_in = stream.latency
+                        while not _devices.wanted:
+                            async with asyncio.timeout(self._SILENT):
+                                block = await blocks.get()
+                            failed = 0
+                            yield block
+                continue
             except (sd.PortAudioError, ValueError, AudioError, TimeoutError) as error:
                 log.warning("no sound from the microphone: %r", error)
                 if not failed:
@@ -122,17 +146,20 @@ class Microphone:
                     )
             await asyncio.sleep(self._RETRY[min(failed, len(self._RETRY) - 1)])
             failed += 1
-            _look_again()
+            _devices.look_again()
 
 
 class Loudspeaker:
     """Plays one sound at a time, and can fall silent at once or lower its voice.
 
     The stream stays open between sounds: opening it anew takes longer than
-    a short reply should have to wait.
+    a short reply should have to wait. If there is no loudspeaker, or it is
+    unplugged, it is looked for when there is something to play.
     """
 
     _SLACK = 2.0
+    # While it is looked for the microphone is deaf, so that is not done for every single sentence.
+    _LOOK_EVERY = 10.0
     # 10 ms: a whole number of samples at the rate of the microphone too.
     _BLOCK = SPEAKER_RATE // 100
 
@@ -146,8 +173,10 @@ class Loudspeaker:
         # How often the driver has asked for more.
         self._asked = 0
         self._over: Callable[[], None] | None = None
-        self._stream: sd.OutputStream | None = self._begin()
-        _loudspeakers.append(self)
+        self._looked = -math.inf
+        self._stream: sd.OutputStream | None = None
+        self.open()
+        _devices.loudspeakers.append(self)
 
     @property
     def playing(self) -> bool:
@@ -161,7 +190,7 @@ class Loudspeaker:
             loop.call_soon_threadsafe(over.set)
 
         if not self._stream:
-            self._stream = self._begin()
+            await self._find()
         echo = resample(samples, SPEAKER_RATE, MIC_RATE)
         with self._lock:
             self._sound, self._echo, self._at, self._over = samples, echo, 0, finished
@@ -195,7 +224,7 @@ class Loudspeaker:
     def close(self) -> None:
         self.stop()
         self.let_go()
-        _loudspeakers.remove(self)
+        _devices.loudspeakers.remove(self)
 
     def let_go(self) -> None:
         """Closes the stream until it is opened again."""
@@ -208,7 +237,19 @@ class Loudspeaker:
         try:
             self._stream = self._begin()
         except AudioError as error:
-            log.warning("the loudspeaker is gone: %s", error)
+            log.warning("there is no loudspeaker: %s", error)
+
+    async def _find(self) -> None:
+        """Opens the stream even if the loudspeaker was plugged in only now. Raises AudioError if there is none."""
+        try:
+            self._stream = self._begin()
+        except AudioError:
+            if time.monotonic() - self._looked < self._LOOK_EVERY:
+                raise
+            self._looked = time.monotonic()
+            await _devices.make_way_and_look_again()
+            if not self._stream:
+                self._stream = self._begin()
 
     def _begin(self) -> sd.OutputStream:
         try:
