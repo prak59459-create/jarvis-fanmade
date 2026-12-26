@@ -3,6 +3,7 @@
 import asyncio
 import ctypes
 import json
+import os
 import sys
 import threading
 import time
@@ -29,8 +30,9 @@ KERNEL.ReadConsoleOutputCharacterW.argtypes = (
     ctypes.c_void_p,
 )
 USER.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-COMMAND, KEY_DOWN, KEY_UP = 0x0111, 0x0100, 0x0101
-MARK, ESCAPE = 0xFFF2, 0x1B
+COMMAND = 0x0111
+# What the menu of the window calls 「範囲指定」 and 「コピー」.
+MARK, COPY = 0xFFF2, 0xFFF0
 
 
 class Key(ctypes.Structure):
@@ -73,44 +75,47 @@ async def until(done: Callable[[], bool]) -> bool:
     return False
 
 
-async def main() -> dict[str, object]:
+async def main(found: Callable[..., None]) -> None:
     window = KERNEL.GetConsoleWindow()
+    kind = ctypes.create_unicode_buffer(99)
+    USER.GetClassNameW(wintypes.HWND(window), kind, 99)
     console = Console(EventBus())
-    if not console.interactive:
-        return {"window": "no console"}
+    found(window=kind.value, interactive=console.interactive)
     lines = console.lines()
     typed = asyncio.ensure_future(anext(lines))
     await asyncio.sleep(1)
     console.note("said before")
     type_in("typed\r")
-    kind = ctypes.create_unicode_buffer(99)
-    USER.GetClassNameW(wintypes.HWND(window), kind, 99)
-    found: dict[str, object] = {"window": kind.value, "typed": await asyncio.wait_for(typed, 10)}
+    found(typed=await asyncio.wait_for(typed, 10))
     typed = asyncio.ensure_future(anext(lines))
     await asyncio.sleep(1)
     USER.PostMessageW(window, COMMAND, MARK, 0)
-    found["selecting"] = await until(selecting)
+    found(selecting=await until(selecting))
     began = time.monotonic()
     console.note("said meanwhile")
     await asyncio.sleep(0.5)
-    found["stopped for"] = time.monotonic() - began
-    found["meanwhile"] = screen()
+    found(stopped_for=time.monotonic() - began, meanwhile=screen())
     careless = threading.Thread(target=lambda: print("careless", file=sys.__stdout__, flush=True))
     careless.start()
     await asyncio.sleep(1)
-    found["others are stopped"] = careless.is_alive()
-    for what in (KEY_DOWN, KEY_UP):
-        USER.PostMessageW(window, what, ESCAPE, 1)
-    found["still selecting"] = not await until(lambda: not selecting())
+    found(others_are_stopped=careless.is_alive())
+    USER.PostMessageW(window, COMMAND, COPY, 0)
+    found(still_selecting=not await until(lambda: not selecting()))
     await asyncio.sleep(1)
-    found["afterwards"] = screen()
-    typed.cancel()
-    return found
+    found(afterwards=screen())
 
 
 if __name__ == "__main__":
+    report: dict[str, object] = {}
+
+    def note(**what: object) -> None:
+        """Written down at once, in case that this is stopped as well."""
+        report.update(what)
+        Path(sys.argv[1]).write_text(json.dumps(report), encoding="utf-8")
+
+    threading.Timer(40, lambda: os._exit(1)).start()
     try:
-        report = asyncio.run(main())
+        asyncio.run(main(note))
     except Exception as error:
-        report = {"error": repr(error)}
-    Path(sys.argv[1]).write_text(json.dumps(report), encoding="utf-8")
+        note(error=repr(error))
+    os._exit(0)

@@ -175,6 +175,7 @@ jarvis-fanmade/
 │  ├─ app.py                起動から終了まで
 │  ├─ team.py               手元のモデルとクラウドの AI をそろえる
 │  ├─ console.py            画面と文字入力
+│  ├─ terminal.py           窓の文字を選択している間も JARVIS を止めない
 │  ├─ config.py             設定の読み込み
 │  ├─ core/                 会話の中心（音声にも画面にも依存しない）
 │  │  ├─ core.py            誰が答えるかを決め、返事と答えを届ける

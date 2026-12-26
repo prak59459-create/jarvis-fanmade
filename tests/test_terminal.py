@@ -82,17 +82,15 @@ def test_a_real_window(tmp_path: Path) -> None:
         ["conhost.exe", sys.executable, Path(__file__).with_name("in_a_window.py"), report],
         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )
-    try:
-        child.wait(60)
-    finally:
-        child.kill()
+    child.wait(60)
     found = json.loads(report.read_text(encoding="utf-8"))
+    print(found)
     assert found["typed"] == "typed"
     if not found["selecting"]:
         pytest.skip(f"no text can be selected here: {found}")
     # Without this it would prove nothing.
-    assert found["others are stopped"]
-    assert found["stopped for"] < 2
+    assert found["others_are_stopped"]
+    assert found["stopped_for"] < 2
     assert "said meanwhile" not in found["meanwhile"]
-    assert not found["still selecting"]
+    assert not found["still_selecting"]
     assert "said meanwhile" in found["afterwards"]
