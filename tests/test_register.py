@@ -64,7 +64,7 @@ async def test_a_key_that_works_is_kept_and_never_shown(
     assert "登録されていません" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("text", ["", "二重引用符", "gsk_a gsk_b"])
+@pytest.mark.parametrize("text", ["", "二重引用符", "gsk_a gsk_b", "\x16"])
 async def test_what_is_no_key_is_not_even_tried(
     stub: StubServer, kept: dict[str, str], paste: Callable[[str], None], text: str
 ) -> None:

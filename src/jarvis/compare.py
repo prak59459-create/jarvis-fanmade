@@ -19,6 +19,7 @@ from .core.expert import Assignment, LocalExpert
 from .core.model import ModelError
 from .core.ollama import OllamaModel, Resident, client
 from .core.router import Job
+from .install import ProgressLine
 from .measure import Peak, Report, timed, unload
 
 # All fit into 11 GB of VRAM with the usual context.
@@ -135,8 +136,8 @@ async def compare(config: Config, names: list[str], *, download: bool) -> bool:
                             f"{name} は入っていないので飛ばします（--download を付けるとダウンロードします）。"
                         )
                         continue
-                    print(f"{name} をダウンロードしています（数 GB あります）…", flush=True)
-                    await model.pull(lambda done, size: None)
+                    with ProgressLine(name) as progress:
+                        await model.pull(progress)
                 results.append(await _try(config, model))
             except ModelError as error:
                 results.append(_Result(name, failed=str(error)))

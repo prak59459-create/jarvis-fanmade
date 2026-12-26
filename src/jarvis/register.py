@@ -24,12 +24,15 @@ async def ask_for(provider: Provider) -> bool:
     """Asks for a key, tries it, and keeps it if it works."""
     print(f"{provider.name}: {provider.terms}")
     print(f"APIキーは {provider.key_page} で作れます。")
-    key = _ask(f"{provider.name} のAPIキーを貼り付けて Enter（画面には出ません）: ").strip()
+    key = _ask(
+        f"{provider.name} のAPIキーを右クリックで貼り付けて、Enter を押してください（画面には出ません）: "
+    ).strip()
     if not key:
         print("何も入力されなかったので、変えていません。")
         return False
-    if not key.isascii() or any(c.isspace() for c in key):
-        print("APIキーではない文字が入っています。もう一度コピーしてください。")
+    # Where Ctrl+V does not paste, it arrives as a character of its own.
+    if not (key.isascii() and key.isprintable()) or " " in key:
+        print("APIキーではない文字が入っています。コピーし直して、右クリックで貼り付けてください。")
         return False
     async with internet(provider, key) as http:
         try:
