@@ -71,7 +71,7 @@ class Voicevox:
         for count, text in enumerate(phrases, 1):
             key, file = self._key(text), self._file(text)
             try:
-                self._made[key] = _samples(file.read_bytes())
+                self._made[key] = read_wav(file.read_bytes())
             except (OSError, VoiceError):
                 samples = await self.synthesize(text)
                 # Written under another name first: a half-written file must never be found.
@@ -92,7 +92,7 @@ class Voicevox:
             "outputSamplingRate": SPEAKER_RATE,
             "outputStereo": False,
         }
-        return _samples((await self._post("/synthesis", {}, query)).content)
+        return read_wav((await self._post("/synthesis", {}, query)).content)
 
     def _remember(self, key: str, samples: Samples) -> None:
         self._made[key] = samples
@@ -134,7 +134,8 @@ def _find_style(speakers: list[dict[str, Any]], config: VoiceConfig) -> int:
     raise VoiceError(f"「{config.speaker}」という声はありません（{names}）")
 
 
-def _samples(file: bytes) -> Samples:
+def read_wav(file: bytes) -> Samples:
+    """The sound in a WAV file that the engine has made."""
     try:
         with wave.open(io.BytesIO(file)) as sound:
             if sound.getsampwidth() != 2 or sound.getframerate() != SPEAKER_RATE:

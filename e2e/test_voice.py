@@ -1,4 +1,4 @@
-"""A real spoken conversation: the real program, models, engine and sound devices.
+"""Real spoken conversations: the real program, models, engine and sound devices.
 
 It needs everything `jarvis setup` installs, and a sound card whose output
 leads back into its microphone (a virtual cable). What JARVIS says comes back
@@ -25,6 +25,8 @@ import sounddevice as sd
 from jarvis import config
 from jarvis.core import instant
 from jarvis.core.instant import Work
+from jarvis.measure import clap
+from jarvis.voice.sound import MIC_RATE, Samples
 
 SETTINGS = config.load()
 # Not the voice of JARVIS, so that the two can be told apart when listening in.
@@ -47,14 +49,38 @@ def say(text: str) -> None:
     query = json.loads(ask(f"{SETTINGS.voice.url}/audio_query", {}, text=text, speaker=_USER_VOICE))
     query |= {"outputSamplingRate": 24000, "outputStereo": False}
     sound = ask(f"{SETTINGS.voice.url}/synthesis", query, speaker=_USER_VOICE)
-    sd.play(np.frombuffer(sound[44:], np.int16).astype(np.float32) / 32768, 24000)
+    play(np.frombuffer(sound[44:], np.int16).astype(np.float32) / np.float32(32768), 24000)
+
+
+def clap_twice() -> None:
+    pause = np.zeros(MIC_RATE // 8, np.float32)
+    play(np.concatenate([clap(0.5), pause, clap(0.4, seed=2)]), MIC_RATE)
+
+
+def play(sound: Samples, rate: int) -> None:
+    # Sound cards swallow the first and the last tenths of a second. And with less time to spare, a busy
+    # computer plays it with gaps.
+    edge = np.zeros(rate // 3, np.float32)
+    sd.play(np.concatenate([edge, sound, edge]), rate, latency=0.2)
     sd.wait()
 
 
+@pytest.fixture(autouse=True)
+def a_room() -> Iterator[None]:
+    """No room is as silent as a virtual cable that nobody uses."""
+    noise = np.random.default_rng(0).normal(0, 0.0005, MIC_RATE).astype(np.float32)[:, None]
+
+    def murmur(out: Samples, frames: int, when: object, status: object) -> None:
+        out[:] = noise[:frames]
+
+    with sd.OutputStream(MIC_RATE, channels=1, dtype="float32", latency=0.2, callback=murmur):
+        yield
+
+
 class Program:
-    def __init__(self) -> None:
+    def __init__(self, *arguments: str) -> None:
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "jarvis"],
+            [sys.executable, "-m", "jarvis", *arguments],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -75,7 +101,13 @@ class Program:
         self.process.stdin.write(text + "\n")
         self.process.stdin.flush()
 
-    def expect(self, what: str, wanted: Callable[[str], bool], seconds: float) -> str:
+    def expect(
+        self,
+        what: str,
+        wanted: Callable[[str], bool],
+        seconds: float,
+        unwanted: Callable[[str], bool] = lambda line: False,
+    ) -> str:
         end = time.monotonic() + seconds
         seen: list[str] = []
         while time.monotonic() < end:
@@ -84,19 +116,27 @@ class Program:
             except queue.Empty:
                 assert self.process.poll() is None, f"JARVIS ended before {what}"
                 continue
+            assert not unwanted(seen[-1]), f"{seen[-1]} instead of {what}"
             if wanted(seen[-1]):
                 return seen[-1]
         raise AssertionError(f"{what} did not come; instead: {seen}")
 
 
 @pytest.fixture
-def jarvis() -> Iterator[Program]:
-    program = Program()
-    yield program
-    program.process.kill()
+def start() -> Iterator[Callable[..., Program]]:
+    programs: list[Program] = []
+
+    def begin(*arguments: str) -> Program:
+        programs.append(Program(*arguments))
+        return programs[-1]
+
+    yield begin
+    for program in programs:
+        program.process.kill()
 
 
-def test_a_spoken_conversation(jarvis: Program) -> None:
+def test_a_spoken_conversation(start: Callable[..., Program]) -> None:
+    jarvis = start()
     jarvis.expect("the microphone", lambda line: line == "マイク: オン", 180)
     time.sleep(5)  # the greeting, which it must not take for the user
 
@@ -115,5 +155,45 @@ def test_a_spoken_conversation(jarvis: Program) -> None:
     jarvis.type("/stop")
     jarvis.type("ありがとう")
     jarvis.expect("the reply to what was typed", lambda line: line == "JARVIS  どういたしまして。", 10)
+    time.sleep(3)
+
+    # On standby it only listens for its name and for claps.
+    jarvis.type("")
+    jarvis.expect("standby", lambda line: line.startswith("マイク: 待機中"), 5)
+    say("今日はとても寒いですね")
+    time.sleep(2)
+    say("ジャービス、おはよう")
+    jarvis.expect("a conversation", lambda line: line == "マイク: オン", 10, lambda line: "寒い" in line)
+    jarvis.expect("what was heard", lambda line: line == "あなた  おはよう", 10)
+    time.sleep(4)
+    jarvis.type("")
+    jarvis.expect("standby", lambda line: line.startswith("マイク: 待機中"), 5)
+    clap_twice()
+    jarvis.expect("the answer to the claps", lambda line: line == f"JARVIS  {instant.CALLED}", 5)
+    time.sleep(3)
+
+    # It can be interrupted.
+    say("日本の歴史を詳しく説明して")
+    jarvis.expect("the question", lambda line: line.startswith("あなた  日本の歴史"), 15)
+    jarvis.expect("the first reply", lambda line: line.startswith("JARVIS  "), 10)
+    jarvis.expect("the answer", lambda line: line.startswith("JARVIS  "), 120)
+    time.sleep(3)
+    say("静かにして")
+    jarvis.expect("silence", lambda line: line == f"JARVIS  {instant.STOPPED}", 10)
+
     jarvis.type("/quit")
     assert jarvis.process.wait(timeout=30) == 0
+
+
+def test_the_microphone_check(start: Callable[..., Program]) -> None:
+    trial = start("mic")
+    trial.expect("the question for its name", lambda line: line.startswith("いつもの場所から"), 60)
+    for _ in range(3):
+        say("ジャービス")
+        time.sleep(1.5)
+    trial.expect("the question for claps", lambda line: line.startswith("手を 2 回"), 30)
+    for _ in range(3):
+        clap_twice()
+        time.sleep(1.5)
+    trial.expect("the result", lambda line: line == "よく聞こえています。", 60)
+    assert trial.process.wait(timeout=30) == 0

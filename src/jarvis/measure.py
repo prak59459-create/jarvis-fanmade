@@ -1,4 +1,4 @@
-"""What the measuring commands share: a report, a stopwatch, and an eye on the GPU's memory."""
+"""What the measuring commands share: a report, a stopwatch, an eye on the GPU's memory, and hands that clap."""
 
 import asyncio
 import statistics
@@ -9,9 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from . import config as settings
 from . import system
 from .core.ollama import OllamaModel
+from .voice.sound import MIC_RATE, Samples
 
 
 class Report:
@@ -91,3 +94,14 @@ async def first_and_whole(pieces: AsyncGenerator[str]) -> tuple[float, float]:
             if piece and not first:
                 first = time.perf_counter() - began
     return first, time.perf_counter() - began
+
+
+def clap(loud: float, seed: int = 0) -> Samples:
+    """A made-up clap: a burst of noise that rings a little and dies away in the room."""
+    time = np.arange(MIC_RATE // 4) / MIC_RATE
+    frequency = np.fft.rfftfreq(len(time), 1 / MIC_RATE)
+    colour = frequency / (frequency + 300) / np.sqrt(1 + ((frequency - 1400) / 900) ** 2)
+    noise = np.random.default_rng(seed).normal(0, 1, len(time))
+    burst = np.fft.irfft(np.fft.rfft(noise) * colour, len(time))
+    burst *= np.exp(-time / 0.008) + 0.25 * np.exp(-time / 0.06) * (time > 0.002)
+    return (burst * (loud / float(np.abs(burst).max()))).astype(np.float32)

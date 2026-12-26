@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 _AHEAD = 2
 # How long a room keeps sounding after the loudspeaker has fallen silent.
 _ECHO = 0.3
+# For so long the microphone may still come up with something JARVIS has said.
+_REMEMBERED = 3.0
 
 
 class Voice(Protocol):
@@ -28,6 +31,9 @@ class Player(Protocol):
         """Plays 24 kHz sound; returns when it is over or stopped."""
 
     def stop(self) -> None: ...
+
+    def turn(self, volume: float) -> None:
+        """1 is normal; at 0 the sound waits until it may go on."""
 
 
 class SpokenReply:
@@ -41,7 +47,7 @@ class SpokenReply:
         self._voice = voice
         self._on_trouble = on_trouble
         self._sentences: asyncio.Queue[str | None] = asyncio.Queue()
-        self._sounds: asyncio.Queue[Samples | None] = asyncio.Queue(_AHEAD)
+        self._spoken: asyncio.Queue[tuple[str, Samples] | None] = asyncio.Queue(_AHEAD)
         self._making = asyncio.create_task(self._make())
 
     def feed(self, sentence: str) -> None:
@@ -54,12 +60,13 @@ class SpokenReply:
     def drop(self) -> None:
         self.dropped = True
         self._making.cancel()
-        while not self._sounds.empty():
-            self._sounds.get_nowait()
-        self._sounds.put_nowait(None)
+        while not self._spoken.empty():
+            self._spoken.get_nowait()
+        self._spoken.put_nowait(None)
 
-    async def next_sound(self) -> Samples | None:
-        return None if self.dropped else await self._sounds.get()
+    async def next(self) -> tuple[str, Samples] | None:
+        """The next sentence and its sound; None after the last one."""
+        return None if self.dropped else await self._spoken.get()
 
     async def _make(self) -> None:
         while (sentence := await self._sentences.get()) is not None:
@@ -68,8 +75,8 @@ class SpokenReply:
             except VoiceError as error:
                 self._on_trouble(error)
                 continue
-            await self._sounds.put(sound)
-        await self._sounds.put(None)
+            await self._spoken.put((sentence, sound))
+        await self._spoken.put(None)
 
 
 class Speaker:
@@ -86,11 +93,28 @@ class Speaker:
         self._news = asyncio.Event()
         self._sounding = False
         self._silent_since = 0.0
+        # The last sentences, and when each was over.
+        self._said: deque[tuple[str, float]] = deque(maxlen=3)
 
     @property
     def audible(self) -> bool:
         """Whether a microphone in the room would hear JARVIS now."""
         return self._sounding or time.monotonic() - self._silent_since < _ECHO
+
+    @property
+    def saying(self) -> str:
+        """What JARVIS has been saying in the last few seconds."""
+        now = time.monotonic()
+        return "".join(text for text, over in self._said if now - over < _REMEMBERED)
+
+    def turn(self, volume: float) -> None:
+        """Lowers the voice, or raises it again: 1 is normal. At 0 JARVIS waits in the middle of the word."""
+        self._player.turn(volume)
+
+    @property
+    def talking(self) -> bool:
+        """Whether a reply is being read."""
+        return self._current is not None
 
     @property
     def idle(self) -> bool:
@@ -146,11 +170,13 @@ class Speaker:
 
     async def _read(self, reply: SpokenReply) -> None:
         begun = False
-        while (sound := await reply.next_sound()) is not None:
+        while (spoken := await reply.next()) is not None:
+            text, sound = spoken
             if not begun:
                 begun = True
                 reply.on_start()
             self._sounding = True
+            self._said.append((text, math.inf))
             try:
                 await self._player.play(sound)
             except AudioError as error:
@@ -158,13 +184,15 @@ class Speaker:
             finally:
                 self._sounding = False
                 self._silent_since = time.monotonic()
+                self._said[-1] = (text, self._silent_since)
 
 
 class Silence:
     """The mouth when there is no voice: replies are only shown."""
 
-    audible = False
+    audible = talking = False
     idle = True
+    saying = ""
 
     def open(self, *, urgent: bool, on_start: Callable[[], None] = lambda: None) -> "Silence":
         on_start()
@@ -180,6 +208,9 @@ class Silence:
         return False
 
     def stop(self) -> None:
+        pass
+
+    def turn(self, volume: float) -> None:
         pass
 
     @contextmanager

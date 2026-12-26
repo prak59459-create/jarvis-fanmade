@@ -1,16 +1,22 @@
-"""Turns the sound of the microphone into utterances."""
+"""Turns the sound of the microphone into what was said to JARVIS."""
 
 import asyncio
+import difflib
 import logging
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, aclosing
+from enum import StrEnum
 from typing import Protocol
 
-from ..core import instant
-from .sound import Samples
+import numpy as np
+
+from ..core import instant, name
+from ..core.instant import Action
+from .sound import MIC_RATE, Samples
+from .stt import Transcript
 from .vad import Began, Ended, Endpointer, Paused, Resumed
 
 log = logging.getLogger(__name__)
@@ -21,26 +27,109 @@ _UNFINISHED = re.compile(
     r"(を|が|に|へ|と|で|や|から|けど|けれど|ので|のに|とか|たら|なら|(?<![るたいなだ])の|えっと|えーと|あの|あと)$"
 )
 _UNFINISHED_SILENCE = 1.4
+# Many take a breath after the name before they say what they want.
+_SILENCE_AFTER_THE_NAME = 0.8
+
+# In front of a television there is no pause behind the name, so while somebody talks on and on, the last
+# seconds are searched for it every now and then.
+_SEARCHED = 2.4
+_SEARCH_EVERY = 0.6
+
+# JARVIS lowers its voice when somebody starts to talk, and stops when it turns out to be more than a word.
+_LOWERED = 0.3
+_MORE_THAN_A_WORD = 1.2
+
+# Whoever talks over JARVIS more often than this in a row does not listen to it. It may be a television.
+_INTERRUPTIONS = 4
+
+# How much of what was heard has to be the words of JARVIS to be nothing but its echo.
+_ECHO = 0.7
+
+
+class Mode(StrEnum):
+    # The microphone is off.
+    OFF = "off"
+    # JARVIS waits for its name or for two claps.
+    STANDBY = "standby"
+    # All that is said is meant for JARVIS.
+    OPEN = "open"
 
 
 class SpeechToText(Protocol):
-    def transcribe(self, sound: Samples) -> str: ...
+    def transcribe(self, sound: Samples) -> Transcript: ...
+
+
+class Claps(Protocol):
+    def feed(self, block: Samples) -> bool: ...
+
+
+class Echo(Protocol):
+    def __call__(self, near: Samples, far: Samples) -> tuple[Samples, Samples]: ...
 
 
 class Room(Protocol):
-    """What the listener needs to know about the mouth."""
+    """What the listener needs to know about the mouth, and what it asks of it."""
 
     @property
     def audible(self) -> bool: ...
 
+    @property
+    def saying(self) -> str: ...
+
+    def turn(self, volume: float) -> None: ...
+
     def hold(self) -> AbstractContextManager[None]: ...
 
 
-class Listener:
-    """Hears one utterance after another while it is active.
+class _Utterance:
+    """What somebody is saying."""
 
-    JARVIS would hear its own voice through the loudspeaker, so nothing is
-    heard while it speaks.
+    def __init__(self, *, endless: bool, interrupts: bool) -> None:
+        self.draft: asyncio.Task[str] | None = None
+        # The name was found while somebody talked, and only what came after it was kept.
+        self.picked_out = False
+        # It is of no concern to JARVIS, which can go on talking.
+        self.passing = False
+        # It comes after a long time of nothing but talk.
+        self.endless = endless
+        # JARVIS was talking when it began.
+        self.interrupts = interrupts
+        self._blocks = self._over_jarvis = 0
+        self._hold: AbstractContextManager[None] | None = None
+
+    def goes_on(self, *, audible: bool) -> None:
+        self._blocks += 1
+        self._over_jarvis += audible
+
+    @property
+    def over_jarvis(self) -> bool:
+        """Whether JARVIS was talking for most of the time."""
+        return self._over_jarvis > self._blocks / 2
+
+    def silence(self, room: Room) -> None:
+        """Keeps JARVIS from starting to talk until this is over."""
+        if not self._hold:
+            self._hold = room.hold()
+            self._hold.__enter__()
+
+    def drop_draft(self) -> None:
+        if self.draft:
+            self.draft.cancel()
+            self.draft = None
+
+    def over(self) -> None:
+        if self._hold:
+            self._hold.__exit__(None, None, None)
+            self._hold = None
+
+
+class Listener:
+    """Hears everything, but only passes on what is meant for JARVIS.
+
+    That is what comes with its name or after two claps, and then all that is
+    said until nobody has talked for a while, or somebody does not stop
+    talking. The user can talk while JARVIS does: it lowers its voice, and
+    falls silent if that was meant for it.
     """
 
     def __init__(
@@ -49,97 +138,272 @@ class Listener:
         stt: SpeechToText,
         room: Room,
         *,
+        echo: Echo,
+        claps: Claps | None,
         on_heard: Callable[[str, float], Awaitable[None]],
-        on_active: Callable[[bool], None],
+        on_claps: Callable[[float], None],
+        on_mode: Callable[[Mode], None],
         busy: Callable[[], bool],
         idle_after: float,
     ) -> None:
         self._endpointer = endpointer
         self._stt = stt
         self._room = room
+        self._echo = echo
+        self._claps = claps
         self._on_heard = on_heard
-        self._on_active = on_active
+        self._on_claps = on_claps
+        self._on_mode = on_mode
         self._busy = busy
         self._idle_after = idle_after
-        self._active = False
+        self._mode = Mode.OFF
+        self._awake = asyncio.Event()
         self._last_sound = 0.0
-        self._draft: asyncio.Task[str] | None = None
-        self._turn_to_speak: AbstractContextManager[None] | None = None
+        # Somebody has just called JARVIS, so what is said next is meant for it.
+        self._called = False
+        # How often in a row JARVIS was not left to finish what it had to say.
+        self._interruptions = 0
+        self._utterance: _Utterance | None = None
+        self._next_search = _SEARCHED
+        self._search: asyncio.Task[None] | None = None
+        self._jobs: set[asyncio.Task[None]] = set()
         self._reader = ThreadPoolExecutor(1, "stt")
 
     @property
-    def active(self) -> bool:
-        return self._active
+    def mode(self) -> Mode:
+        return self._mode
 
-    @active.setter
-    def active(self, now: bool) -> None:
-        if now is self._active:
-            return
-        self._active = now
-        self._last_sound = time.monotonic()
+    @mode.setter
+    def mode(self, now: Mode) -> None:
         self._forget()
-        self._on_active(now)
+        if now is Mode.OPEN:
+            self._endpointer.levels.single_out()
+        else:
+            self._endpointer.levels.welcome_everybody()
+        self._change(now)
 
-    async def run(self, frames: AsyncGenerator[Samples]) -> None:
+    def _change(self, now: Mode) -> None:
+        self._last_sound = time.monotonic()
+        self._called = now is Mode.OPEN
+        self._interruptions = 0
+        if now is not self._mode:
+            self._mode = now
+            if now is Mode.OFF:
+                self._awake.clear()
+            else:
+                self._awake.set()
+            self._on_mode(now)
+
+    async def run(self, microphone: Callable[[], AsyncGenerator[tuple[Samples, Samples]]]) -> None:
+        """Listens until there is nothing more to hear.
+
+        `microphone` opens it. The sound comes in pairs: what was heard, and what JARVIS played meanwhile.
+        """
         try:
-            async with aclosing(frames):
-                async for block in frames:
-                    if self._active:
-                        await self._hear(block)
+            while True:
+                await self._awake.wait()
+                async with aclosing(microphone()) as blocks:
+                    async for near, far in blocks:
+                        if self._mode is Mode.OFF:
+                            break
+                        self._hear(near, far)
+                    else:
+                        break
+            await asyncio.gather(*self._jobs)
         finally:
             self._forget()
+            for job in self._jobs:
+                job.cancel()
             self._reader.shutdown(wait=False, cancel_futures=True)
 
-    async def _hear(self, block: Samples) -> None:
-        if self._room.audible:
-            self._last_sound = time.monotonic()
-            self._forget()
+    def _hear(self, near: Samples, far: Samples) -> None:
+        clear, voice = self._echo(near, far)
+        if self._claps and self._claps.feed(clear):
+            log.info("two claps")
+            self.mode = Mode.OPEN
+            self._on_claps(time.perf_counter())
             return
-        match self._endpointer.feed(block):
+        match self._endpointer.feed(clear, voice):
             case Began():
-                # JARVIS does not start to speak while the user does.
-                self._turn_to_speak = self._room.hold()
-                self._turn_to_speak.__enter__()
+                self._utterance = _Utterance(
+                    endless=self._endpointer.levels.endless, interrupts=self._room.audible
+                )
+                self._next_search = _SEARCHED
             case Paused(sound):
-                self._draft = asyncio.create_task(self._read_ahead(sound))
+                self._pause(sound)
             case Resumed():
-                self._drop_draft()
-            case Ended(sound, silence):
-                stopped = time.perf_counter() - silence
-                text = await self._draft if self._draft else await self._transcribe(sound)
-                if _is_speech(text):
-                    # The first reply is on its way when this returns; only then may JARVIS speak again.
-                    await self._on_heard(text, stopped)
-                self._forget()
+                self._go_on()
+            case Ended(sound, silence, faint):
+                self._end(sound, time.perf_counter() - silence, faint)
+        if self._utterance:
+            self._attend(self._utterance)
+        now = time.monotonic()
         if self._endpointer.in_speech or self._busy():
-            self._last_sound = time.monotonic()
-        elif self._idle_after and time.monotonic() - self._last_sound > self._idle_after:
-            self.active = False
+            self._last_sound = now
+        elif self._mode is Mode.OPEN and self._idle_after and now - self._last_sound > self._idle_after:
+            self.mode = Mode.STANDBY
 
-    async def _read_ahead(self, sound: Samples) -> str:
-        """Reads what was said while it is still open whether the user has finished."""
-        text = await self._transcribe(sound)
-        if _UNFINISHED.search(text):
+    def _attend(self, utterance: _Utterance) -> None:
+        """What to do for as long as somebody talks."""
+        length = self._endpointer.length
+        utterance.goes_on(audible=self._room.audible)
+        if self._mode is Mode.OPEN and self._endpointer.faint:
+            utterance.over()
+            self._room.turn(1)
+            if utterance.picked_out and length >= _SILENCE_AFTER_THE_NAME:
+                # The user has said no more than the name, and only the others go on.
+                self._endpointer.reset()
+                self._end(np.zeros(0, np.float32), time.perf_counter() - length, faint=True)
+        elif self._mode is Mode.OPEN:
+            utterance.silence(self._room)
+            if self._room.audible and not utterance.passing:
+                self._room.turn(_LOWERED if length < _MORE_THAN_A_WORD else 0)
+        elif length >= self._next_search and (self._search is None or self._search.done()):
+            self._next_search = length + _SEARCH_EVERY
+            self._search = asyncio.create_task(self._search_for_the_name(utterance))
+
+    def _pause(self, sound: Samples) -> None:
+        """The user may have finished, so what they said is read already."""
+        if utterance := self._utterance:
+            utterance.draft = asyncio.create_task(self._read_ahead(utterance, self._relevant(sound)))
+
+    def _go_on(self) -> None:
+        if utterance := self._utterance:
+            utterance.drop_draft()
+            utterance.passing = False
+
+    def _end(self, sound: Samples, stopped: float, faint: bool) -> None:
+        utterance = self._utterance
+        if utterance and faint and not utterance.picked_out:
+            self._forget()
+        elif utterance:
+            self._utterance = None
+            if faint:
+                utterance.drop_draft()
+                sound = sound[:0]
+            job = asyncio.create_task(self._take(utterance, self._relevant(sound), stopped))
+            self._jobs.add(job)
+            job.add_done_callback(self._jobs.discard)
+
+    def _relevant(self, sound: Samples) -> Samples:
+        """In standby it does not matter what was said long before the name."""
+        return sound[-round(2 * _SEARCHED * MIC_RATE) :] if self._mode is Mode.STANDBY else sound
+
+    async def _read_ahead(self, utterance: _Utterance, sound: Samples) -> str:
+        text = await self._text_of(sound)
+        if utterance is not self._utterance:
+            return text
+        if self._mode is Mode.STANDBY:
+            if not self._is_call(utterance, text):
+                return text
+            self._wake(utterance)
+        if utterance.picked_out and not _is_speech(text):
+            text = name.NAME
+        found = instant.match(text)
+        if not _is_speech(text) or self._is_echo(utterance, text) or (found and found.action is Action.NOD):
+            utterance.passing = True
+            self._room.turn(1)
+        elif found and found.text == instant.CALLED:
+            self._endpointer.wait_longer(_SILENCE_AFTER_THE_NAME)
+        elif found:
+            # It is complete, so there is no reason to wait for more.
+            self._endpointer.wait_no_longer()
+        elif _UNFINISHED.search(text):
             self._endpointer.wait_longer(_UNFINISHED_SILENCE)
         return text
 
-    async def _transcribe(self, sound: Samples) -> str:
-        began = time.perf_counter()
-        text = await asyncio.get_running_loop().run_in_executor(self._reader, self._stt.transcribe, sound)
-        log.info("read %.1f s of speech in %.0f ms", len(sound) / 16000, (time.perf_counter() - began) * 1000)
-        return text
+    async def _search_for_the_name(self, utterance: _Utterance) -> None:
+        length = self._endpointer.length
+        heard = await self._read(self._endpointer.last(_SEARCHED))
+        if utterance is not self._utterance or self._mode is not Mode.STANDBY:
+            return
+        end = name.called_until(heard.text)
+        if end and heard.times and not self._is_echo(utterance, heard.text):
+            called = length - _SEARCHED + heard.times[end - 1]
+            utterance.picked_out = True
+            self._wake(utterance)
+            self._endpointer.keep_behind_the_name(self._endpointer.length - called)
 
-    def _drop_draft(self) -> None:
-        if self._draft:
-            self._draft.cancel()
-            self._draft = None
+    async def _take(self, utterance: _Utterance, sound: Samples, stopped: float) -> None:
+        """Passes on what was said, if it was said to JARVIS."""
+        try:
+            text = await utterance.draft if utterance.draft else await self._text_of(sound)
+            if self._mode is Mode.STANDBY and self._is_call(utterance, text):
+                self._wake(utterance)
+            if utterance.picked_out and not _is_speech(text):
+                text = name.NAME
+            if self._mode is not Mode.OPEN or not _is_speech(text) or self._is_echo(utterance, text):
+                return
+            if self._is_no_conversation(utterance, text):
+                log.info("somebody talks all the time, and not to JARVIS")
+                self.mode = Mode.STANDBY
+                return
+            asked = name.request(text)
+            self._called = asked == name.NAME
+            # The first reply is on its way when this returns. Only then may JARVIS speak again.
+            await self._on_heard(asked or text, stopped)
+        except Exception:
+            log.exception("what was said got lost")
+        finally:
+            utterance.over()
+            if not self._utterance:
+                self._room.turn(1)
+
+    def _is_call(self, utterance: _Utterance, text: str) -> bool:
+        """Whether somebody wants something from JARVIS although there is no conversation."""
+        found = instant.match(text)
+        stops = self._room.audible and found is not None and found.action is Action.STOP
+        return (stops or name.request(text) is not None) and not self._is_echo(utterance, text)
+
+    def _is_no_conversation(self, utterance: _Utterance, text: str) -> bool:
+        """Whether it comes from a television, or from people who talk with each other."""
+        if self._called or self._is_call(utterance, text):
+            self._interruptions = 0
+            return False
+        if not utterance.interrupts:
+            self._interruptions = 0
+        elif not utterance.passing:
+            self._interruptions += 1
+        return utterance.endless or self._interruptions > _INTERRUPTIONS
+
+    def _is_echo(self, utterance: _Utterance, text: str) -> bool:
+        """Whether the microphone has heard nobody but JARVIS."""
+        saying = self._room.saying
+        if not saying or not utterance.over_jarvis:
+            return False
+        same = difflib.SequenceMatcher(None, text, saying, autojunk=False).get_matching_blocks()
+        return sum(part.size for part in same if part.size > 1) >= _ECHO * max(2, len(text))
+
+    def _wake(self, utterance: _Utterance) -> None:
+        self._endpointer.levels.single_out(_CALL)
+        self._change(Mode.OPEN)
+        utterance.silence(self._room)
+
+    async def _text_of(self, sound: Samples) -> str:
+        return (await self._read(sound)).text if len(sound) else ""
+
+    async def _read(self, sound: Samples) -> Transcript:
+        began = time.perf_counter()
+        heard = await asyncio.get_running_loop().run_in_executor(self._reader, self._stt.transcribe, sound)
+        took = (time.perf_counter() - began) * 1000
+        if self._mode is Mode.OPEN:
+            log.info("read %.1f s of speech in %.0f ms", len(sound) / MIC_RATE, took)
+        return heard
 
     def _forget(self) -> None:
+        """Drops what is being said."""
         self._endpointer.reset()
-        self._drop_draft()
-        if self._turn_to_speak:
-            self._turn_to_speak.__exit__(None, None, None)
-            self._turn_to_speak = None
+        if self._search:
+            self._search.cancel()
+        if self._utterance:
+            self._utterance.drop_draft()
+            self._utterance.over()
+            self._utterance = None
+        self._room.turn(1)
+
+
+# The name was called in so many of the last seconds.
+_CALL = 1.6
 
 
 def _is_speech(text: str) -> bool:

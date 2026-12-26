@@ -1,6 +1,7 @@
 """The conversation as the user sees it, with scripted models."""
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -100,6 +101,10 @@ class Mouth:
 
     def close(self) -> None:
         pass
+
+    @property
+    def talking(self) -> bool:
+        return self.speaking
 
     def interrupt(self) -> bool:
         speaking, self.speaking = self.speaking, False
@@ -484,6 +489,51 @@ async def test_one_utterance_at_a_time(table: Table) -> None:
     table.quick.scripts = [[0.05, "寒いですね。"]]
     await asyncio.gather(table.say("今日は寒いね"), table.say("おはよう"))
     assert [text for _, text in table.heard] == ["寒いですね。", "おはようございます。"]
+
+
+@pytest.mark.parametrize("nod", ["うん", "なるほど", "へえ、そうなんだ"])
+async def test_jarvis_goes_on_when_the_user_only_nods(table: Table, nod: str) -> None:
+    table.expert.scripts = [["3776メートル", "です。"]]
+    await table.say("富士山の高さを教えて")
+    await table.quiet()
+    table.events.clear()
+    table.mouth.speaking = True
+    await table.core.handle(nod, by_voice=True)
+    assert table.mouth.speaking
+    assert table.heard == []
+    # The nod is no new subject either, so 「それ」 still means the mountain.
+    latest = table.core.conversation.latest
+    assert latest
+    assert latest.user == "富士山の高さを教えて"
+    # What was typed was meant for JARVIS in any case.
+    await table.core.handle(nod, by_voice=False)
+    assert not table.mouth.speaking
+
+
+async def test_a_nod_answers_a_question_that_is_still_being_read(table: Table) -> None:
+    table.expert.scripts = [["どちらの富士山ですか。"], ["静岡県です。"]]
+    await table.say("富士山のことを教えて")
+    await table.quiet()
+    table.mouth.speaking = True
+    await table.core.handle("はい", by_voice=True)
+    await table.quiet()
+    assert not table.mouth.speaking
+    assert table.heard[-1] == (Source.EXPERT, "静岡県です。")
+
+
+async def test_anything_else_interrupts(table: Table) -> None:
+    table.mouth.speaking = True
+    await table.core.handle("おはよう", by_voice=True)
+    assert not table.mouth.speaking
+    assert table.heard == [(Source.INSTANT, "おはようございます。")]
+
+
+async def test_claps_get_an_answer(table: Table) -> None:
+    table.mouth.replies, table.mouth.speaking = [["富士山の高さは"]], True
+    table.core.attend(time.perf_counter())
+    assert not table.mouth.speaking
+    assert table.heard == [(Source.INSTANT, instant.CALLED)]
+    assert table.mouth.replies[-1] == [instant.CALLED]
 
 
 async def test_listening_state(table: Table) -> None:

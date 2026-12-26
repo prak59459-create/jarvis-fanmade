@@ -7,8 +7,8 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
+from . import autostart, downloads, services, system, team
 from . import config as settings
-from . import downloads, services, system, team
 from .config import Config
 from .core import instant
 from .core.cloud import Provider, check_key, internet, models_of
@@ -34,21 +34,22 @@ class Finding:
 async def doctor(config: Config) -> bool:
     """Prints a line for everything; True if JARVIS can do all it should."""
     findings = [_computer(), _gpu(), _speech_models()]
-    _show(findings)
+    show(findings)
     async with AsyncExitStack() as at_end:
         for check in (_ollama(at_end, config), _cloud(config), _voicevox(at_end, config)):
             found = await check
-            _show(found)
+            show(found)
             findings += found
-    sound = _sound(config)
-    _show(sound)
-    findings += sound
+    show([_autostart()])
+    found = sound(config)
+    show(found)
+    findings += found
     missing = [f for f in findings if f.needed and not f.ok]
     print("\n足りないものがあります。" if missing else "\nすべてそろっています。")
     return not missing
 
 
-def _show(findings: list[Finding]) -> None:
+def show(findings: list[Finding]) -> None:
     for f in findings:
         mark = "OK" if f.ok else "NG" if f.needed else "--"
         print(f"[{mark}] {f.what}: {f.detail}", flush=True)
@@ -126,20 +127,28 @@ async def _voicevox(at_end: AsyncExitStack[Any], config: Config) -> list[Finding
     ]
 
 
-def _sound(config: Config) -> list[Finding]:
+def _autostart() -> Finding:
+    registered = autostart.current() == autostart.command(settings.home())
+    detail = "オン" if registered else "オフ"
+    return Finding(
+        "自動起動", registered, detail, "オンにするなら jarvis.bat autostart on です。", needed=False
+    )
+
+
+def sound(config: Config) -> list[Finding]:
+    """The microphone, the loudspeaker, and what turns speech into text."""
     findings = []
     try:
-        from .voice.audio import Loudspeaker, Microphone
+        from .voice.audio import check
 
-        for what, open_it in (
-            ("マイク", lambda: Microphone(config.mic.device)),
-            ("スピーカー", lambda: Loudspeaker(config.voice.device).close()),
+        for what, name, kind in (
+            ("マイク", config.mic.device, "input"),
+            ("スピーカー", config.voice.device, "output"),
         ):
             try:
-                open_it()
-                findings.append(Finding(what, True, "使えます"))
+                findings.append(Finding(what, True, check(name, kind)))
             except AudioError as error:
-                findings.append(Finding(what, False, str(error), _SOUND))
+                findings.append(Finding(what, False, f"使えません: {error}", _SOUND))
     except OSError as error:
         findings.append(Finding("マイクとスピーカー", False, str(error)))
     try:

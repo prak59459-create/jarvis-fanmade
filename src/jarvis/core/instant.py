@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
+from . import name
 from .text import cut
 
 
@@ -30,6 +31,8 @@ class Instant:
 
 
 READY = "起動しました。ご用件をどうぞ。"
+READY_WHEN_CALLED = "起動しました。待機しています。"
+CALLED = "はい、何でしょうか。"
 NOD = "はい。"
 STOPPED = "止めました。"
 NOTHING_TO_STOP = "はい、待機しています。"
@@ -122,7 +125,10 @@ _COMMANDS: list[tuple[Action, str, str]] = [
     (
         Action.STOP,
         r"(ストップ|止めて|とめて|止まって|やめて|中止|中断|キャンセル)(して|ください|下さい|お願い|お願いします)*"
-        r"|やっぱり?(いい|やめ)(や|よ|です|ます|る)?|もういい(や|よ|です)?|静かに(して)?(ください)?|黙って",
+        r"|やっぱり?(いい|やめ)(や|よ|です|ます|る)?|(わかった|分かった|うん|はい)?(から)?[、\s]*もういい(や|よ|です)?"
+        r"|もう(十分|じゅうぶん|結構)(だよ|だ|です)?|静かに(して)?(ください)?|黙って(ください)?|うるさい(よ|な)?"
+        # What 「ストップ」 is taken for now and then while JARVIS talks.
+        r"|ストック(です)?|スタッフ",
         "",
     ),
     (
@@ -161,6 +167,8 @@ _REPLIES: list[tuple[str, str]] = [
     (r"(お疲れ|おつかれ)(さま|様)?(です|でした)?", "お疲れさまです。"),
     (r"(ごめん|ごめんね|ごめんなさい|すみません|すまない)", "お気になさらず。"),
     (r"よろしく(ね|お願い|お願いします)?", "こちらこそ、よろしくお願いします。"),
+    (r"(ねえ|ねぇ|おい|ちょっと)+", CALLED),
+    (r"(ちょっと|少し)?(待って|まって)(ください|下さい|くれ|て|ね|よ)?", "はい、お待ちします。"),
     (
         r"(すごい|さすが|えらい|偉い|賢い|かしこい|天才|完璧)(ね|な|だね|だな|です|ですね|じゃん)?",
         "恐れ入ります。",
@@ -177,14 +185,6 @@ _REPLIES: list[tuple[str, str]] = [
     ),
 ]
 
-_CALLED = "はい、何でしょうか。"
-
-# 「ジャービス、今何時」 and 「ジャービス今何時」 address JARVIS; 「ジャービスの声」 is about it.
-_NAME = re.compile(
-    r"^(ねえ|ねぇ|おい|ヘイ|へい|hey|ok)?[、,\s]*(ジャー?[ビヴ]ィ?ス|ジャーヴィス|jarvis)(さん)?"
-    r"([、,。!?！？\s]+|(?![のはがをにと]|も(?!う)|って))",
-    re.I,
-)
 _FILLER = re.compile(
     r"^((えーっと|えーと|えっと|ええと|えー|あのー|あのさ|あの|うーんと|うーん|んーと|んー)[、,\s]*)+"
 )
@@ -205,7 +205,7 @@ def tidy(text: str) -> str:
     """The utterance without the name it was addressed to, hesitations and stray punctuation."""
     text = unicodedata.normalize("NFKC", text).strip()
     text = _FILLER.sub("", text)
-    text = _NAME.sub("", text)
+    text = name.without(text)
     text = _FILLER.sub("", text)
     return text.strip()
 
@@ -214,8 +214,7 @@ def match(heard: str, now: datetime | None = None) -> Instant | None:
     """The fixed reply to an utterance, or None when it takes a model."""
     text = _EDGE.sub("", tidy(heard)).lower()
     if not text:
-        named = _NAME.match(_FILLER.sub("", unicodedata.normalize("NFKC", heard).strip()))
-        return Instant(Action.REPLY, _CALLED) if named else None
+        return Instant(Action.REPLY, CALLED) if name.is_called(heard) else None
     for action, pattern, reply in _COMMANDS:
         if re.fullmatch(pattern, text):
             return Instant(action, reply)
@@ -361,7 +360,7 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
 
     `services`: the spoken names of the AI services in use.
     """
-    phrases = [READY, *(p for group in _STARTING.values() for p in group), _CALLED]
+    phrases = [CALLED, READY, READY_WHEN_CALLED, *(p for group in _STARTING.values() for p in group)]
     phrases += [reply for _, _, reply in _COMMANDS if reply] + [reply for _, reply in _REPLIES]
     phrases += [
         STOPPED,

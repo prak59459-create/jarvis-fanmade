@@ -30,7 +30,8 @@ _MOST_PAGES = 3
 
 HELP = """\
 文字を入力して Enter      JARVIS に話しかける
-何も入力せずに Enter      話している途中なら黙る。そうでなければマイクのオン・オフ
+何も入力せずに Enter      話している途中なら黙る。そうでなければ会話を始める・終える
+/mute                    マイクを完全に切る・入れる
 /stop                    話も作業も止める（「ストップ」でも同じ）
 /model                   答える AI を見る・切り替える（例: /model gemini、/model local）
 /usage                   クラウドの AI を使った回数を見る
@@ -87,7 +88,7 @@ class Console:
                     self._session.app.invalidate()
 
     def _toolbar(self) -> str:
-        return f" {self._state}   Enter: マイク切替・黙る   /help   /quit"
+        return f" {self._state}   Enter: 黙る・会話の開始と終了   /help   /quit"
 
     def _print(self, *parts: tuple[str, str]) -> None:
         if self.interactive:
