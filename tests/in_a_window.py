@@ -95,7 +95,8 @@ async def main(found: Callable[..., None]) -> None:
     console.note("said meanwhile")
     await asyncio.sleep(0.5)
     found(stopped_for=time.monotonic() - began, meanwhile=screen())
-    careless = threading.Thread(target=lambda: print("careless", file=sys.__stdout__, flush=True))
+    # It has the window opened for itself. Else it would keep everybody from using the standard output.
+    careless = threading.Thread(target=lambda: Path("CONOUT$").write_text("careless"))
     careless.start()
     await asyncio.sleep(1)
     found(others_are_stopped=careless.is_alive())
