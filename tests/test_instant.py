@@ -105,6 +105,9 @@ def test_tidy(heard: str, left: str) -> None:
     [
         ("17かける23は", Work.CALCULATE),
         ("125足す78は？", Work.CALCULATE),
+        ("12800円の商品が3割引だといくら", Work.CALCULATE),
+        ("10時15分に出て1時間50分かかると何時に着く", Work.CALCULATE),
+        ("サイコロを2個振ってぞろ目が出る確率は", Work.CALCULATE),
         ("英語で自己紹介文を書いて", Work.WRITE),
         ("Pythonで素数を判定する関数を書いて", Work.WRITE),
         ("会議の案内メールの文面を考えてほしい", Work.WRITE),
@@ -127,6 +130,7 @@ def test_tidy(heard: str, left: str) -> None:
         ("宿題がわからない", Work.CHAT),
         ("それは違うよ", Work.CHAT),
         ("駅は近い？", Work.CHAT),
+        ("3時に友達が何人か来るよ", Work.CHAT),
         # A nod is enough for what has no end yet.
         ("今日テストだったんだけど", Work.NOD),
         # Nothing may be promised about what JARVIS can't do yet.

@@ -36,7 +36,7 @@ from .pool import Pool
 from .quick import QuickAI
 from .router import Job, Route, Switch
 from .tasks import Slots, Task, TaskManager, TaskStatus, WorkFailed
-from .text import Segment, SentenceSplitter, cut, speakable
+from .text import Segment, SentenceSplitter, cut, speakable, without_label
 
 log = logging.getLogger(__name__)
 
@@ -682,7 +682,7 @@ class _Answer:
         if self._speech:
             self._speech.close()
         if self.told:
-            self._turn.finish(self._whole.strip(), Source.EXPERT)
+            self._turn.finish(without_label(self._whole).strip(), Source.EXPERT)
 
     def _tell(self, segment: Segment) -> None:
         core, turn = self._core, self._turn

@@ -1,6 +1,6 @@
 import pytest
 
-from jarvis.core.text import Segment, SentenceSplitter, speakable
+from jarvis.core.text import Segment, SentenceSplitter, speakable, without_label
 
 
 def split(text: str, size: int = 1) -> list[Segment]:
@@ -20,6 +20,14 @@ def test_sentences(size: int) -> None:
         "よろしいですか？",
         "最後の行",
     ]
+
+
+@pytest.mark.parametrize("size", [1, 4, 1000])
+@pytest.mark.parametrize("label", ["結論：", "**結論：**\n", "答え: ", "結論\u3000：\n\n"])
+def test_a_label_in_front_of_the_answer_is_left_out(label: str, size: int) -> None:
+    text = f"{label}六冠です。結論：とは言いません。"
+    assert [s.text for s in split(text, size)] == ["六冠です。", "結論：とは言いません。"]
+    assert without_label(text) == "六冠です。結論：とは言いません。"
 
 
 @pytest.mark.parametrize("size", [1, 5, 1000])
