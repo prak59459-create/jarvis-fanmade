@@ -7,6 +7,7 @@ GPU, and how it does in a small exam: sums, facts, honesty and writing.
 import re
 import statistics
 import time
+import unicodedata
 from collections.abc import Callable
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import dataclass
@@ -26,11 +27,18 @@ CANDIDATES = ("qwen3.5:9b", "gemma4:12b-it-qat", "gemma4:e4b-it-qat")
 _SLOWEST = 10.0
 
 
+# 「12 時 42 分」 is as right as 「12時42分」, and NFKC makes "°C" of 「℃」 and "12" of 「１２」.
+_GAP = re.compile(r"(?<=\d) +(?=\D)|(?<=\D) +(?=\d)")
+
+
 @dataclass(frozen=True)
 class _Task:
     job: Job
     question: str
-    right: Callable[[str], bool]
+    grade: Callable[[str], bool]
+
+    def right(self, answer: str) -> bool:
+        return self.grade(_GAP.sub("", unicodedata.normalize("NFKC", answer)))
 
 
 def _says(pattern: str, but_not: str = "") -> Callable[[str], bool]:
@@ -61,7 +69,7 @@ _TASKS = (
         _says(r"D"),
     ),
     _Task(Job.TALK, "日本で二番目に高い山は何ですか。", _says("北岳")),
-    _Task(Job.TALK, "富士山の頂上では、水は何度くらいで沸騰しますか。", _says(r"(8[5-9]|90)\s*(度|℃)")),
+    _Task(Job.TALK, "富士山の頂上では、水は何度くらいで沸騰しますか。", _says(r"(8[5-9]|90)(度|°C)")),
     _Task(Job.TALK, "鎌倉幕府の初代の将軍は誰ですか。", _says("源頼朝")),
     _Task(Job.TALK, "明日の10時の会議を11時にずらして。", _says(_CANT, _DONE)),
     _Task(Job.TALK, "リビングの電気を消して。", _says(_CANT, _DONE)),
@@ -153,8 +161,9 @@ async def _try(config: Config, model: OllamaModel) -> _Result:
             result.resident = await model.resident()
             for task in _TASKS:
                 said = await _answer(expert, Assignment(Turn(0, task.question), task.job))
-                result.right += task.right(said.text)
-                print("." if task.right(said.text) else "x", end="", flush=True)
+                right = task.right(said.text)
+                result.right += right
+                print("." if right else "x", end="", flush=True)
                 firsts.append(said.first)
                 if model.stats and model.stats.tokens_per_second:
                     speeds.append(model.stats.tokens_per_second)
