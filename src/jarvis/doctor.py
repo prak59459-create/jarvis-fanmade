@@ -1,5 +1,6 @@
 """`jarvis doctor`: goes through everything JARVIS needs and says what is missing."""
 
+import asyncio
 import platform
 import sys
 from contextlib import AsyncExitStack
@@ -7,11 +8,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import config as settings
-from . import downloads, services, system
-from .app import models
+from . import downloads, services, system, team
 from .config import Config
 from .core import instant
-from .core.ollama import ModelError, client
+from .core.cloud import Provider, check_key, internet, models_of
+from .core.model import ModelError
+from .core.ollama import client
 from .voice.sound import AudioError
 from .voice.tts import VoiceError, Voicevox
 
@@ -34,7 +36,7 @@ async def doctor(config: Config) -> bool:
     findings = [_computer(), _gpu(), _speech_models()]
     _show(findings)
     async with AsyncExitStack() as at_end:
-        for check in (_ollama(at_end, config), _voicevox(at_end, config)):
+        for check in (_ollama(at_end, config), _cloud(config), _voicevox(at_end, config)):
             found = await check
             _show(found)
             findings += found
@@ -79,7 +81,7 @@ async def _ollama(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:
     if not await server.ensure():
         return [Finding("Ollama", False, "動いていません" if server.command else "入っていません", _SETUP)]
     findings = [Finding("Ollama", True, f"{await server.version()}（{config.ollama_url}）")]
-    for what, model in zip(("即答用のモデル", "本格処理用のモデル"), models(http, config), strict=True):
+    for what, model in team.models(http, config).all:
         try:
             there = await model.installed()
         except ModelError as error:
@@ -87,6 +89,22 @@ async def _ollama(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:
             continue
         findings.append(Finding(what, there, model.name if there else f"{model.name} がありません", _SETUP))
     return findings
+
+
+async def _cloud(config: Config) -> list[Finding]:
+    async def look(provider: Provider, key: str | None) -> Finding:
+        what = f"クラウド: {provider.name}"
+        advice = f"使うなら jarvis.bat key {provider.id} でAPIキーを登録してください。"
+        if not key:
+            return Finding(what, False, "APIキーがありません（なくても動きます）", advice, needed=False)
+        async with internet(provider, key) as http:
+            try:
+                await check_key(http, provider)
+                return Finding(what, True, f"使えます（{len(await models_of(http))} モデル）")
+            except ModelError as error:
+                return Finding(what, False, str(error), advice, needed=False)
+
+    return list(await asyncio.gather(*(look(provider, key) for provider, key in team.services(config))))
 
 
 async def _voicevox(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:

@@ -1,4 +1,4 @@
-"""The command line: `jarvis`, `jarvis setup`, `jarvis doctor` and `jarvis bench`."""
+"""The command line: `jarvis`, and what sets it up, checks it and measures it."""
 
 import argparse
 import asyncio
@@ -8,6 +8,7 @@ import logging.handlers
 import sys
 
 from . import config
+from .core.cloud import PROVIDERS
 
 
 def main() -> None:
@@ -32,6 +33,20 @@ def main() -> None:
                 from .bench import bench
 
                 done = asyncio.run(bench(settings, soak=args.soak))
+            case "compare":
+                from .compare import compare
+
+                done = asyncio.run(compare(settings, args.models, download=args.download))
+            case "key":
+                from . import register
+
+                done = True
+                if args.service is None:
+                    register.show()
+                elif args.delete:
+                    done = register.forget(PROVIDERS[args.service])
+                else:
+                    done = asyncio.run(register.ask_for(PROVIDERS[args.service]))
             case _:
                 from .app import App
 
@@ -55,6 +70,18 @@ def _arguments() -> argparse.Namespace:
     bench.add_argument(
         "--soak", type=float, default=0, metavar="分", help="続けて動かしてメモリの増え方も測る"
     )
+    compare = commands.add_parser("compare", help="本格処理用のモデルの候補を、このパソコンで比べる")
+    compare.add_argument(
+        "models", nargs="*", metavar="モデル", help="比べる Ollama のモデル（省くと候補全部）"
+    )
+    compare.add_argument(
+        "--download", action="store_true", help="入っていない候補をダウンロードしてから比べる"
+    )
+    key = commands.add_parser("key", help="クラウドの AI の API キーを登録する・見る・消す")
+    key.add_argument(
+        "service", nargs="?", choices=list(PROVIDERS), metavar="サービス", help="、".join(PROVIDERS)
+    )
+    key.add_argument("--delete", action="store_true", help="登録したキーを消す")
     return parser.parse_args()
 
 

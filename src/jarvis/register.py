@@ -1,0 +1,74 @@
+"""`jarvis key`: gives JARVIS the API key for an AI service, shows which are there, or takes one back."""
+
+import getpass
+import os
+import sys
+
+from . import keys
+from .core.cloud import PROVIDERS, Provider, check_key, internet
+from .core.model import ModelError, ModelUnreachable
+
+
+def show() -> None:
+    for provider in PROVIDERS.values():
+        if os.environ.get(provider.key_variable):
+            state = f"環境変数 {provider.key_variable} にあります"
+        else:
+            state = "登録済み" if keys.find(provider) else "なし"
+        print(f"{provider.id:<12}{state}")
+        print(f"            {provider.terms}")
+    print("\n登録: jarvis.bat key groq    削除: jarvis.bat key groq --delete")
+
+
+async def ask_for(provider: Provider) -> bool:
+    """Asks for a key, tries it, and keeps it if it works."""
+    print(f"{provider.name}: {provider.terms}")
+    print(f"APIキーは {provider.key_page} で作れます。")
+    key = _ask(f"{provider.name} のAPIキーを貼り付けて Enter（画面には出ません）: ").strip()
+    if not key:
+        print("何も入力されなかったので、変えていません。")
+        return False
+    if not key.isascii() or any(c.isspace() for c in key):
+        print("APIキーではない文字が入っています。もう一度コピーしてください。")
+        return False
+    async with internet(provider, key) as http:
+        try:
+            await check_key(http, provider)
+        except ModelUnreachable as error:
+            print(f"{provider.name} につながらないので確認できませんでした: {error}")
+            print("インターネットにつながっているか確認してから、もう一度実行してください。")
+            return False
+        except ModelError as error:
+            print(f"{provider.name} がこのキーを受け付けませんでした: {error}")
+            return False
+    try:
+        keys.save(provider, key)
+    except keys.KeyStoreError as error:
+        print(f"{error}（環境変数の名前: {provider.key_variable}）")
+        return False
+    print(
+        "登録しました。キーは Windows の資格情報マネージャーに入っています。JARVIS を起動し直すと使えます。"
+    )
+    if os.environ.get(provider.key_variable):
+        print(f"ただし、環境変数 {provider.key_variable} のキーが優先されます。")
+    return True
+
+
+def forget(provider: Provider) -> bool:
+    try:
+        deleted = keys.forget(provider)
+    except keys.KeyStoreError as error:
+        print(error)
+        return False
+    print(
+        f"{provider.name} のキーを消しました。"
+        if deleted
+        else f"{provider.name} のキーは登録されていません。"
+    )
+    return True
+
+
+def _ask(question: str) -> str:
+    if sys.stdin.isatty():
+        return getpass.getpass(question)
+    return sys.stdin.readline()

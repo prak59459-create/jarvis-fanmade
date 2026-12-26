@@ -6,15 +6,36 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from conftest import Cloud, events
 
+from jarvis.config import home
 from jarvis.core import instant
-from jarvis.core.core import Core
-from jarvis.core.events import Event, EventBus, JarvisSaid, Problem, Source, State, StateChanged
-from jarvis.core.expert import Expert
-from jarvis.core.ollama import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.cloud import GEMINI, GROQ, Provider
+from jarvis.core.core import Consent, Core
+from jarvis.core.events import (
+    Asking,
+    Event,
+    EventBus,
+    JarvisSaid,
+    LookedUp,
+    Opinion,
+    Problem,
+    Source,
+    State,
+    StateChanged,
+)
+from jarvis.core.expert import LocalExpert
+from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
+from jarvis.core.usage import Usage
 
 DELIVERED = object()
+
+
+def source(title: str, url: str) -> dict[str, Any]:
+    """The page an answer is based on, the way the services tell it."""
+    return {"choices": [{"delta": {"annotations": [{"url_citation": {"title": title, "url": url}}]}}]}
 
 
 class Model:
@@ -25,16 +46,19 @@ class Model:
     def __init__(self) -> None:
         self.scripts: list[list[Any]] = []
         self.asked: list[list[dict[str, str]]] = []
+        self.thought: list[bool] = []
 
     async def stream(
         self,
         messages: Sequence[dict[str, str]],
         *,
         max_tokens: int,
+        think: bool = False,
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         self.asked.append(list(messages))
+        self.thought.append(think)
         for step in self.scripts.pop(0):
             if step is DELIVERED:
                 assert on_delivered
@@ -85,20 +109,33 @@ class Mouth:
 class Table:
     """JARVIS and the user in one room."""
 
-    def __init__(self, progress_after: float = 60, timeout: float = 60) -> None:
+    def __init__(
+        self,
+        progress_after: float = 60,
+        timeout: float = 60,
+        patience: float = 60,
+        consent: Consent = Consent.ASK,
+    ) -> None:
         self.quick, self.expert, self.mouth = Model(), Model(), Mouth()
+        self.here = LocalExpert(self.expert, max_tokens=100, timeout=timeout, patience=patience)
         self.events: list[Event] = []
         self.slept = 0
         bus = EventBus()
         bus.subscribe(self.events.append)
         self.core = Core(
             quick=QuickAI(self.quick, 0.2),  # type: ignore[arg-type]
-            expert=Expert(self.expert, max_tokens=100, timeout=timeout),  # type: ignore[arg-type]
+            pool=Pool(self.here, Usage(home(), daily_requests=100, monthly_dollars=0), {}),
             mouth=self.mouth,
             bus=bus,
             progress_after=progress_after,
+            consent=consent,
             on_sleep=self._sleep,
         )
+
+    def connect(self, cloud: Cloud) -> None:
+        """Gives JARVIS a key for the services that answer."""
+        usage = Usage(home(), daily_requests=100, monthly_dollars=0)
+        self.core._pool = Pool(self.here, usage, cloud.services, patience=2)
 
     def _sleep(self) -> None:
         self.slept += 1
@@ -436,3 +473,416 @@ async def test_listening_state(table: Table) -> None:
         State.LISTENING,
         State.IDLE,
     ]
+
+
+# The AI services on the internet
+
+
+def ready(cloud: Cloud, table: Table, provider: Provider = GROQ, answer: Any = None) -> None:
+    """One service has a key and answers."""
+    cloud.answers(provider, answer or events("雲の上の", "答えです。"))
+    table.connect(cloud)
+
+
+async def test_the_web_is_searched_without_asking_but_only_with_the_question(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "それは大変でしたね。"]]
+    cloud.answers(GROQ, events(source("天気の例", "https://example.com/"), "晴れです。"))
+    table.connect(cloud)
+    await table.say("昨日病院で検査を受けたんだけどどう思う")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "それは大変でしたね。")
+
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    first, answer = table.heard
+    assert first[1] in ("はい、お調べします。", "調べてみます。")
+    assert answer == (Source.EXPERT, "晴れです。")
+    (request,) = cloud.asked(GROQ)
+    assert [m["content"] for m in request["messages"][1:]] == ["今日の東京の天気を教えて"]
+    assert State.SEARCHING in table.states
+    (asking,) = [e for e in table.events if isinstance(e, Asking)]
+    assert (asking.who, asking.search) == ("Groq", True)
+    (looked_up,) = [e for e in table.events if isinstance(e, LookedUp)]
+    assert looked_up.pages == (("天気の例", "https://example.com/"),)
+
+
+async def test_what_follows_a_search_is_looked_up_too(cloud: Cloud) -> None:
+    table = Table()
+    ready(cloud, table, answer=events("晴れです。"))
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    await table.say("それは何時まで")
+    await table.quiet()
+    asked = [m["content"] for m in cloud.asked(GROQ)[1]["messages"][1:]]
+    assert asked == ["今日の東京の天気を教えて", "晴れです。", "それは何時まで"]
+
+
+async def test_a_search_gets_to_know_what_it_is_about(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "三千七百七十六メートルです。"]]
+    ready(cloud, table)
+    await table.say("富士山の高さは")
+    await table.quiet()
+    await table.say("そこの明日の天気を調べて")
+    await table.quiet()
+    (request,) = cloud.asked(GROQ)
+    assert [m["content"] for m in request["messages"][1:]] == [
+        "富士山の高さは",
+        "三千七百七十六メートルです。",
+        "そこの明日の天気を調べて",
+    ]
+
+
+async def test_look_it_up_means_the_last_question(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "五月ごろです。"]]
+    ready(cloud, table)
+    await table.say("バラが咲くのは何月")
+    await table.quiet()
+    await table.say("ネットで調べて")
+    await table.quiet()
+    assert cloud.asked(GROQ)[0]["messages"][-1]["content"] == "バラが咲くのは何月"
+
+
+async def test_the_expert_hands_over_what_takes_the_web(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "最新の", "情報が必要です。"]]
+    ready(cloud, table)
+    await table.say("カシオペア座流星群のピークを教えて")
+    await table.quiet()
+    # Nothing is said of the attempt.
+    assert [text for _, text in table.heard][1:] == ["雲の上の答えです。"]
+    assert "とだけ答えます。すると、別の担当が Web で調べます" in table.expert.asked[0][0]["content"]
+
+
+async def test_if_nobody_can_search_the_expert_is_told_so(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "最新の情報が必要です。"], [DELIVERED, "調べられません。"]]
+    table.connect(cloud)
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "最新の情報が必要です。")
+    assert "Web検索、" in table.expert.asked[0][0]["content"]
+    (hint,) = table.problems
+    assert "jarvis.bat key groq" in hint
+    await table.say("明日の東京の天気を教えて")
+    await table.quiet()
+    assert len(table.problems) == 1
+
+
+async def test_a_search_that_fails(cloud: Cloud) -> None:
+    table = Table()
+    ready(cloud, table, answer=(503, {"error": {"message": "high demand"}}))
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.SEARCH_FAILED)
+    assert table.problems == ["Web で調べられませんでした: Groq: 503 high demand"]
+
+
+async def test_nothing_else_leaves_the_computer_before_the_user_says_yes(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [
+        [DELIVERED, "はい、どうされましたか。"],
+        [ModelUnreachable("gone")],
+    ]
+    ready(cloud, table)
+    await table.say("相談があるんだけど聞いてくれる")
+    await table.quiet()
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.may_i_ask("グロック"))
+    assert cloud.asked(GROQ) == []
+    assert table.core.state is State.IDLE
+
+    await table.say("はい、お願いします")
+    await table.quiet()
+    assert [text for _, text in table.heard] == ["グロックに聞いてみます。", "雲の上の答えです。"]
+    (request,) = cloud.asked(GROQ)
+    assert [m["content"] for m in request["messages"][1:]] == [
+        "相談があるんだけど聞いてくれる",
+        "はい、どうされましたか。",
+        "空はなぜ青いの",
+    ]
+
+
+async def test_a_no_is_a_no(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelUnreachable("gone")]]
+    ready(cloud, table)
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    await table.say("いいえ、やめて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.INSTANT, instant.NOT_SENT)
+    # A yes that comes later is no answer to the question any more.
+    await table.say("はい")
+    await table.quiet()
+    assert cloud.asked(GROQ) == []
+
+
+async def test_going_on_with_something_else_is_no_yes(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelUnreachable("gone")], [DELIVERED, "九です。"]]
+    ready(cloud, table)
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    await table.say("3かける3は？")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "九です。")
+    await table.say("はい")
+    await table.quiet()
+    assert cloud.asked(GROQ) == []
+
+
+async def test_a_yes_for_one_service_is_none_for_the_others(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelUnreachable("gone")]]
+    cloud.answers(GROQ, (503, {"error": {"message": "high demand"}}))
+    cloud.answers(GEMINI, events("ジェミニの答えです。"))
+    table.connect(cloud)
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    await table.say("いいよ")
+    await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.may_i_ask("ジェミニ"))
+    assert cloud.asked(GEMINI) == []
+    assert len(table.expert.asked) == 1
+    await table.say("いいよ")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "ジェミニの答えです。")
+
+
+async def test_who_does_not_want_to_be_asked_again(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelUnreachable("gone")], [ModelUnreachable("gone")]]
+    ready(cloud, table)
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    await table.say("いちいち聞かなくていいよ")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    await table.say("海はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    assert len(cloud.asked(GROQ)) == 2
+
+
+async def test_the_gpu_may_be_too_slow(cloud: Cloud) -> None:
+    table = Table(patience=0.05)
+    table.expert.scripts = [[DELIVERED, 5.0, "やっと。"]]
+    ready(cloud, table)
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.may_i_ask("グロック"))
+
+
+async def test_with_a_standing_yes_nobody_waits_for_the_gpu(cloud: Cloud) -> None:
+    table = Table(consent=Consent.GIVEN)
+    finish = asyncio.Event()
+    table.expert.scripts = [[DELIVERED, finish, "桜の俳句です。"]]
+    ready(cloud, table)
+    await table.say("俳句を一句詠んで")
+    await table.say("空はなぜ青いの")
+    while len(table.core.tasks.active) > 1:
+        await asyncio.sleep(0.001)
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    finish.set()
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "桜の俳句です。")
+
+
+async def test_programs_are_written_outside_if_that_is_allowed(cloud: Cloud) -> None:
+    table = Table(consent=Consent.GIVEN)
+    ready(cloud, table)
+    await table.say("Pythonで素数を求める関数を書いて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    table.core.consent = Consent.ASK
+    table.expert.scripts = [[DELIVERED, "手元の答えです。"]]
+    await table.say("Pythonで素数を求める関数を書いて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "手元の答えです。")
+
+
+async def test_who_is_named_answers(cloud: Cloud) -> None:
+    table = Table()
+    ready(cloud, table, GEMINI)
+    await table.say("ジェミニに聞いて、空はなぜ青いの")
+    await table.quiet()
+    said = [(e.text, e.by) for e in table.events if isinstance(e, JarvisSaid)]
+    assert said == [("ジェミニに聞いてみます。", ""), ("雲の上の答えです。", "Gemini")]
+    # The question is kept without the words around it.
+    assert cloud.asked(GEMINI)[0]["messages"][-1]["content"] == "空はなぜ青いの"
+
+
+async def test_who_is_named_but_not_there(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "散乱です。"]]
+    ready(cloud, table)
+    await table.say("ジェミニに聞いて、空はなぜ青いの")
+    await table.quiet()
+    assert [text for _, text in table.heard] == [
+        "ジェミニは今は使えないので、手元のモデルで答えます。",
+        "散乱です。",
+    ]
+    assert table.problems == ["Gemini を使うには、jarvis.bat key gemini でAPIキーを登録してください。"]
+
+
+async def test_who_is_named_but_fails(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "散乱です。"]]
+    ready(cloud, table, answer=(503, {"error": {"message": "high demand"}}))
+    await table.say("グロックに聞いて、空はなぜ青いの")
+    await table.quiet()
+    assert [text for _, text in table.heard] == [
+        "グロックに聞いてみます。",
+        "お答えがなかったので、代わりに手元のモデルで答えます。",
+        "散乱です。",
+    ]
+
+
+async def test_nobody_answers(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelMissing("no model")]]
+    ready(cloud, table, answer=(503, {"error": {"message": "high demand"}}))
+    await table.say("グロックに聞いて、空はなぜ青いの")
+    await table.quiet()
+    # What the user can put right comes first.
+    assert table.heard[-1] == (Source.NOTICE, instant.EXPERT_MISSING)
+
+
+async def test_from_now_on_somebody_else_answers(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "手元の答えです。"]]
+    ready(cloud, table)
+    await table.say("これからはグロックで答えて")
+    assert table.heard == [(Source.INSTANT, "はい、これからはグロックで答えます。")]
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    await table.say("ローカルに戻して")
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "手元の答えです。")
+    await table.say("これからはジェミニで答えて")
+    assert table.heard[-1] == (Source.INSTANT, instant.NOBODY_OUTSIDE)
+    assert table.core.first == "local"
+
+
+async def test_the_cloud_is_not_used_when_the_user_does_not_want_it(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "調べられません。"], [ModelUnreachable("gone")]]
+    ready(cloud, table)
+    await table.say("クラウドは使わないで")
+    for question in ("今日の東京の天気を教えて", "空はなぜ青いの"):
+        await table.say(question)
+        await table.quiet()
+    assert table.heard[-1] == (Source.NOTICE, instant.EXPERT_UNREACHABLE)
+    assert cloud.asked(GROQ) == []
+    # Somebody who is named all the same is asked.
+    await table.say("グロックに聞いて、空はなぜ青いの")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+    await table.say("おまかせに戻して")
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "雲の上の答えです。")
+
+
+async def test_several_answer_side_by_side_and_are_put_together(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "手元の意見。"], ["全員、", "賛成です。"]]
+    cloud.answers(GROQ, events(0.05, "グロックの意見。"))
+    cloud.answers(GEMINI, (503, {"error": {"message": "high demand"}}))
+    table.connect(cloud)
+    await table.say("みんなに聞いて、朝型と夜型はどっちがいい")
+    await table.quiet()
+    assert [text for _, text in table.heard] == [instant.ASKING_EVERYBODY, "全員、賛成です。"]
+    opinions = {e.who: e.text for e in table.events if isinstance(e, Opinion)}
+    assert opinions == {
+        "scripted": "手元の意見。",
+        "Groq": "グロックの意見。",
+        "Gemini": instant.NO_OPINION,
+    }
+    given = table.expert.asked[1][-1]["content"]
+    assert "【手元のモデル の答え】\n手元の意見。" in given
+    assert "【グロック の答え】\nグロックの意見。" in given
+
+
+async def test_nobody_waits_long_for_the_last_of_several(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("jarvis.core.core._LATE_ANSWER_LIMIT", 0.05)
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "手元の意見。"], ["二人とも賛成です。"]]
+    cloud.answers(GROQ, events("グロックの意見。"))
+    cloud.answers(GEMINI, events(1.5, "遅い意見。"))
+    table.connect(cloud)
+    await table.say("みんなに聞いて、朝型と夜型はどっちがいい")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "二人とも賛成です。")
+    assert "遅い意見。" not in table.expert.asked[1][-1]["content"]
+
+
+async def test_only_one_of_several_answers(cloud: Cloud) -> None:
+    table = Table()
+    cloud.answers(GROQ, events("グロックの意見。"))
+    cloud.answers(GEMINI, (503, {"error": {"message": "high demand"}}))
+    table.connect(cloud)
+    await table.say("ジェミニとグロックに聞いて、朝型と夜型はどっちがいい")
+    await table.quiet()
+    assert [text for _, text in table.heard][1:] == ["答えたのは、グロックだけでした。", "グロックの意見。"]
+    assert table.expert.asked == []
+
+
+async def test_independent_requests_go_on_side_by_side(cloud: Cloud) -> None:
+    table = Table()
+    finish = asyncio.Event()
+    table.expert.scripts = [[DELIVERED, finish, "雪の朝。"]]
+    ready(cloud, table, answer=events("晴れです。"))
+    await table.say("今日の東京の天気を調べて、あと冬の俳句を一句作って")
+    while len(table.core.tasks.active) > 1:
+        await asyncio.sleep(0.001)
+    assert [text for _, text in table.heard] == [
+        instant.SHARED_OUT,
+        "「今日の東京の天気を調べて」の件です。",
+        "晴れです。",
+    ]
+    finish.set()
+    await table.quiet()
+    assert [text for _, text in table.heard] == ["「冬の俳句を一句作って」の件です。", "雪の朝。"]
+
+
+async def test_stop_ends_what_goes_on_outside(cloud: Cloud) -> None:
+    table = Table()
+    ready(cloud, table, answer=events("これから長い話を", 5.0, "します。"))
+    await table.say("グロックに聞いて、空はなぜ青いの")
+    await table.say("ストップ")
+    assert table.heard[-1] == (Source.INSTANT, instant.STOPPED)
+    assert table.core.tasks.active == []
+    assert table.core.state is State.IDLE
+
+
+async def test_sums_are_thought_about(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[DELIVERED, "", "", "九千八百五十六円です。"], [DELIVERED, "北岳です。"]]
+    await table.say("12800円の3割引に消費税10パーセントでいくら")
+    await table.quiet()
+    await table.say("日本で二番目に高い山は")
+    await table.quiet()
+    assert table.expert.thought == [True, False]
+
+
+async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -> None:
+    table = Table()
+    long = "長い話です。" * 300
+    table.expert.scripts = [[DELIVERED, long], [DELIVERED, long], [DELIVERED, "短い話です。"]]
+    ready(cloud, table)
+    for question in ("一つ目の話をして", "二つ目の話をして", "三つ目の話をして"):
+        await table.say(question)
+        await table.quiet()
+    await table.say("グロックに聞いて、どの話が一番いい")
+    await table.quiet()
+    asked = [m["content"] for m in cloud.asked(GROQ)[0]["messages"][1:]]
+    assert asked == ["二つ目の話をして", long, "三つ目の話をして", "短い話です。", "どの話が一番いい"]

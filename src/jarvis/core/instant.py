@@ -7,6 +7,7 @@ once and then played with no wait (see fixed_phrases).
 import random
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -36,10 +37,78 @@ NOTHING_TO_REPEAT = "まだ何もお話ししていません。"
 QUEUED = "今の作業が終わりしだい、取りかかります。"
 STILL_WORKING = "もう少しかかります。"
 CODE_ON_SCREEN = "コードは画面に表示しました。"
+# Only shown, not said.
+NO_OPINION = "（答えがありませんでした）"
+SHARED_OUT = "はい、それぞれ進めます。"
+ASKING_EVERYBODY = "はい、みんなに聞いてみます。"
+NOT_SENT = "わかりました。外には送りません。"
+SEARCH_FAILED = "すみません。今は Web で調べられませんでした。"
+NOBODY_ANSWERED = "すみません。クラウドの AI から、答えをもらえませんでした。"
+NOBODY_OUTSIDE = "すみません。クラウドの AI は、今は使えません。"
 EXPERT_UNREACHABLE = "すみません。考えるためのモデルにつながりませんでした。"
 EXPERT_MISSING = "すみません。考えるためのモデルが、まだ入っていません。"
 EXPERT_TOO_SLOW = "すみません。時間がかかりすぎたので、中止しました。"
 EXPERT_FAILED = "すみません。うまく答えを作れませんでした。"
+
+# Everything that leaves the computer to be thought about is asked for first.
+_MAY_I_ASK = "手元のモデルでは答えられませんでした。{}に聞いてもよろしいですか。"
+_I_ASK = "{}に聞いてみます。"
+_INSTEAD = "お答えがなかったので、代わりに{}で答えます。"
+_ONLY_ONE = "答えたのは、{}だけでした。"
+_NOT_THERE = "{}は今は使えないので、手元のモデルで答えます。"
+_FROM_NOW_ON = "はい、これからは{}で答えます。"
+_SWITCHED = {
+    "local": "はい、これからは手元のモデルで答えます。",
+    "cloud": "はい、これからはクラウドの AI で答えます。",
+    "auto": "はい、おまかせに戻します。",
+    "never outside": "はい、クラウドの AI は使いません。",
+    "without asking": "はい、これからはクラウドの AI を、確認せずに使います。",
+}
+
+
+def may_i_ask(who: str) -> str:
+    return _MAY_I_ASK.format(who)
+
+
+def i_ask(who: str) -> str:
+    return _I_ASK.format(who)
+
+
+def instead(who: str) -> str:
+    return _INSTEAD.format(who)
+
+
+def only_one(who: str) -> str:
+    return _ONLY_ONE.format(who)
+
+
+def not_there(who: str) -> str:
+    return _NOT_THERE.format(who)
+
+
+def switched(wish: str) -> str:
+    """The answer to a standing wish; `wish` is one of those above or the spoken name of a service."""
+    return _SWITCHED.get(wish) or _FROM_NOW_ON.format(wish)
+
+
+_YES = re.compile(
+    r"(はい|うん|ええ|いい(です)?よ?|いいですよ|よろしい(です)?|お願い(します|ね)?|頼む(よ|ね)?|頼みます|どうぞ|もちろん|大丈夫(です)?(よ)?"
+    r"|(かま|構)(わない|いません)(よ)?|オーケー|オッケー|ok|了解|わかった|分かった|そうして|そうだね|(送|使)って|聞いて(みて)?|やって)"
+    r"([、,\s]*(お願い(します)?|いいよ|どうぞ|ください|聞いて|送って|頼む|よろしく))*(ね|よ)?"
+)
+_NO = re.compile(
+    r"(いいえ|いや|いえ|だめ|ダメ|駄目|やめて|やめとく|やめておく|やめよう|よくない|送らない(で)?|聞かない(で)?|使わない(で)?|結構(です)?|いらない|要らない"
+    r"|不要(です)?|遠慮(する|します)|キャンセル|ノー|no|嫌(だ|です)?)([、,\s]*(いい(です)?|やめて|だめ|結構です|送らないで|大丈夫(です)?))*(ください|ね|よ)?"
+)
+
+
+def yes_or_no(heard: str) -> bool | None:
+    """What the user answered to a question of JARVIS; None if it was neither yes nor no."""
+    text = _EDGE.sub("", tidy(heard)).lower()
+    if _NO.fullmatch(text):
+        return False
+    return True if _YES.fullmatch(text) else None
+
 
 # Whole utterances only: 「止めて」 stops JARVIS, 「音楽を止めて」 is a request.
 _COMMANDS: list[tuple[Action, str, str]] = [
@@ -170,11 +239,13 @@ class Work(StrEnum):
     SORT_OUT = "sort_out"
     ADVISE = "advise"
     EXPLAIN = "explain"
+    SEARCH = "search"
     OTHER = "other"
 
 
-# Searching, calendars and devices come in later phases. Until then nothing here may claim to look
-# something up or switch something on, so such requests get the neutral wording.
+# Calendars and devices come in later phases. Until then nothing here may claim to look at them or to switch
+# something on, so such requests get the neutral wording. So does what would take a search: who really looks
+# something up says so in words of its own (Work.SEARCH).
 _NOT_YET = re.compile(
     r"予定|スケジュール|天気|気温|ニュース|検索|調べ|電気|照明|ライト|エアコン|暖房|冷房|カーテン|テレビ|音楽|動画"
     r"|アプリ|ファイル|フォルダ|ブラウザ|パソコン|部屋の|玄関|(つけ|付け|消し|開い|閉め|起動し|再生し|送っ)て"
@@ -266,6 +337,7 @@ _STARTING: dict[Work, tuple[str, ...]] = {
     Work.SORT_OUT: ("はい、整理します。",),
     Work.ADVISE: ("そうですね、考えてみます。", "はい、考えてみます。"),
     Work.EXPLAIN: ("はい、お答えします。", "はい、ご説明します。"),
+    Work.SEARCH: ("はい、お調べします。", "調べてみます。"),
     Work.OTHER: ("少々お待ちください。", "はい、少しお待ちください。"),
 }
 
@@ -275,10 +347,16 @@ def starting(work: Work) -> str:
     return random.choice(_STARTING[work])
 
 
-def fixed_phrases() -> list[str]:
-    """The sentences above that can be said word for word, the most urgent first."""
+def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
+    """The sentences above that can be said word for word, the most urgent first.
+
+    `services`: the spoken names of the AI services in use.
+    """
     phrases = [READY, *(p for group in _STARTING.values() for p in group), _CALLED]
     phrases += [reply for _, _, reply in _COMMANDS if reply] + [reply for _, reply in _REPLIES]
     phrases += [STOPPED, NOTHING_TO_STOP, NOTHING_TO_REPEAT, QUEUED, STILL_WORKING, CODE_ON_SCREEN]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED]
+    phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
+    phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
+    phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]
     return list(dict.fromkeys(segment.text for phrase in phrases for segment in cut(phrase)))

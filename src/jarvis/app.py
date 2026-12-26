@@ -9,14 +9,17 @@ from contextlib import AsyncExitStack, aclosing
 from typing import Any
 
 from . import config as settings
-from . import downloads, services
+from . import downloads, services, system, team
 from .config import Config
 from .console import HELP, Console
 from .core import instant
-from .core.core import Core
+from .core.cloud import PROVIDERS
+from .core.core import Consent, Core
 from .core.events import EventBus, Problem
-from .core.expert import Expert
-from .core.ollama import ModelError, ModelMissing, OllamaModel, client
+from .core.expert import HERE
+from .core.model import ModelError, ModelMissing
+from .core.ollama import OllamaModel, client
+from .core.pool import Pool
 from .core.quick import QuickAI
 from .services import Server
 from .voice.listener import Listener
@@ -26,34 +29,12 @@ from .voice.tts import VoiceError, Voicevox
 
 log = logging.getLogger(__name__)
 
-# Ollama frees a model that was not used for this long. JARVIS asks for the models more often than
-# that, so they stay; and in an Ollama that is not its own they are still gone soon after JARVIS is.
-_KEEP = "30m"
-_KEEP_FOR_NOW = "5m"
 _HEARTBEAT = 60.0
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
 _COMPLAINT_PAUSE = 60.0
 
 _RUN_SETUP = "setup.bat を実行してください。"
-
-
-def models(http: Any, config: Config) -> tuple[OllamaModel, OllamaModel]:
-    """The quick model on the CPU and the expert on the GPU."""
-    quick, expert = config.quick, config.expert
-    return (
-        OllamaModel(
-            http,
-            quick.model,
-            {"num_gpu": 0, "num_thread": quick.threads, "num_ctx": quick.context, "temperature": 0},
-            _KEEP,
-        ),
-        OllamaModel(
-            http,
-            expert.model,
-            {"num_ctx": expert.context, "temperature": expert.temperature},
-            _KEEP if expert.keep_loaded else _KEEP_FOR_NOW,
-        ),
-    )
+_WHO = {HERE: "手元のモデル", "cloud": "クラウドの AI"}
 
 
 class App:
@@ -66,6 +47,9 @@ class App:
         self._replies: set[asyncio.Task[None]] = set()
         self._listener: Listener | None = None
         self._complained = -math.inf
+        self._core: Core
+        self._pool: Pool
+        self._expert_model: OllamaModel
 
     async def run(self) -> None:
         self._console.note("JARVIS を起動しています…")
@@ -84,20 +68,27 @@ class App:
         http = await at_end.enter_async_context(client(config.ollama_url))
         server = services.ollama(http)
         at_end.callback(server.close)
-        quick, expert = models(http, config)
-        at_end.push_async_callback(_unload, quick, expert)
-        mouth, _ = await asyncio.gather(self._open_mouth(at_end), self._wake(server, quick))
+        models = team.models(http, config)
+        self._expert_model = models.expert
+        at_end.push_async_callback(self._unload, models.quick)
+        pool = team.pool(config, models, await team.connect(at_end, config), self._tell)
+        phrases = instant.fixed_phrases(provider.spoken for provider in pool.services)
+        mouth, _ = await asyncio.gather(self._open_mouth(at_end, phrases), self._wake(server, models.quick))
         core = Core(
-            quick=QuickAI(quick, config.quick.timeout),
-            expert=Expert(expert, max_tokens=config.expert.max_tokens, timeout=config.expert.timeout),
+            quick=QuickAI(models.quick, config.quick.timeout),
+            pool=pool,
             mouth=mouth,
             bus=self._bus,
             progress_after=config.expert.progress_after,
+            consent=Consent(config.cloud.use),
+            first=config.cloud.first,
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
+        self._core, self._pool = core, pool
         self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
-        self._spawn(self._keep_loaded(quick, expert), "モデルの常駐")
+        self._spawn(self._keep_loaded(core, models.quick, pool), "モデルの常駐")
+        self._spawn(pool.look_around(), "クラウドの AI の確認")
         if self._with_voice:
             self._listener = await self._open_ears(core, mouth)
         core.announce(instant.READY)
@@ -117,10 +108,9 @@ class App:
         except ModelError as error:
             self._tell(f"即答用のモデルを読み込めません: {error}")
 
-    async def _keep_loaded(self, quick: OllamaModel, expert: OllamaModel) -> None:
+    async def _keep_loaded(self, core: Core, quick: OllamaModel, pool: Pool) -> None:
         """Keeps the models in memory for as long as JARVIS runs."""
-        # The expert first: to make room for it, Ollama may drop the quick model.
-        kept = (expert, quick) if self._config.expert.keep_loaded else (quick,)
+        expert = self._expert_model
         try:
             if not await expert.installed():
                 self._tell(f"本格処理用のモデル {expert.name} がありません。{_RUN_SETUP}")
@@ -128,13 +118,33 @@ class App:
             log.warning("nothing is known about the expert: %s", error)
         before: list[str] = []
         while True:
-            now = [await _hold(model) for model in kept]
+            now = []
+            # The expert first: to make room for it, Ollama may drop the quick model. While it works
+            # it stays anyway.
+            if self._config.expert.keep_loaded and not core.gpu.taken:
+                now.append(await _hold(self._expert_model))
+            now.append(await _hold(quick))
+            await self._check_room(pool)
             if now != before:
                 log.info("in memory: %s", " / ".join(now))
             before = now
             await asyncio.sleep(_HEARTBEAT)
 
-    async def _open_mouth(self, at_end: AsyncExitStack[Any]) -> Speaker | Silence:
+    async def _check_room(self, pool: Pool) -> None:
+        """Tells the user when the model did not fit on the GPU, because that makes it slow."""
+        try:
+            resident = await self._expert_model.resident()
+        except ModelError:
+            return
+        short = resident is not None and not resident.fits and bool(await _gpu())
+        if short and not pool.here.crowded_out:
+            self._tell(
+                "GPU のメモリが足りず、モデルの一部が CPU で動いているので、答えが遅くなります。"
+                "ゲームなどを閉じるか、/model cloud でクラウドに切り替えてください。"
+            )
+        pool.here.crowded_out = short
+
+    async def _open_mouth(self, at_end: AsyncExitStack[Any], phrases: list[str]) -> Speaker | Silence:
         if not self._with_voice:
             return Silence()
         config = self._config.voice
@@ -148,9 +158,9 @@ class App:
         voice = Voicevox(http, config, settings.home() / "data" / "voice")
         try:
             await voice.prepare()
-            if voice.unmade(instant.fixed_phrases()):
+            if voice.unmade(phrases):
                 self._console.note("よく使う返事の声を作っています（初回だけ、1〜2分かかります）…")
-            await voice.preload(instant.fixed_phrases())
+            await voice.preload(phrases)
             from .voice.audio import Loudspeaker
 
             loudspeaker = Loudspeaker(config.device)
@@ -208,6 +218,10 @@ class App:
                     case "/stop":
                         await core.stop()
                         self._console.note(instant.STOPPED)
+                    case "/usage":
+                        self._console.note(self._usage())
+                    case _ if line == "/model" or line.startswith("/model "):
+                        await self._choose_model(line.removeprefix("/model").strip())
                     case _ if line.startswith("/"):
                         self._console.note(HELP)
                     case _:
@@ -218,6 +232,66 @@ class App:
             # The input was a file that has come to its end; the answers have not.
             while self._replies or core.tasks.active or not mouth.idle:
                 await asyncio.sleep(0.1)
+
+    async def _choose_model(self, wish: str) -> None:
+        """Changes who does the work, or shows who can."""
+        core, pool = self._core, self._pool
+        if wish in (HERE, "cloud", *PROVIDERS):
+            if missing := core.prefer(wish):
+                self._tell(missing)
+                return
+        elif wish:
+            self._spawn(self._change_expert(wish), "モデルの切り替え")
+            return
+        first = PROVIDERS[core.first].name if core.first in PROVIDERS else _WHO[core.first]
+        others = ["local", *(("cloud", *(p.id for p in pool.services)) if pool.services else ())]
+        self._console.note(
+            f"最初に答えるのは: {first}\n手元のモデル: {pool.here.name}\n"
+            f"切り替えるには /model と名前を入力します（{', '.join(others)}、または Ollama のモデル名）"
+        )
+
+    async def _change_expert(self, name: str) -> None:
+        """Puts another model on the GPU, until JARVIS ends."""
+        core, before = self._core, self._expert_model
+        model = team.expert_model(before.http, self._config, name)
+        if name == before.name:
+            self._console.note(f"{name} をもう使っています。")
+            return
+        try:
+            if not await model.installed():
+                self._tell(f"{name} は入っていません。config.toml の [expert] model に書いて {_RUN_SETUP}")
+                return
+            if core.gpu.taken:
+                self._tell("今の作業が終わってから切り替えてください。")
+                return
+            self._console.note(f"{name} を読み込んでいます…")
+            self._pool.here.model = self._expert_model = model
+            core.prefer(HERE)
+            began = time.perf_counter()
+            await before.unload()
+            await model.load()
+        except ModelError as error:
+            self._tell(f"{name} を読み込めません: {error}")
+            return
+        self._console.note(f"{name} に切り替えました（{time.perf_counter() - began:.1f} 秒）。")
+        await self._check_room(self._pool)
+
+    def _usage(self) -> str:
+        usage = self._pool.usage
+        counts = "、".join(f"{p.name} {usage.requests_today(p.id)} 回" for p in PROVIDERS.values())
+        return (
+            f"今日クラウドの AI に送った回数: {counts}（今日はあと {usage.requests_left} 回まで）\n"
+            f"OpenRouter の今月の料金: {usage.dollars_this_month():.3f} ドル"
+        )
+
+    async def _unload(self, quick: OllamaModel) -> None:
+        """Gives the memory back at once instead of after the keep-alive time."""
+        for model in (quick, self._expert_model):
+            try:
+                async with asyncio.timeout(5):
+                    await model.unload()
+            except (ModelError, TimeoutError) as error:
+                log.info("%s was not unloaded: %s", model.name, error)
 
     def _toggle_microphone(self) -> None:
         if self._listener:
@@ -262,11 +336,5 @@ async def _hold(model: OllamaModel) -> str:
         return f"not {model.name}: {error}"
 
 
-async def _unload(*loaded: OllamaModel) -> None:
-    """Gives the memory back at once instead of after the keep-alive time."""
-    for model in loaded:
-        try:
-            async with asyncio.timeout(5):
-                await model.unload()
-        except (ModelError, TimeoutError) as error:
-            log.info("%s was not unloaded: %s", model.name, error)
+async def _gpu() -> system.Gpu | None:
+    return await asyncio.to_thread(system.gpu)

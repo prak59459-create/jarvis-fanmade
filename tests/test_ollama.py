@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 from conftest import StubServer
 
-from jarvis.core.ollama import ModelError, ModelMissing, ModelUnreachable, OllamaModel, client
+from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.ollama import OllamaModel, client
 
 OPTIONS = {"num_gpu": 0, "num_ctx": 2048}
 

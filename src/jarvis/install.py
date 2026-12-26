@@ -6,11 +6,11 @@ import time
 from collections.abc import Awaitable, Callable
 
 from . import config as settings
-from . import downloads, services
-from .app import models
+from . import downloads, services, team
 from .config import Config
 from .core import instant
-from .core.ollama import ModelError, client
+from .core.model import ModelError
+from .core.ollama import client
 from .doctor import doctor
 from .downloads import DownloadFailed
 from .voice.tts import VoiceError, Voicevox
@@ -56,7 +56,7 @@ async def _language_models(config: Config) -> None:
         try:
             if not await server.ensure(_FIRST_START):
                 raise ModelError("Ollama が起動しません。https://ollama.com/download から入れてください。")
-            for model in models(http, config):
+            for _, model in team.models(http, config).all:
                 with _Progress(model.name) as progress:
                     await model.pull(progress)
         finally:

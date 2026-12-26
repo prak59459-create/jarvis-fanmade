@@ -1,31 +1,63 @@
 """JARVIS CORE: takes what the user says and decides who answers.
 
-Fixed replies come first, then the quick model for small talk, and
-everything else goes to the expert as a background task, so the conversation
-can go on meanwhile.
+Fixed replies come first, then the quick model for small talk. Everything
+else goes to the experts as a background task, so the conversation can go on
+meanwhile: the router says what a request takes, and the pool who can do it.
 """
 
 import asyncio
 import logging
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager, aclosing
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, aclosing, nullcontext
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Protocol
 
-from . import instant
+from . import instant, prompts, router
+from .cloud import PROVIDERS
 from .conversation import Conversation, Turn
-from .events import EventBus, JarvisSaid, Problem, Source, State, StateChanged, UserSaid
-from .expert import Expert, ExpertTooSlow
+from .events import (
+    Asking,
+    EventBus,
+    JarvisSaid,
+    LookedUp,
+    Opinion,
+    Problem,
+    Source,
+    State,
+    StateChanged,
+    UserSaid,
+)
+from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
 from .instant import Action, Instant, Work
-from .ollama import ModelError, ModelMissing, ModelUnreachable
+from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from .pool import Pool
 from .quick import QuickAI
-from .tasks import Task, TaskManager, TaskStatus, WorkFailed
+from .router import Job, Route, Switch
+from .tasks import Slots, Task, TaskManager, TaskStatus, WorkFailed
 from .text import Segment, SentenceSplitter, cut, speakable
 
 log = logging.getLogger(__name__)
 
 # How long the first reply may wait for the news that the work has begun.
 _START_LIMIT = 3.0
+# How long several AIs may take for the same question, and how long the others may still take once two
+# have answered. Whoever has not answered by then is left out.
+_ALL_ANSWER_LIMIT = 60.0
+_LATE_ANSWER_LIMIT = 10.0
+# How much of the conversation an AI service gets to read. The free ones allow only so many words per minute.
+_MOST_CHARACTERS = 3000
+# A question that JARVIS asked longer ago than this is no longer waiting for an answer.
+_QUESTION_LIMIT = 60.0
+
+
+class Consent(StrEnum):
+    """Whether questions may go to AI services on the internet to be thought about."""
+
+    ASK = "ask"
+    GIVEN = "auto"
+    REFUSED = "off"
 
 
 class Speech(Protocol):
@@ -52,26 +84,44 @@ class Mouth(Protocol):
         """No new reply begins while this is held."""
 
 
+@dataclass(frozen=True)
+class _Question:
+    """JARVIS has asked whether it may send this out."""
+
+    turn: Turn
+    route: Route
+    asked: float
+
+
 class Core:
     def __init__(
         self,
         *,
         quick: QuickAI,
-        expert: Expert,
+        pool: Pool,
         mouth: Mouth,
         bus: EventBus,
         progress_after: float,
+        consent: Consent = Consent.ASK,
+        first: str = HERE,
         on_sleep: Callable[[], None] = lambda: None,
     ) -> None:
         self.state = State.IDLE
         self.conversation = Conversation()
         self.tasks = TaskManager(on_change=self._refresh_state)
+        # Who starts when the user names nobody, and whether anybody outside may be asked.
+        self.first = self._usual_first = first
+        self.consent = self._usual_consent = consent
+        # Whoever works on the GPU has it alone.
+        self.gpu = Slots(1)
         self._quick = quick
-        self._expert = expert
+        self._pool = pool
         self._mouth = mouth
         self._bus = bus
         self._progress_after = progress_after
         self._on_sleep = on_sleep
+        self._question: _Question | None = None
+        self._hinted = False
         self._listening = False
         self._one_at_a_time = asyncio.Lock()
 
@@ -100,20 +150,29 @@ class Core:
                     self._tell_failure(turn, error)
 
     async def _answer(self, turn: Turn) -> None:
-        text = turn.user
         interrupted = self._mouth.interrupt()
+        if await self._settle_question(turn):
+            return
         asked = self.conversation.answers_a_question(turn)
-        fixed = instant.match(text)
+        fixed = instant.match(turn.user)
         nods = fixed is not None and fixed.action is Action.NOD
         if fixed and not (nods and asked):
             await self._reply_instantly(turn, fixed, interrupted)
             return
-        work = Work.NOD if nods else instant.work_for(text)
-        if work is None and not asked and (reply := await self._quick.reply(instant.tidy(text))):
-            self._say(turn, reply, Source.QUICK)
-            turn.finish(reply, Source.QUICK)
+        text = instant.tidy(turn.user)
+        if wish := router.switch(text):
+            self._switch(turn, wish)
             return
-        await self._delegate(turn, work or Work.CHAT)
+        work = Work.NOD if nods else instant.work_for(text)
+        routes = router.split(text)
+        if work is None and len(routes) == 1 and not routes[0].ask:
+            # It only sounds as if it told something: no reason to look anything up.
+            routes = [replace(routes[0], job=Job.TALK)]
+            if not asked and (reply := await self._quick.reply(text)):
+                self._say(turn, reply, Source.QUICK)
+                turn.finish(reply, Source.QUICK)
+                return
+        await self._delegate(turn, [self._in_context(turn, route) for route in routes], work or Work.CHAT)
 
     def announce(self, text: str) -> None:
         """Says something that is not a reply."""
@@ -124,6 +183,7 @@ class Core:
         """Falls silent and drops all work; False if there was nothing to stop."""
         speaking = self._mouth.interrupt()
         self._mouth.stop()
+        self._question = None
         return await self.tasks.cancel_all() > 0 or speaking
 
     async def _reply_instantly(self, turn: Turn, fixed: Instant, interrupted: bool) -> None:
@@ -143,62 +203,168 @@ class Core:
         if fixed.action is Action.SLEEP:
             self._on_sleep()
 
-    async def _delegate(self, turn: Turn, work: Work) -> None:
-        """Hands the turn to the expert, and says so once that is true."""
-        acknowledged = asyncio.Event()
-        task = self.tasks.submit(turn.user, lambda task: self._think(task, turn, acknowledged))
-        status = await task.outcome_of_start(_START_LIMIT)
-        if status is TaskStatus.QUEUED:
+    def _switch(self, turn: Turn, wish: tuple[str, ...]) -> None:
+        """Changes who does the work from now on."""
+        who = wish[0]
+        said = instant.switched(who)
+        match who:
+            case Switch.NEVER_OUTSIDE:
+                self.first, self.consent = HERE, Consent.REFUSED
+            case Switch.AUTO:
+                self.first, self.consent = self._usual_first, self._usual_consent
+            case Switch.WITHOUT_ASKING:
+                if missing := self.missing(Switch.CLOUD):
+                    said = instant.NOBODY_OUTSIDE
+                    self._bus.publish(Problem(missing))
+                else:
+                    self.consent = Consent.GIVEN
+            case _ if missing := self.prefer(who):
+                said = instant.NOBODY_OUTSIDE
+                self._bus.publish(Problem(missing))
+            case Switch.LOCAL | Switch.CLOUD:
+                pass
+            case _:
+                said = instant.switched(self._pool.spoken(who))
+        self._say(turn, said, Source.INSTANT)
+        turn.finish(said, Source.INSTANT)
+
+    def prefer(self, who: str) -> str:
+        """Lets HERE, "cloud" or a service answer first from now on; says why if that is not possible."""
+        if missing := self.missing(who):
+            return missing
+        self.first = who
+        if who != HERE and self.consent is Consent.REFUSED:
+            self.consent = self._usual_consent
+        return ""
+
+    def missing(self, who: str) -> str:
+        """Why somebody can't be asked at all, and what the user could do about it; empty if they can."""
+        if who == HERE:
+            return ""
+        if self._usual_consent is Consent.REFUSED:
+            return 'クラウドの AI は使わない設定になっています（config.toml の [cloud] use = "off"）。'
+        return self._pool.missing(who)
+
+    def _in_context(self, turn: Turn, route: Route) -> Route:
+        """「ジェミニに聞いて」 and 「調べて」 mean the last question; what follows a search is about its result."""
+        past = self.conversation.before(turn)
+        if not past:
+            return route if route.text else replace(route, text=turn.user)
+        before = past[-1]
+        if not route.text:
+            return replace(
+                route,
+                text=before.user,
+                job=Job.SEARCH if route.job is Job.SEARCH else router.job_for(before.user),
+            )
+        if before.looked_up and route.job is Job.TALK and router.leans_on_the_rest(route.text):
+            return replace(route, job=Job.SEARCH)
+        return route
+
+    async def _delegate(self, turn: Turn, routes: list[Route], work: Work, *, agreed: bool = False) -> None:
+        """Hands the turn to the experts, and says so once that is true. `agreed`: it may leave the computer."""
+        turn.user = routes[0].text
+        self._tell_who_is_missing(routes)
+        turns = [turn]
+        for route in routes[1:]:
+            turns.append(self.conversation.add(route.text, by_voice=turn.by_voice, heard=turn.heard))
+        jobs = [
+            _Job(self, t, r, agreed, one_of_many=len(routes) > 1) for t, r in zip(turns, routes, strict=True)
+        ]
+        tasks = [self.tasks.submit(job.route.text, job.work) for job in jobs]
+        starts = [await task.outcome_of_start(_START_LIMIT) for task in tasks]
+        if TaskStatus.RUNNING in starts:
+            self._say(turn, self._starting(jobs, work), Source.INSTANT)
+        elif TaskStatus.QUEUED in starts:
             self._say(turn, instant.QUEUED, Source.INSTANT)
-        elif status is TaskStatus.RUNNING:
-            self._say(turn, instant.starting(work), Source.INSTANT)
-        acknowledged.set()
+        for job in jobs:
+            job.acknowledged.set()
 
-    async def _think(self, task: Task, turn: Turn, acknowledged: asyncio.Event) -> None:
-        answer = _Answer(self, turn)
-        notice = asyncio.create_task(self._say_still_working(task, turn))
-        try:
-            pieces = self._expert.answer(self.conversation, turn, task.began)
-            async with aclosing(pieces):
-                async for piece in pieces:
-                    await acknowledged.wait()
-                    task.produces()
-                    answer.add(piece)
-            answer.complete()
-            if not answer.told:
-                raise ModelError("the answer was empty")
-        except Exception as error:
-            self._tell_failure(turn, error)
-            raise WorkFailed from error
-        finally:
-            notice.cancel()
-            answer.close()
+    def _starting(self, jobs: list["_Job"], work: Work) -> str:
+        """What to say now that the work has begun: who does it is known by now."""
+        if len(jobs) > 1:
+            return instant.SHARED_OUT
+        expert, wanted = jobs[0].expert, jobs[0].route.ask
+        if expert is None:
+            return instant.ASKING_EVERYBODY
+        if expert.search:
+            return instant.starting(Work.SEARCH)
+        if not wanted or expert.id == HERE:
+            absent = wanted and HERE not in wanted
+            return instant.not_there(self._pool.spoken(wanted[0])) if absent else instant.starting(work)
+        return instant.i_ask(expert.spoken)
 
-    async def _say_still_working(self, task: Task, turn: Turn) -> None:
-        await asyncio.sleep(self._progress_after)
-        if not task.producing and not task.over:
-            self._say(turn, instant.STILL_WORKING, Source.INSTANT)
+    def _tell_who_is_missing(self, routes: list[Route]) -> None:
+        """What the user could do about it is only shown, not said."""
+        for route in routes:
+            missing = next((why for who in route.ask if (why := self.missing(who))), "")
+            if not missing and route.job is Job.SEARCH and self.consent is not Consent.REFUSED:
+                missing = self._pool.missing_search() if not self._hinted else ""
+                self._hinted = True
+            if missing:
+                self._bus.publish(Problem(missing))
+
+    def _may_go_out(self, route: Route, who: Expert) -> bool:
+        """Whether a question may be sent to this AI service without asking first.
+
+        A wish for one service is no yes to the others. Looking something up needs no yes: only the
+        words to look for are sent.
+        """
+        chosen = {*route.ask, self.first}
+        return (
+            who.id in chosen
+            or Switch.CLOUD in chosen
+            or route.job is Job.SEARCH
+            or self.consent is Consent.GIVEN
+        )
+
+    def _ask_to_send(self, turn: Turn, route: Route, who: Expert) -> None:
+        self._question = _Question(turn, replace(route, ask=(who.id,)), time.monotonic())
+        self._say(turn, instant.may_i_ask(who.spoken), Source.NOTICE)
+
+    async def _settle_question(self, turn: Turn) -> bool:
+        """Takes the answer to whether something may be sent out; False if this turn is not one."""
+        question, self._question = self._question, None
+        if question is None or time.monotonic() - question.asked > _QUESTION_LIMIT:
+            return False
+        yes = instant.yes_or_no(turn.user)
+        if router.switch(instant.tidy(turn.user)) == (Switch.WITHOUT_ASKING,):
+            self.consent, yes = Consent.GIVEN, True
+        if yes is None:
+            return False
+        self.conversation.forget(turn)
+        question.turn.heard = turn.heard
+        if yes:
+            await self._delegate(question.turn, [question.route], Work.OTHER, agreed=True)
+        else:
+            self._say(question.turn, instant.NOT_SENT, Source.INSTANT)
+            question.turn.finish(instant.NOT_SENT, Source.INSTANT)
+        return True
 
     def _tell_failure(self, turn: Turn, error: Exception) -> None:
         expected = isinstance(error, ModelError)
         log.warning("turn %d: %s: %s", turn.id, type(error).__name__, error, exc_info=not expected)
+        problem = f"答えを作れませんでした: {error}（詳しくは data/logs/jarvis.log）"
         match error:
+            case NobodyOutside(searching=True):
+                said = instant.SEARCH_FAILED
+                problem = f"Web で調べられませんでした: {error}"
+            case NobodyOutside():
+                said = instant.NOBODY_ANSWERED
+                problem = f"クラウドの AI が答えませんでした: {error}"
             case ModelMissing():
                 said = instant.EXPERT_MISSING
-                model = self._expert.model.name
-                self._bus.publish(Problem(f"モデル {model} がありません。setup.bat を実行してください。"))
+                problem = f"モデル {self._pool.here.name} がありません。setup.bat を実行してください。"
             case ModelUnreachable():
                 said = instant.EXPERT_UNREACHABLE
-                self._bus.publish(
-                    Problem("Ollama につながりません。Ollama が起動しているか確認してください。")
-                )
-            case ExpertTooSlow():
+                problem = "Ollama につながりません。Ollama が起動しているか確認してください。"
+            case ModelTooSlow():
                 said = instant.EXPERT_TOO_SLOW
+                problem = ""
             case _:
                 said = instant.EXPERT_FAILED
-                self._bus.publish(
-                    Problem(f"答えを作れませんでした: {error}（詳しくは data/logs/jarvis.log）")
-                )
+        if problem:
+            self._bus.publish(Problem(problem))
         self._say(turn, said, Source.NOTICE)
 
     def _say(self, turn: Turn, text: str, source: Source) -> None:
@@ -209,6 +375,8 @@ class Core:
         busy = [t for t in self.tasks.active if t.status in (TaskStatus.STARTING, TaskStatus.RUNNING)]
         if any(t.producing for t in busy):
             state = State.GENERATING
+        elif any(t.searching for t in busy):
+            state = State.SEARCHING
         elif busy:
             state = State.THINKING
         else:
@@ -218,26 +386,263 @@ class Core:
             self._bus.publish(StateChanged(state))
 
 
-class _Answer:
-    """The expert's answer on its way to the user, sentence by sentence."""
+class NobodyOutside(ModelError):
+    """None of the AI services that were asked gave an answer."""
 
-    def __init__(self, core: Core, turn: Turn) -> None:
+    def __init__(self, reason: str, *, searching: bool) -> None:
+        super().__init__(reason)
+        self.searching = searching
+
+
+class _Job:
+    """One question on its way through the experts."""
+
+    def __init__(self, core: Core, turn: Turn, route: Route, agreed: bool, *, one_of_many: bool) -> None:
+        self.turn = turn
+        self.route = route
+        # Who has it now.
+        self.expert: Expert | None = None
+        # The first reply comes before the answer, so the answer waits for this.
+        self.acknowledged = asyncio.Event()
+        self._core = core
+        # The expert here could not answer, and the user has agreed to ask somebody outside.
+        self._agreed = agreed
+        self._answer = _Answer(core, turn, one_of_many=one_of_many)
+        self._failures: dict[str, ModelError] = {}
+
+    async def work(self, task: Task) -> None:
+        notice = asyncio.create_task(self._say_still_working(task))
+        try:
+            experts = self._core._pool.everybody(self.route) if self.route.together else []
+            if len(experts) > 1 and self._core.consent is not Consent.REFUSED:
+                await self._ask_everybody(task, experts)
+            else:
+                await self._ask_in_turn(task)
+        except Exception as error:
+            await self._after_the_first_reply(task)
+            self._core._tell_failure(self.turn, error)
+            raise WorkFailed from error
+        finally:
+            notice.cancel()
+            self._answer.close()
+
+    async def _ask_in_turn(self, task: Task) -> None:
+        """Asks one expert after the other until one has an answer."""
+        core = self._core
+        left = self._line_up()
+        told = ""
+        while left:
+            expert, left = left[0], left[1:]
+            if expert.id != HERE and not core._may_go_out(self.route, expert):
+                await self._after_the_first_reply(task)
+                core._ask_to_send(self.turn, self.route, expert)
+                return
+            if self._failures and not self._is_wanted(expert) and expert.id != told and task.began_already:
+                # The user has chosen somebody else and should know who answers.
+                await self._after_the_first_reply(task)
+                core._say(self.turn, instant.instead(expert.spoken), Source.NOTICE)
+                told = expert.id
+            try:
+                await self._ask(task, expert, replaceable=bool(left))
+                return
+            except NeedsTheWeb as error:
+                log.info("turn %d needs the web: %s", self.turn.id, error)
+                self.route = replace(self.route, job=Job.SEARCH)
+                left = self._line_up()
+            except ModelError as error:
+                log.info("turn %d: %s could not answer: %s", self.turn.id, expert.name, error)
+                self._failures.setdefault(expert.id, error)
+                if self._answer.told:
+                    break
+        raise self._failure()
+
+    def _is_wanted(self, expert: Expert) -> bool:
+        """Whether this is whom the user named, if anybody."""
+        wanted = self.route.ask
+        return not wanted or expert.id in wanted or (Switch.CLOUD in wanted and expert.id != HERE)
+
+    def _line_up(self) -> list[Expert]:
+        core = self._core
+        experts = core._pool.line_up(self.route, core.first)
+        if self._agreed:
+            return [expert for expert in experts if expert.id != HERE]
+        if core.consent is Consent.REFUSED:
+            # Whoever is named may be asked all the same.
+            allowed = [e for e in experts if e.id == HERE or (self.route.ask and self._is_wanted(e))]
+            return allowed or [core._pool.here]
+        may_choose = core.consent is Consent.GIVEN and core.first == HERE and not self.route.ask
+        if may_choose and (core.gpu.taken or core._pool.here.crowded_out or self.route.job is Job.CODE):
+            # Nobody has to wait for the GPU, and the big models outside write far better programs.
+            return sorted(experts, key=lambda expert: expert.id == HERE)
+        return experts
+
+    def _failure(self) -> ModelError:
+        """What to tell when nobody has answered. What is wrong on this computer comes first."""
+        if here := self._failures.get(HERE):
+            return here
+        reasons = " / ".join(f"{PROVIDERS[id].name}: {error}" for id, error in self._failures.items())
+        return NobodyOutside(reasons or "誰もいません", searching=self.route.job is Job.SEARCH)
+
+    async def _ask(self, task: Task, expert: Expert, *, replaceable: bool) -> None:
+        self.expert = expert
+        async with self._place_of(expert, task):
+            assignment = self._assignment(expert, replaceable)
+            answer = expert.answer(assignment, self._delivered(expert, task))
+            async with aclosing(unless_it_gives_up(answer) if assignment.web else answer) as pieces:
+                async for piece in pieces:
+                    if piece:
+                        await self.acknowledged.wait()
+                        task.produces()
+                        self._answer.add(piece, expert)
+            self._answer.complete(expert)
+        if not self._answer.told:
+            raise ModelError("the answer was empty")
+
+    def _assignment(self, expert: Expert, replaceable: bool = False) -> Assignment:
+        core, route = self._core, self.route
+        past = core.conversation.before(self.turn)
+        if expert.id != HERE:
+            if route.job is Job.SEARCH:
+                # What is only looked up goes out without what was said before, except what it is about.
+                about = past[-1:] if router.leans_on_the_rest(self.turn.user) else []
+                past = [turn for turn in past if turn.shared or turn in about]
+            past = _latest(past)
+        # Whoever is asked by name is to answer; the others may hand over what takes the web.
+        web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
+        return Assignment(self.turn, route.job, tuple(past), web and core._pool.can_search, replaceable)
+
+    def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
+        task.searches(expert.search)
+        return self._core.gpu.used_by(task) if expert.id == HERE else nullcontext()
+
+    def _delivered(self, expert: Expert, task: Task) -> Callable[[], None]:
+        """What to do once the expert has the question."""
+
+        def delivered() -> None:
+            if expert.id != HERE:
+                self._core._bus.publish(Asking(self.turn.id, expert.name, expert.search))
+            task.began()
+
+        return delivered
+
+    async def _ask_everybody(self, task: Task, experts: list[Expert]) -> None:
+        """Lets several experts answer side by side and puts their answers together."""
+        answers: dict[str, str] = {}
+        enough = asyncio.Event()
+
+        async def ask(expert: Expert) -> None:
+            text = ""
+            try:
+                async with self._place_of(expert, task):
+                    answer = expert.answer(self._assignment(expert), self._delivered(expert, task))
+                    text = await _whole(answer)
+            except ModelError as error:
+                self._failures[expert.id] = error
+            finally:
+                self._core._bus.publish(Opinion(self.turn.id, expert.name, text or instant.NO_OPINION))
+            if text:
+                answers[expert.spoken] = text
+                if len(answers) > 1:
+                    enough.set()
+
+        async def wait_for_enough() -> None:
+            await enough.wait()
+            await asyncio.sleep(_LATE_ANSWER_LIMIT)
+
+        asked = asyncio.gather(*(ask(expert) for expert in experts))
+        patience = asyncio.create_task(wait_for_enough())
+        try:
+            await asyncio.wait(
+                (asked, patience), timeout=_ALL_ANSWER_LIMIT, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            asked.cancel()
+            patience.cancel()
+            await asyncio.gather(asked, patience, return_exceptions=True)
+        if not answers:
+            raise self._failure() if self._failures else ModelTooSlow("nobody answered in time")
+        await self.acknowledged.wait()
+        if len(answers) == 1:
+            ((who, text),) = answers.items()
+            self._answer.add(f"{instant.only_one(who)}\n{text}", None)
+            self._answer.complete(None)
+            return
+        # Whoever is here puts them together; if that fails, one of the others.
+        makers = sorted((e for e in experts if e.spoken in answers), key=lambda e: e.id != HERE)
+        messages = prompts.for_putting_together(self.turn, answers)
+        for number, maker in enumerate(makers, 1):
+            try:
+                place = self._core.gpu.used_by(task) if maker.id == HERE else nullcontext()
+                async with place, aclosing(maker.put_together(messages)) as pieces:
+                    async for piece in pieces:
+                        if piece:
+                            task.produces()
+                            self._answer.add(piece, None)
+                self._answer.complete(None)
+                return
+            except ModelError:
+                if self._answer.told or number == len(makers):
+                    raise
+
+    async def _after_the_first_reply(self, task: Task) -> None:
+        """Waits until it has been said that the work has begun, if that is going to be said."""
+        if task.began_already:
+            await self.acknowledged.wait()
+
+    async def _say_still_working(self, task: Task) -> None:
+        await asyncio.sleep(self._core._progress_after)
+        if not task.producing and not task.over:
+            self._core._say(self.turn, instant.STILL_WORKING, Source.INSTANT)
+
+
+def _latest(past: list[Turn]) -> list[Turn]:
+    """The last turns, as many as an AI service takes in without complaint."""
+    room = _MOST_CHARACTERS
+    kept: list[Turn] = []
+    for turn in reversed(past):
+        room -= len(turn.user) + len(turn.reply)
+        if room < 0:
+            break
+        kept.insert(0, turn)
+    return kept
+
+
+async def _whole(pieces: AsyncGenerator[str]) -> str:
+    text = ""
+    async with aclosing(pieces):
+        async for piece in pieces:
+            text += piece
+    return text.strip()
+
+
+class _Answer:
+    """An answer on its way to the user, sentence by sentence."""
+
+    def __init__(self, core: Core, turn: Turn, *, one_of_many: bool) -> None:
         self.told = False
         self._core = core
         self._turn = turn
+        self._one_of_many = one_of_many
+        self._by = ""
         self._splitter = SentenceSplitter()
         self._speech: Speech | None = None
         self._whole = ""
         self._code_mentioned = False
 
-    def add(self, piece: str) -> None:
+    def add(self, piece: str, expert: Expert | None) -> None:
+        self._by = expert.name if expert and expert.id != HERE else ""
         self._whole += piece
         for segment in self._splitter.feed(piece):
             self._tell(segment)
 
-    def complete(self) -> None:
+    def complete(self, expert: Expert | None) -> None:
         for segment in self._splitter.flush():
             self._tell(segment)
+        if expert and expert.search:
+            self._turn.looked_up = True
+            if expert.pages:
+                pages = tuple((page.title, page.url) for page in expert.pages)
+                self._core._bus.publish(LookedUp(self._turn.id, pages))
 
     def close(self) -> None:
         """Ends the reply, finished or not. What was said stays in the conversation."""
@@ -250,9 +655,9 @@ class _Answer:
         core, turn = self._core, self._turn
         if self._speech is None:
             self._speech = core._mouth.open(urgent=False, on_start=lambda: _note(turn, "answer"))
-            if core.conversation.latest is not turn:
+            if self._one_of_many or core.conversation.latest is not turn:
                 self._tell_which()
-        core._bus.publish(JarvisSaid(turn.id, segment.text, Source.EXPERT, first=not self.told))
+        core._bus.publish(JarvisSaid(turn.id, segment.text, Source.EXPERT, first=not self.told, by=self._by))
         self.told = True
         if not segment.code:
             self._speech.feed(speakable(segment.text))
@@ -264,7 +669,7 @@ class _Answer:
         """The conversation has moved on, so say what this is the answer to."""
         asked = instant.tidy(self._turn.user).rstrip("。、.,?？!！")
         which = f"「{asked}」の件です。" if len(asked) <= 20 else "先ほどのご質問の件です。"
-        self._core._bus.publish(JarvisSaid(self._turn.id, which, Source.EXPERT))
+        self._core._bus.publish(JarvisSaid(self._turn.id, which, Source.EXPERT, by=self._by))
         self.told = True
         assert self._speech
         self._speech.feed(which)

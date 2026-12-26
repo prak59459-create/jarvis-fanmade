@@ -1,0 +1,96 @@
+"""Who works for JARVIS: the models on this computer, and the AI services that the user has a key for."""
+
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from . import config as settings
+from . import keys
+from .config import Config
+from .core.cloud import PROVIDERS, Provider, internet
+from .core.expert import LocalExpert
+from .core.ollama import OllamaModel
+from .core.pool import Pool
+from .core.usage import Usage
+
+# Ollama frees a model that was not used for this long. JARVIS asks for the models more often than
+# that, so they stay; and in an Ollama that is not its own they are still gone soon after JARVIS is.
+_KEEP = "30m"
+_KEEP_FOR_NOW = "5m"
+
+
+@dataclass(frozen=True)
+class Models:
+    """The models on this computer: one on the CPU, one on the GPU."""
+
+    quick: OllamaModel
+    expert: OllamaModel
+
+    @property
+    def all(self) -> list[tuple[str, OllamaModel]]:
+        """Each of them and what it is for."""
+        return [("即答用のモデル", self.quick), ("本格処理用のモデル", self.expert)]
+
+
+def models(http: httpx.AsyncClient, config: Config) -> Models:
+    quick = config.quick
+    options = {"num_gpu": 0, "num_thread": quick.threads, "num_ctx": quick.context, "temperature": 0}
+    return Models(
+        OllamaModel(http, quick.model, options, _KEEP), expert_model(http, config, config.expert.model)
+    )
+
+
+def expert_model(http: httpx.AsyncClient, config: Config, name: str) -> OllamaModel:
+    """A model that works on the GPU."""
+    options = {"num_ctx": config.expert.context, "temperature": config.expert.temperature}
+    return OllamaModel(http, name, options, _KEEP if config.expert.keep_loaded else _KEEP_FOR_NOW)
+
+
+def services(config: Config) -> list[tuple[Provider, str | None]]:
+    """The services that JARVIS may use, in the order of the user, each with its key if there is one."""
+    if config.cloud.use == "off":
+        return []
+    return [(PROVIDERS[id], keys.find(PROVIDERS[id])) for id in config.cloud.services]
+
+
+async def connect(at_end: AsyncExitStack[Any], config: Config) -> dict[Provider, httpx.AsyncClient]:
+    """A connection to every service that has a key."""
+    return {
+        provider: await at_end.enter_async_context(internet(provider, key))
+        for provider, key in services(config)
+        if key
+    }
+
+
+def pool(
+    config: Config,
+    local: Models,
+    connections: Mapping[Provider, httpx.AsyncClient],
+    on_problem: Callable[[str], None] = lambda text: None,
+) -> Pool:
+    expert, cloud = config.expert, config.cloud
+    return Pool(
+        LocalExpert(
+            local.expert,
+            max_tokens=expert.max_tokens,
+            timeout=expert.timeout,
+            patience=expert.patience,
+        ),
+        usage(config),
+        connections,
+        chosen={"groq": cloud.groq_model, "gemini": cloud.gemini_model, "openrouter": cloud.openrouter_model},
+        max_tokens=expert.max_tokens,
+        patience=cloud.timeout,
+        on_problem=on_problem,
+    )
+
+
+def usage(config: Config) -> Usage:
+    return Usage(
+        settings.home() / "data" / "cloud",
+        daily_requests=config.cloud.daily_requests,
+        monthly_dollars=config.cloud.monthly_dollars,
+    )

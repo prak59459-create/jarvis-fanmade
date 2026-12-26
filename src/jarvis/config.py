@@ -6,6 +6,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from .core.cloud import PROVIDERS
+
 
 class ConfigError(Exception):
     """config.toml can't be used; the message says why, for the user."""
@@ -32,6 +34,22 @@ class ExpertConfig:
     keep_loaded: bool = True
     progress_after: float = 8.0
     timeout: float = 120.0
+    patience: float = 30.0
+
+
+@dataclass(frozen=True)
+class CloudConfig:
+    """AI services on the internet. Each one needs an API key, see `jarvis key`."""
+
+    use: str = "ask"
+    first: str = "local"
+    services: tuple[str, ...] = tuple(PROVIDERS)
+    groq_model: str = ""
+    gemini_model: str = ""
+    openrouter_model: str = ""
+    timeout: float = 20.0
+    daily_requests: int = 100
+    monthly_dollars: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -65,6 +83,7 @@ class Config:
     ollama_url: str = "http://127.0.0.1:11435"
     quick: QuickConfig = field(default_factory=QuickConfig)
     expert: ExpertConfig = field(default_factory=ExpertConfig)
+    cloud: CloudConfig = field(default_factory=CloudConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     mic: MicConfig = field(default_factory=MicConfig)
 
@@ -108,6 +127,8 @@ def _build[T](cls: type[T], values: dict[str, Any], where: str) -> T:
             made[key] = _build(want, value, f"{name}.")
         elif want is float and isinstance(value, int) and not isinstance(value, bool):
             made[key] = float(value)
+        elif want == tuple[str, ...] and isinstance(value, list) and all(isinstance(v, str) for v in value):
+            made[key] = tuple(value)
         elif type(value) is want:
             made[key] = value
         else:
@@ -115,7 +136,13 @@ def _build[T](cls: type[T], values: dict[str, Any], where: str) -> T:
     return cls(**made)
 
 
-_KIND = {int: "整数", float: "数", str: '「"」で囲んだ文字', bool: " true か false "}
+_KIND = {
+    int: "整数",
+    float: "数",
+    str: '「"」で囲んだ文字',
+    bool: " true か false ",
+    tuple[str, ...]: ' ["…", "…"] の形',
+}
 
 
 def _check(config: Config) -> None:
@@ -128,6 +155,10 @@ def _check(config: Config) -> None:
         ("expert.temperature", config.expert.temperature, 0, 2),
         ("expert.progress_after", config.expert.progress_after, 1, 600),
         ("expert.timeout", config.expert.timeout, 5, 3600),
+        ("expert.patience", config.expert.patience, 3, 3600),
+        ("cloud.timeout", config.cloud.timeout, 2, 600),
+        ("cloud.daily_requests", config.cloud.daily_requests, 0, 100000),
+        ("cloud.monthly_dollars", config.cloud.monthly_dollars, 0, 1000),
         ("voice.speed", config.voice.speed, 0.5, 2),
         ("voice.pitch", config.voice.pitch, -0.15, 0.15),
         ("voice.intonation", config.voice.intonation, 0, 2),
@@ -140,3 +171,18 @@ def _check(config: Config) -> None:
     for name, value, low, high in limits:
         if not low <= value <= high:
             raise ConfigError(f"config.toml の {name} は {low:g} から {high:g} の間にしてください")
+    cloud = config.cloud
+    choices: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
+        ("cloud.use", (cloud.use,), ("ask", "auto", "off")),
+        ("cloud.first", (cloud.first,), ("local", "cloud", *PROVIDERS)),
+        ("cloud.services", cloud.services, tuple(PROVIDERS)),
+    ]
+    for name, chosen, allowed in choices:
+        if not set(chosen) <= set(allowed):
+            raise ConfigError(f"config.toml の {name} に使えるのは {', '.join(allowed)} です")
+    model = cloud.openrouter_model
+    if model and not cloud.monthly_dollars and not model.endswith((":free", "/free")):
+        raise ConfigError(
+            f"config.toml の cloud.openrouter_model の {model} は有料です。"
+            "使うには cloud.monthly_dollars に 1 か月の上限額（ドル）を書いてください"
+        )
