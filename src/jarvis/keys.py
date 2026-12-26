@@ -110,7 +110,7 @@ else:
         return None
 
     def _write(entry: str, key: str) -> None:
-        raise KeyStoreError("鍵を保存できるのは Windows だけです。環境変数に入れてください。")
+        raise KeyStoreError("APIキーを保存できるのは Windows だけです。")
 
     def _delete(entry: str) -> bool:
         return False

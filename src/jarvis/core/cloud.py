@@ -50,7 +50,8 @@ GROQ = Provider(
     "https://api.groq.com/openai/v1",
     "GROQ_API_KEY",
     "https://console.groq.com/keys",
-    "無料プランがあり、とても速く答えます。Web で調べるときにも使います。送った内容は、初期設定では保存されません。",
+    "無料プランがあり、とても速く答えます。Web で調べるときにも使います。"
+    "送った内容は、不具合や不正利用の調査に必要なときを除いて、保存されません（初期設定）。",
 )
 GEMINI = Provider(
     "gemini",
@@ -59,7 +60,8 @@ GEMINI = Provider(
     "https://generativelanguage.googleapis.com/v1beta/openai",
     "GEMINI_API_KEY",
     "https://aistudio.google.com/apikey",
-    "無料枠があります。無料枠で送った内容は、Google の製品の改善に使われます。",
+    "無料枠があります（18 歳以上が対象です）。無料枠で送った内容は Google の製品の改善に使われ、"
+    "人が読むこともあるので、個人的な内容や秘密は送らないでください。",
 )
 OPENROUTER = Provider(
     "openrouter",
@@ -68,7 +70,7 @@ OPENROUTER = Provider(
     "https://openrouter.ai/api/v1",
     "OPENROUTER_API_KEY",
     "https://openrouter.ai/settings/keys",
-    "いろいろな会社のモデルを使えます。無料のモデルでは、送った内容を提供元が記録することがあります。",
+    "いろいろな会社のモデルを使えます。JARVIS は、送った内容を集めない提供元だけを使います。",
 )
 PROVIDERS = {provider.id: provider for provider in (GROQ, GEMINI, OPENROUTER)}
 
@@ -200,6 +202,8 @@ def _body(
             body |= {"tools": [{"type": "browser_search"}], "tool_choice": "required"}
     elif provider is OPENROUTER:
         body |= {"max_tokens": room, "reasoning": {"effort": effort, "exclude": True}}
+        # Only from those who don't keep what they are sent.
+        body |= {"provider": {"data_collection": "deny"}}
         if search:
             body |= {"tools": [{"type": "openrouter:web_search"}]}
     else:

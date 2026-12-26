@@ -1,5 +1,6 @@
 """The AI services on the internet, played by a server on this computer."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -79,6 +80,7 @@ async def test_only_who_can_look_things_up_is_asked_to(stub: StubServer, http: h
     groq, openrouter = (request for _, request in stub.requests)
     assert (groq["tools"], groq["tool_choice"]) == ([{"type": "browser_search"}], "required")
     assert openrouter["tools"] == [{"type": "openrouter:web_search"}]
+    assert openrouter["provider"] == {"data_collection": "deny"}
 
 
 async def test_where_a_looked_up_answer_comes_from(stub: StubServer, http: httpx.AsyncClient) -> None:
@@ -131,6 +133,31 @@ async def test_an_error_in_the_middle_of_an_answer(stub: StubServer, http: httpx
     with pytest.raises(LimitReached) as caught:
         await whole(CloudModel(http, OPENROUTER, "x"))
     assert caught.value.wait == 60
+
+
+async def test_whoever_stops_listening_hangs_up() -> None:
+    hung_up = asyncio.Event()
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        piece = events("これから長い話を")[0]
+        writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        writer.write(f"{len(piece):x}\r\n".encode() + piece + b"\r\n")
+        # What comes now is the rest of the request, and then nothing but the end of the connection.
+        while await reader.read(1000):
+            pass
+        hung_up.set()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    async with server, httpx.AsyncClient(base_url=url, trust_env=False) as http:
+        listening = asyncio.create_task(whole(CloudModel(http, GROQ, "x")))
+        await asyncio.sleep(0.2)
+        assert not hung_up.is_set()
+        listening.cancel()
+        async with asyncio.timeout(2):
+            await hung_up.wait()
 
 
 async def test_a_service_that_is_not_there() -> None:

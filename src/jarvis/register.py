@@ -44,7 +44,7 @@ async def ask_for(provider: Provider) -> bool:
     try:
         keys.save(provider, key)
     except keys.KeyStoreError as error:
-        print(f"{error}（環境変数の名前: {provider.key_variable}）")
+        print(f"{error}\n環境変数 {provider.key_variable} に入れておけば使えます。")
         return False
     print(
         "登録しました。キーは Windows の資格情報マネージャーに入っています。JARVIS を起動し直すと使えます。"

@@ -36,6 +36,6 @@ def test_windows_keeps_a_key(provider: Provider, monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can keep keys")
-def test_elsewhere_it_says_where_to_put_the_key(provider: Provider) -> None:
-    with pytest.raises(keys.KeyStoreError, match="環境変数"):
+def test_elsewhere_no_key_is_kept(provider: Provider) -> None:
+    with pytest.raises(keys.KeyStoreError, match="Windows だけ"):
         keys.save(provider, "abc")
