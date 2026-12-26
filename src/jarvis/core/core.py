@@ -274,7 +274,7 @@ class Core:
             _Job(self, t, r, agreed, one_of_many=len(routes) > 1) for t, r in zip(turns, routes, strict=True)
         ]
         tasks = [self.tasks.submit(job.route.text, job.work) for job in jobs]
-        starts = [await task.outcome_of_start(_START_LIMIT) for task in tasks]
+        starts = await asyncio.gather(*(task.outcome_of_start(_START_LIMIT) for task in tasks))
         if TaskStatus.RUNNING in starts:
             self._say(turn, self._starting(jobs, work), Source.INSTANT)
         elif TaskStatus.QUEUED in starts:
@@ -535,7 +535,8 @@ class _Job:
             past = _latest(past)
         # Whoever is asked by name is to answer; the others may hand over what takes the web.
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
-        return Assignment(self.turn, route.job, tuple(past), web and core._pool.can_search, replaceable)
+        web = web and core._pool.rest_before_search <= _WORTH_WAITING
+        return Assignment(self.turn, route.job, tuple(past), web, replaceable)
 
     def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
         task.searches(expert.search)

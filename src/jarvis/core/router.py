@@ -186,7 +186,7 @@ _WHAT_ABOUT = re.compile(
 _JUST_LOOK_UP = re.compile(
     rf"^(?:(?:ネット|ウェブ|web|インターネット)で)?(?:調べ|検索し|ググっ){_PLEASE}[。!?]*$", re.I
 )
-_JUST_ANSWER = re.compile(rf"^(?:答え|こたえ|考え|やっ|お願いし){_PLEASE}(?:[、。,\\s]+|$)")
+_JUST_ANSWER = re.compile(rf"^(?:答え|こたえ|考え|やっ|お願いし){_PLEASE}(?:[、。,\s]+|$)")
 
 _FROM_NOW_ON = r"(?:これから|今後|以後|今から|しばらく|普段|ふだん|いつも)(?:は|も)?[、,]?"
 _SWITCH = re.compile(

@@ -16,6 +16,7 @@ from jarvis.core.cloud import (
     CloudModel,
     KeyRefused,
     LimitReached,
+    NoMoney,
     Provider,
     TooLong,
     WebPage,
@@ -114,7 +115,7 @@ async def test_where_a_looked_up_answer_comes_from(stub: StubServer, http: httpx
         ),
         (404, {"error": {"message": "The model `x` does not exist"}}, ModelMissing),
         (400, {"error": {"message": "x is not a valid model ID", "code": 400}}, ModelMissing),
-        (402, {"error": {"message": "Insufficient credits", "code": 402}}, LimitReached),
+        (402, {"error": {"message": "Insufficient credits", "code": 402}}, NoMoney),
         (413, {"error": {"message": "Request too large"}}, LimitReached),
         (400, {"error": {"code": "context_length_exceeded", "message": "Please reduce …"}}, TooLong),
         (503, {"error": {"message": "high demand"}}, ModelError),
@@ -133,10 +134,22 @@ async def test_what_went_wrong_is_told_apart(
 
 def test_the_user_is_told_in_plain_words() -> None:
     assert plainly(LimitReached("429 …", 9.8)) == "使える量の上限に達しました（10 秒ほどで戻ります）"
-    assert plainly(LimitReached("402 …", 3600)) == "料金の残高か上限が足りません"
+    assert plainly(LimitReached("429 …", 432)) == "使える量の上限に達しました（7 分ほどで戻ります）"
+    assert plainly(LimitReached("429 …", 7200)) == "使える量の上限に達しました（2 時間ほどで戻ります）"
+    assert plainly(NoMoney("402 …", 3600)) == "料金の残高か上限が足りません"
     assert plainly(ModelUnreachable("Groq: ConnectError: …")) == "つながりません"
     assert plainly(ModelTooSlow("no answer for 20 s")) == "時間内に答えがありませんでした"
     assert plainly(ModelError("503 " + "x" * 500)) == "503 " + "x" * 76
+
+
+async def test_what_is_no_answer_at_all(stub: StubServer, http: httpx.AsyncClient) -> None:
+    # Like the login page of a hotel instead of the service.
+    stub.routes[CHAT] = lambda request: b"data: <html>\n\n"
+    stub.routes["GET /models"] = lambda query: {"hello": "world"}
+    with pytest.raises(ModelError, match="not an answer: <html>"):
+        await whole(CloudModel(http, GROQ, "x"))
+    with pytest.raises(ModelError, match="not a list of models"):
+        await models_of(http)
 
 
 async def test_an_answer_that_hit_its_limit(stub: StubServer, http: httpx.AsyncClient) -> None:

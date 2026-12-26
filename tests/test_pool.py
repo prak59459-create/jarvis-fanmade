@@ -75,7 +75,6 @@ def test_only_groq_looks_things_up_for_free(make: Make) -> None:
     assert names(make(*everybody).line_up(SEARCH, HERE)) == [BIG, SMALL]
     assert names(make(*everybody, money=1).line_up(SEARCH, HERE)) == ["openrouter/free", BIG, SMALL]
     without = make(GEMINI, OPENROUTER)
-    assert not without.can_search
     assert without.rest_before_search == math.inf
     assert "jarvis.bat key groq" in without.missing_search()
     assert names(without.line_up(SEARCH, HERE)) == [HERE]
@@ -110,11 +109,9 @@ async def test_who_has_failed_is_left_alone_for_a_while(make: Make, cloud: Cloud
     with pytest.raises(ModelError):
         await answer(big, SEARCH)
     assert names(pool.line_up(SEARCH, HERE)) == [SMALL]
-    assert pool.can_search
     assert pool.rest_before_search == 0
     with pytest.raises(ModelError):
         await answer(small, SEARCH)
-    assert not pool.can_search
     assert 0 < pool.rest_before_search <= 60
     # That is over soon, so there is nothing for the user to do.
     assert pool.missing_search() == ""
@@ -166,7 +163,7 @@ async def test_the_limit_for_a_day(make: Make, cloud: Cloud) -> None:
     cloud.answers(GROQ, events("青い光です。"))
     assert await answer(pool.line_up(TALK, "groq")[0]) == "青い光です。"
     assert names(pool.line_up(TALK, "groq")) == [HERE]
-    assert not pool.can_search
+    assert pool.rest_before_search == math.inf
     for missing in (pool.missing("groq"), pool.missing("cloud"), pool.missing_search()):
         assert "daily_requests" in missing
 

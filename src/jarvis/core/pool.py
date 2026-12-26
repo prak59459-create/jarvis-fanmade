@@ -167,13 +167,8 @@ class Pool:
         return [service.provider for service in self._services if not service.key_refused]
 
     @property
-    def can_search(self) -> bool:
-        """Whether anybody can look things up on the web right now."""
-        return bool(self._outside(Job.SEARCH, search=True))
-
-    @property
     def rest_before_search(self) -> float:
-        """How many seconds it takes until somebody can look things up again; infinite if nobody can."""
+        """How many seconds it takes until somebody can look things up on the web; infinite if nobody can."""
         if not self.usage.requests_left:
             return math.inf
         times = [

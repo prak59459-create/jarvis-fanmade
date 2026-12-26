@@ -25,11 +25,15 @@ class TooLong(ModelError):
 
 
 class LimitReached(ModelError):
-    """No more requests for now: too many of them, or no money left."""
+    """No more requests for now, because there have been too many."""
 
     def __init__(self, reason: str, wait: float) -> None:
         super().__init__(reason)
         self.wait = wait
+
+
+class NoMoney(LimitReached):
+    """No more requests because they cost more than there is on the account."""
 
 
 @dataclass(frozen=True)
@@ -173,10 +177,10 @@ class CloudModel:
 def plainly(error: ModelError) -> str:
     """What went wrong, in a few words for the user. The log has the rest."""
     match error:
-        case LimitReached() if error.wait >= _NO_MONEY_WAIT:
+        case NoMoney():
             return "料金の残高か上限が足りません"
         case LimitReached():
-            return f"使える量の上限に達しました（{error.wait:.0f} 秒ほどで戻ります）"
+            return f"使える量の上限に達しました（{_in_words(error.wait)}ほどで戻ります）"
         case KeyRefused():
             return "APIキーを受け付けません"
         case ModelTooSlow():
@@ -184,6 +188,13 @@ def plainly(error: ModelError) -> str:
         case ModelUnreachable():
             return "つながりません"
     return str(error)[:80]
+
+
+def _in_words(seconds: float) -> str:
+    for unit, size in (("時間", 3600), ("分", 60)):
+        if seconds >= 1.5 * size:
+            return f"{seconds / size:.0f} {unit}"
+    return f"{seconds:.0f} 秒"
 
 
 async def models_of(http: httpx.AsyncClient) -> list[str]:
@@ -194,7 +205,10 @@ async def models_of(http: httpx.AsyncClient) -> list[str]:
         raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
     if answer.is_error:
         raise _refused(answer, answer.content)
-    return [str(model["id"]).removeprefix("models/") for model in answer.json()["data"]]
+    try:
+        return [str(model["id"]).removeprefix("models/") for model in answer.json()["data"]]
+    except (ValueError, KeyError, TypeError) as error:
+        raise ModelError(f"not a list of models: {answer.text[:80]}") from error
 
 
 async def check_key(http: httpx.AsyncClient, provider: Provider) -> None:
@@ -246,7 +260,11 @@ async def _events(answer: httpx.Response) -> AsyncIterator[dict[str, Any]]:
         if data == "[DONE]":
             return
         if data:
-            yield json.loads(data)
+            try:
+                part = json.loads(data)
+            except ValueError as error:
+                raise ModelError(f"not an answer: {data[:80]}") from error
+            yield part
 
 
 def _note_usage(receipt: Receipt, part: dict[str, Any]) -> None:
@@ -331,7 +349,7 @@ def _failure(error: Any, status: int, wait: str | None) -> ModelError:
     if "context_length_exceeded" in reason:
         return TooLong(reason)
     if status == 402:
-        return LimitReached(reason, _NO_MONEY_WAIT)
+        return NoMoney(reason, _NO_MONEY_WAIT)
     if status in (413, 429):
         return LimitReached(reason, _seconds(wait))
     if status == 404 or (status == 400 and _NO_SUCH_MODEL.search(reason)):

@@ -266,11 +266,11 @@ class App:
                 return
             self._console.note(f"{name} を読み込んでいます…")
             self._pool.here.model = self._expert_model = model
-            core.prefer(HERE)
             began = time.perf_counter()
             with suppress(ModelMissing):
                 await before.unload()
             await model.load()
+            core.prefer(HERE)
         except ModelError as error:
             self._pool.here.model = self._expert_model = before
             self._tell(f"{name} を読み込めません: {error}")
