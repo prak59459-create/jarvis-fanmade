@@ -15,6 +15,14 @@ def test_requests_go_where_they_belong(file: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    ["お昼ごはんまであとどれくらい", "今年はあと何日残ってる", "クリスマスまで何日", "関ヶ原の戦いは何年前"],
+)
+def test_how_long_it_is_until_something_is_a_sum(text: str) -> None:
+    assert job_for(text) is Job.REASON
+
+
+@pytest.mark.parametrize(
     ("text", "who", "what", "job"),
     [
         ("ジェミニに聞いて、空はなぜ青いの", ("gemini",), "空はなぜ青いの", Job.TALK),
