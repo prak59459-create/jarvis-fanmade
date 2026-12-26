@@ -27,16 +27,21 @@ class Model(Protocol):
     # Whether the last answer ended only because it had reached the limit of its length.
     cut_short: bool
 
+    async def thinks(self) -> bool:
+        """Whether it gets a sum right by thinking first in the way it has learned, without taking too long."""
+        ...
+
     def stream(
         self,
         messages: Sequence[Message],
         *,
         max_tokens: int,
+        think: bool = False,
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         """The answer piece by piece.
 
         `on_delivered` is called once the model has the whole request. An empty
-        piece is a sign of life from a model that has nothing to show yet.
+        piece is a sign of life from a model that is still thinking.
         """
         ...

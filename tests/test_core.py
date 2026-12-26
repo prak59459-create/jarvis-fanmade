@@ -48,18 +48,25 @@ class Model:
     def __init__(self) -> None:
         self.scripts: list[list[Any]] = []
         self.asked: list[list[dict[str, str]]] = []
+        self.thinker = False
+        self.thought: list[bool] = []
         self.room: list[int] = []
         self.cut_short = False
+
+    async def thinks(self) -> bool:
+        return self.thinker
 
     async def stream(
         self,
         messages: Sequence[dict[str, str]],
         *,
         max_tokens: int,
+        think: bool = False,
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         self.asked.append(list(messages))
+        self.thought.append(think)
         self.room.append(max_tokens)
         for step in self.scripts.pop(0):
             if step is DELIVERED:
@@ -955,6 +962,20 @@ async def test_sums_are_worked_out_before_they_are_answered() -> None:
     sums, sum_, fact = table.expert.asked
     assert ["途中: " in asked[0]["content"] for asked in (sums, sum_, fact)] == [True, True, False]
     assert sum_[2]["content"] == "9856円です。税込みです。"
+    assert table.expert.thought == [False, False, False]
+
+
+async def test_whoever_can_think_does_so_about_sums() -> None:
+    table = Table()
+    table.expert.thinker = True
+    table.expert.scripts = [[DELIVERED, "", "", "391です。"], [DELIVERED, "北岳です。"]]
+    for question in ("17かける23は", "日本で二番目に高い山は"):
+        await table.say(question)
+        await table.quiet()
+    assert table.expert.thought == [True, False]
+    assert "途中: " not in table.expert.asked[0][0]["content"]
+    # The thoughts need room as well.
+    assert table.expert.room[0] > table.expert.room[1]
 
 
 async def test_a_long_conversation_is_cut_short_for_the_services(cloud: Cloud) -> None:

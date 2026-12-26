@@ -59,12 +59,28 @@ async def test_delivered_is_reported_before_the_first_word(stub: StubServer) -> 
         await pieces.aclose()
 
 
-async def test_a_model_that_thinks_all_the_same_shows_only_that_it_is_alive(stub: StubServer) -> None:
+async def test_who_thinks_about_sums(stub: StubServer) -> None:
+    models = {
+        "qwen": {"capabilities": ["completion", "thinking"], "details": {"family": "qwen35"}},
+        "gemma": {"capabilities": ["completion", "thinking"], "details": {"family": "gemma4"}},
+        "talker": {"capabilities": ["completion"], "details": {"family": "llama"}},
+    }
+    stub.routes["POST /api/show"] = lambda request: models[request["model"]]
+    async with client(stub.url) as http:
+        for name in models:
+            model = OllamaModel(http, name, {}, "30m")
+            assert [await model.thinks() for _ in range(2)] == [name == "qwen"] * 2
+    # It is looked up only once.
+    assert len(stub.requests) == 3
+
+
+async def test_a_model_that_is_thinking_shows_only_that_it_is_alive(stub: StubServer) -> None:
     thought = {"message": {"role": "assistant", "content": "", "thinking": "えーと"}}
     stub.routes["POST /api/chat"] = lambda request: [thought, said("はい"), {"done": True}]
     async with client(stub.url) as http:
         model = OllamaModel(http, "thinker", {}, "30m")
-        assert [piece async for piece in model.stream([], max_tokens=10)] == ["", "はい"]
+        assert [piece async for piece in model.stream([], max_tokens=10, think=True)] == ["", "はい"]
+    assert stub.requests[-1][1]["think"] is True
 
 
 async def test_an_answer_that_hit_its_limit(stub: StubServer) -> None:

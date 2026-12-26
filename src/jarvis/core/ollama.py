@@ -49,6 +49,10 @@ def client(url: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=url, trust_env=False, timeout=httpx.Timeout(None, connect=2.0))
 
 
+# These could think, but take hundreds of words for every sum, most of them about how to put the answer.
+_LONG_THINKERS = ("gemma4",)
+
+
 class OllamaModel:
     """One model with fixed options.
 
@@ -61,6 +65,8 @@ class OllamaModel:
         self.http = http
         self.stats: Stats | None = None
         self.cut_short = False
+        # Not known before the first look.
+        self._thinks: bool | None = None
         self._options = options
         self._keep_alive = keep_alive
 
@@ -76,7 +82,17 @@ class OllamaModel:
             answer = await self.http.post("/api/show", json={"model": self.name}, timeout=10)
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
+        if answer.is_success:
+            about = answer.json()
+            can = "thinking" in about.get("capabilities", [])
+            self._thinks = can and about.get("details", {}).get("family") not in _LONG_THINKERS
         return answer.is_success
+
+    async def thinks(self) -> bool:
+        """Whether it gets a sum right by thinking first in the way it has learned, without taking too long."""
+        if self._thinks is None:
+            await self.installed()
+        return bool(self._thinks)
 
     async def pull(self, on_progress: Callable[[int, int], None]) -> None:
         """Downloads the model. What is there already is not fetched again."""
@@ -110,12 +126,13 @@ class OllamaModel:
         messages: Sequence[Message],
         *,
         max_tokens: int,
+        think: bool = False,
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
         """The answer piece by piece. `on_delivered` is called once Ollama has the whole request.
 
-        While a model thinks although it was told not to, the pieces are empty.
+        While the model is only thinking, the pieces are empty.
         """
 
         async def trace(name: str, info: dict[str, Any]) -> None:
@@ -126,7 +143,7 @@ class OllamaModel:
             {
                 "messages": list(messages),
                 "stream": True,
-                "think": False,
+                "think": think,
                 "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
             }
         )

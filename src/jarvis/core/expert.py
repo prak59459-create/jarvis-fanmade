@@ -104,10 +104,14 @@ class LocalExpert:
         return self.model.cut_short
 
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
-        notes = task.job is Job.REASON
+        # Answered at once, sums go wrong: either it thinks first, or it notes down how it gets there.
+        think = task.job is Job.REASON and await self.model.thinks()
+        notes = task.job is Job.REASON and not think
         pieces = self.model.stream(
             prompts.for_expert_here(task.turn, task.past, web=task.web, notes=notes),
-            max_tokens=longest(task.job, self._max_tokens),
+            # Thoughts count as part of the answer.
+            max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
+            think=think,
             on_delivered=on_delivered,
         )
         if notes:
@@ -125,6 +129,9 @@ class LocalExpert:
         async with aclosing(in_time(pieces, self._timeout)) as timed:
             async for piece in timed:
                 yield piece
+
+
+_THOUGHTS = 2000
 
 
 def longest(job: Job, usual: int) -> int:

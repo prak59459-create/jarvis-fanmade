@@ -36,8 +36,8 @@ _PERSON = """あなたは「JARVIS（ジャービス）」という名前の、�
 _CLOCK_LAST = "現在の日時は、相手の発言の後ろの（）に、参考として付いています。答えには付けません。"
 _CLOCK_FIRST = "現在の日時は、{}です。"
 
-# Sums go wrong if the answer comes at once, and the models' own way of thinking takes hundreds of words for
-# each of them. So they note down the way to the answer first, and only what follows is the answer.
+# For sums, where the model can't think before it answers or would think for too long: it notes down the way
+# to the answer first, and only what follows is the answer.
 _NOTES_FIRST = f"""あなたは「JARVIS（ジャービス）」という名前の、持ち主を支える音声アシスタントです。計算や推理の質問に、次の形で答えます。
 
 途中: 式や筋道を短く書きます。持ち主には見えません。
