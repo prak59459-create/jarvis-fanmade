@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from .cloud import (
     KeyRefused,
     LimitReached,
     Provider,
+    TooLong,
     WebPage,
     models_of,
 )
@@ -165,6 +167,20 @@ class Pool:
         """Whether anybody can look things up on the web right now."""
         return bool(self._outside(Job.SEARCH, search=True))
 
+    @property
+    def rest_before_search(self) -> float:
+        """How many seconds it takes until somebody can look things up again; infinite if nobody can."""
+        if not self.usage.requests_left:
+            return math.inf
+        times = [
+            self._record(service.provider, name).rests_until
+            for service in self._services
+            if self._may_search(service) and not service.key_refused
+            for name in self._names(service, Job.SEARCH)
+            if re.fullmatch(_CAN_SEARCH[service.provider.id], name)
+        ]
+        return max(0.0, min(times, default=math.inf) - time.monotonic())
+
     def spoken(self, id: str) -> str:
         return PROVIDERS[id].spoken if id in PROVIDERS else "クラウドの AI"
 
@@ -235,7 +251,7 @@ class Pool:
         if not self.usage.requests_left:
             return []
         now = time.monotonic()
-        found = []
+        found: list[tuple[int, CloudExpert]] = []
         for service in self._services:
             if service.key_refused or (search and not self._may_search(service)):
                 continue
@@ -246,17 +262,19 @@ class Pool:
                 and (not search or re.fullmatch(_CAN_SEARCH[service.provider.id], name))
             ]
             found += [
-                CloudExpert(self, CloudModel(service.http, service.provider, name), search=search)
-                for name in names[:_MOST_PER_SERVICE]
+                (choice, CloudExpert(self, CloudModel(service.http, service.provider, name), search=search))
+                for choice, name in enumerate(names[:_MOST_PER_SERVICE])
             ]
-        # Who was named comes first; who has lately been slow comes last.
-        return sorted(
-            found,
-            key=lambda e: (
-                named.index(e.id) if e.id in named else len(named),
-                self._record(e.model.provider, e.model.name).first_piece > _SLOW,
-            ),
-        )
+
+        def place(entry: tuple[int, CloudExpert]) -> tuple[int, bool, int]:
+            choice, expert = entry
+            # Who was named comes first, who has lately been slow comes last, and the best of every
+            # service comes before the second best of any.
+            named_as = named.index(expert.id) if expert.id in named else len(named)
+            slow = self._record(expert.model.provider, expert.model.name).first_piece > _SLOW
+            return named_as, slow, choice
+
+        return [expert for _, expert in sorted(found, key=place)]
 
     def _may_search(self, service: _Service) -> bool:
         # OpenRouter takes money for every search, even with a free model.
@@ -311,12 +329,12 @@ class Pool:
                     f"{provider.name} がAPIキーを受け付けません。jarvis.bat key {provider.id} で登録し直してください。"
                 )
             service.key_refused = True
-        elif model:
+        elif model and not isinstance(error, TooLong):
             rest = _REST
             if isinstance(error, LimitReached):
                 rest = error.wait
             elif isinstance(error, ModelMissing):
-                rest = float("inf")
+                rest = math.inf
             self._record(provider, model).rests_until = time.monotonic() + rest
 
 

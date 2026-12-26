@@ -16,6 +16,7 @@ from . import config as settings
 from . import downloads, services, system, team
 from .config import Config
 from .core import instant
+from .core.cloud import plainly
 from .core.conversation import Turn
 from .core.core import Core
 from .core.events import EventBus
@@ -185,7 +186,7 @@ async def _measure_expert_outside(
             answer = expert.answer(Assignment(Turn(0, question), job), lambda: None)
             first, whole = await first_and_whole(answer)
         except ModelError as error:
-            report.add(what, f"失敗（{error}）")
+            report.add(what, f"失敗（{plainly(error)}）")
             continue
         model = expert.model.name if isinstance(expert, CloudExpert) else expert.name
         report.add(what, f"最初の文字まで {first:.1f} 秒 / 全部で {whole:.1f} 秒（{model}）")

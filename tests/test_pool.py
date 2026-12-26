@@ -51,10 +51,11 @@ async def answer(expert: Expert, route: Route = TALK, *past: Turn) -> str:
 
 def test_the_expert_here_comes_first_and_then_the_services_in_order(make: Make) -> None:
     pool = make(GEMINI, GROQ)
+    # The second best of a service only comes after the best of the others.
     assert names(pool.line_up(TALK, HERE)) == [
         HERE,
-        *("gemini-flash-lite-latest", "gemini-flash-latest"),
-        *(BIG, SMALL),
+        *("gemini-flash-lite-latest", BIG),
+        *("gemini-flash-latest", SMALL),
     ]
     assert names(make().line_up(TALK, HERE)) == [HERE]
 
@@ -64,7 +65,7 @@ def test_whoever_is_named_comes_first(make: Make) -> None:
     asked = Route("空はなぜ青い", Job.TALK, ("groq",))
     assert [e.id for e in pool.line_up(asked, HERE)] == ["groq", "groq", HERE, "gemini", "gemini"]
     assert [e.id for e in pool.line_up(TALK, "groq")] == ["groq", "groq", HERE, "gemini", "gemini"]
-    assert [e.id for e in pool.line_up(TALK, "cloud")] == ["gemini", "gemini", "groq", "groq", HERE]
+    assert [e.id for e in pool.line_up(TALK, "cloud")] == ["gemini", "groq", "gemini", "groq", HERE]
     # Who asks for the model here does not want anybody else.
     assert names(pool.line_up(Route("秘密の相談", Job.TALK, (HERE,)), "groq")) == [HERE]
 
@@ -75,6 +76,7 @@ def test_only_groq_looks_things_up_for_free(make: Make) -> None:
     assert names(make(*everybody, money=1).line_up(SEARCH, HERE)) == ["openrouter/free", BIG, SMALL]
     without = make(GEMINI, OPENROUTER)
     assert not without.can_search
+    assert without.rest_before_search == math.inf
     assert "jarvis.bat key groq" in without.missing_search()
     assert names(without.line_up(SEARCH, HERE)) == [HERE]
 
@@ -109,11 +111,21 @@ async def test_who_has_failed_is_left_alone_for_a_while(make: Make, cloud: Cloud
         await answer(big, SEARCH)
     assert names(pool.line_up(SEARCH, HERE)) == [SMALL]
     assert pool.can_search
+    assert pool.rest_before_search == 0
     with pytest.raises(ModelError):
         await answer(small, SEARCH)
     assert not pool.can_search
+    assert 0 < pool.rest_before_search <= 60
     # That is over soon, so there is nothing for the user to do.
     assert pool.missing_search() == ""
+
+
+async def test_a_question_that_was_too_long_is_not_the_fault_of_the_model(make: Make, cloud: Cloud) -> None:
+    pool = make(GROQ)
+    cloud.answers(GROQ, events({"error": {"code": "context_length_exceeded", "message": "Please reduce …"}}))
+    with pytest.raises(ModelError):
+        await answer(pool.line_up(SEARCH, HERE)[0], SEARCH)
+    assert names(pool.line_up(SEARCH, HERE)) == [BIG, SMALL]
 
 
 async def test_a_key_that_is_refused_is_reported_once(make: Make, cloud: Cloud) -> None:
@@ -134,8 +146,12 @@ async def test_a_key_that_is_refused_is_reported_once(make: Make, cloud: Cloud) 
 async def test_who_was_slow_is_asked_last(make: Make, cloud: Cloud) -> None:
     pool = make(GROQ, GEMINI)
     pool._record(GROQ, BIG).first_piece = 30
-    assert names(pool.line_up(TALK, "cloud"))[0] == SMALL
-    assert names(pool.line_up(TALK, "cloud"))[-2:] == [BIG, HERE]
+    assert names(pool.line_up(TALK, "cloud")) == [
+        "gemini-flash-lite-latest",
+        SMALL,
+        "gemini-flash-latest",
+        *(BIG, HERE),
+    ]
 
 
 async def test_silence_has_a_limit(make: Make, cloud: Cloud) -> None:

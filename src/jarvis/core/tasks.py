@@ -48,6 +48,16 @@ class Task:
         if self.status is TaskStatus.STARTING:
             self._become(TaskStatus.RUNNING)
 
+    def waits(self) -> None:
+        """Called by the work when it can't start yet."""
+        if self.status is TaskStatus.STARTING:
+            self._become(TaskStatus.QUEUED)
+
+    def goes_on(self) -> None:
+        """Called by the work when it can start now."""
+        if self.status is TaskStatus.QUEUED:
+            self._become(TaskStatus.STARTING)
+
     def searches(self, now: bool) -> None:
         """Called by the work when it begins or stops to look something up."""
         if self.searching is not now:
@@ -92,11 +102,10 @@ class Slots:
 
     @asynccontextmanager
     async def used_by(self, task: Task) -> AsyncIterator[None]:
-        if self._free.locked() and task.status is TaskStatus.STARTING:
-            task._become(TaskStatus.QUEUED)
+        if self._free.locked():
+            task.waits()
         async with self._free:
-            if task.status is TaskStatus.QUEUED:
-                task._become(TaskStatus.STARTING)
+            task.goes_on()
             yield
 
 

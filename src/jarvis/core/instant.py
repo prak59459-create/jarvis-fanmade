@@ -35,6 +35,7 @@ STOPPED = "止めました。"
 NOTHING_TO_STOP = "はい、待機しています。"
 NOTHING_TO_REPEAT = "まだ何もお話ししていません。"
 QUEUED = "今の作業が終わりしだい、取りかかります。"
+SEARCH_QUEUED = "少し待ってから、お調べします。"
 STILL_WORKING = "もう少しかかります。"
 CODE_ON_SCREEN = "コードは画面に表示しました。"
 # Only shown, not said.
@@ -354,7 +355,15 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
     """
     phrases = [READY, *(p for group in _STARTING.values() for p in group), _CALLED]
     phrases += [reply for _, _, reply in _COMMANDS if reply] + [reply for _, reply in _REPLIES]
-    phrases += [STOPPED, NOTHING_TO_STOP, NOTHING_TO_REPEAT, QUEUED, STILL_WORKING, CODE_ON_SCREEN]
+    phrases += [
+        STOPPED,
+        NOTHING_TO_STOP,
+        NOTHING_TO_REPEAT,
+        QUEUED,
+        SEARCH_QUEUED,
+        STILL_WORKING,
+        CODE_ON_SCREEN,
+    ]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED]
     phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
     phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]

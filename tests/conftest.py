@@ -35,6 +35,8 @@ class StubServer:
     def __init__(self) -> None:
         self.routes: dict[str, Callable[[Any], Any]] = {}
         self.requests: list[tuple[str, Any]] = []
+        # Sent along with every answer.
+        self.headers: dict[str, str] = {}
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -56,6 +58,8 @@ class StubServer:
                 else:
                     status = 404 if answer is None else 200
                 self.send_response(status)
+                for name, value in stub.headers.items():
+                    self.send_header(name, value)
                 if isinstance(answer, list) and status == 200:
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()

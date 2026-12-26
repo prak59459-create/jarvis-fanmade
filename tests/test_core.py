@@ -6,11 +6,11 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from conftest import Cloud, events
+from conftest import Cloud, StubServer, events
 
 from jarvis.config import home
 from jarvis.core import instant
-from jarvis.core.cloud import GEMINI, GROQ, Provider
+from jarvis.core.cloud import GEMINI, GROQ, LimitReached, Provider
 from jarvis.core.core import Consent, Core
 from jarvis.core.events import (
     Asking,
@@ -28,6 +28,7 @@ from jarvis.core.expert import LocalExpert
 from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
 from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
+from jarvis.core.router import Job
 from jarvis.core.usage import Usage
 
 DELIVERED = object()
@@ -578,6 +579,30 @@ async def test_a_search_that_fails(cloud: Cloud) -> None:
     await table.quiet()
     assert table.heard[-1] == (Source.NOTICE, instant.SEARCH_FAILED)
     assert table.problems == ["Web で調べられませんでした: Groq: 503 high demand"]
+
+
+async def test_a_short_rest_of_the_search_is_waited_for(cloud: Cloud, stub: StubServer) -> None:
+    table = Table()
+    # The limit of a service that is used too often is over soon.
+    stub.headers["Retry-After"] = "1"
+    busy = (429, {"error": {"message": "slow down"}})
+    ready(cloud, table, answer=busy)
+    cloud.answers(GROQ, busy, busy, events("晴れです。"), busy, busy, events("雨です。"))
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    first, *_, answer = table.heard
+    assert first[1] in ("はい、お調べします。", "調べてみます。")
+    assert answer == (Source.EXPERT, "晴れです。")
+    assert len([e for e in table.events if isinstance(e, Asking)]) == 1
+
+    # Whoever knows that nobody can search right now says so.
+    for expert in table.core._pool._outside(Job.SEARCH, search=True):
+        table.core._pool.failed(expert, LimitReached("slow down", 0.5))
+    cloud.answers(GROQ, events("雨です。"))
+    await table.say("明日の東京の天気を教えて")
+    assert table.heard == [(Source.INSTANT, instant.SEARCH_QUEUED)]
+    await table.quiet()
+    assert table.heard == [(Source.EXPERT, "雨です。")]
 
 
 async def test_nothing_else_leaves_the_computer_before_the_user_says_yes(cloud: Cloud) -> None:

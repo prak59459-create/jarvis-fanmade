@@ -17,12 +17,14 @@ from jarvis.core.cloud import (
     KeyRefused,
     LimitReached,
     Provider,
+    TooLong,
     WebPage,
     check_key,
     internet,
     models_of,
+    plainly,
 )
-from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
 
 ASKED = [{"role": "user", "content": "こんにちは"}]
 CHAT = "POST /chat/completions"
@@ -114,6 +116,7 @@ async def test_where_a_looked_up_answer_comes_from(stub: StubServer, http: httpx
         (400, {"error": {"message": "x is not a valid model ID", "code": 400}}, ModelMissing),
         (402, {"error": {"message": "Insufficient credits", "code": 402}}, LimitReached),
         (413, {"error": {"message": "Request too large"}}, LimitReached),
+        (400, {"error": {"code": "context_length_exceeded", "message": "Please reduce …"}}, TooLong),
         (503, {"error": {"message": "high demand"}}, ModelError),
         (502, b"<html>bad gateway</html>", ModelError),
     ],
@@ -126,6 +129,14 @@ async def test_what_went_wrong_is_told_apart(
         await whole(CloudModel(http, GEMINI, "x"))
     assert type(caught.value) is expected
     assert str(status) in str(caught.value)
+
+
+def test_the_user_is_told_in_plain_words() -> None:
+    assert plainly(LimitReached("429 …", 9.8)) == "使える量の上限に達しました（10 秒ほどで戻ります）"
+    assert plainly(LimitReached("402 …", 3600)) == "料金の残高か上限が足りません"
+    assert plainly(ModelUnreachable("Groq: ConnectError: …")) == "つながりません"
+    assert plainly(ModelTooSlow("no answer for 20 s")) == "時間内に答えがありませんでした"
+    assert plainly(ModelError("503 " + "x" * 500)) == "503 " + "x" * 76
 
 
 async def test_an_error_in_the_middle_of_an_answer(stub: StubServer, http: httpx.AsyncClient) -> None:

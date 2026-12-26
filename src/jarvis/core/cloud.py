@@ -11,13 +11,17 @@ from typing import Any
 
 import httpx
 
-from .model import Message, ModelError, ModelMissing, ModelUnreachable
+from .model import Message, ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
 
 log = logging.getLogger(__name__)
 
 
 class KeyRefused(ModelError):
     """The service does not accept the API key."""
+
+
+class TooLong(ModelError):
+    """The question, or what was found on the web for it, is more than the model can read."""
 
 
 class LimitReached(ModelError):
@@ -126,8 +130,14 @@ class CloudModel:
     ) -> AsyncGenerator[str]:
         """The answer piece by piece. What it took is in `receipt` afterwards."""
 
+        asking = False
+
         async def trace(name: str, info: dict[str, Any]) -> None:
-            if name.endswith("send_request_body.complete") and on_delivered:
+            nonlocal asking
+            # Where there is a proxy, it gets a request of its own before.
+            if name.endswith("send_request_headers.started"):
+                asking = info["request"].method == b"POST"
+            elif name.endswith("send_request_body.complete") and asking and on_delivered:
                 on_delivered()
 
         self.receipt = receipt = Receipt()
@@ -155,6 +165,22 @@ class CloudModel:
                     yield rest
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{self.provider.name}: {type(error).__name__}: {error}") from error
+
+
+def plainly(error: ModelError) -> str:
+    """What went wrong, in a few words for the user. The log has the rest."""
+    match error:
+        case LimitReached() if error.wait >= _NO_MONEY_WAIT:
+            return "料金の残高か上限が足りません"
+        case LimitReached():
+            return f"使える量の上限に達しました（{error.wait:.0f} 秒ほどで戻ります）"
+        case KeyRefused():
+            return "APIキーを受け付けません"
+        case ModelTooSlow():
+            return "時間内に答えがありませんでした"
+        case ModelUnreachable():
+            return "つながりません"
+    return str(error)[:80]
 
 
 async def models_of(http: httpx.AsyncClient) -> list[str]:
@@ -295,6 +321,8 @@ def _failure(error: Any, status: int, wait: str | None) -> ModelError:
     else:
         reason = str(error)
     reason = f"{status} {reason}"[:300]
+    if "context_length_exceeded" in reason:
+        return TooLong(reason)
     if status == 402:
         return LimitReached(reason, _NO_MONEY_WAIT)
     if status in (413, 429):

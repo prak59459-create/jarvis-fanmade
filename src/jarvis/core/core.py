@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from . import instant, prompts, router
-from .cloud import PROVIDERS
+from .cloud import PROVIDERS, plainly
 from .conversation import Conversation, Turn
 from .events import (
     Asking,
@@ -46,6 +46,8 @@ _START_LIMIT = 3.0
 # have answered. Whoever has not answered by then is left out.
 _ALL_ANSWER_LIMIT = 60.0
 _LATE_ANSWER_LIMIT = 10.0
+# The free services answer only so much per minute. That is waited for if it takes no longer than this.
+_WORTH_WAITING = 30.0
 # How much of the conversation an AI service gets to read. The free ones allow only so many words per minute.
 _MOST_CHARACTERS = 3000
 # A question that JARVIS asked longer ago than this is no longer waiting for an answer.
@@ -276,7 +278,8 @@ class Core:
         if TaskStatus.RUNNING in starts:
             self._say(turn, self._starting(jobs, work), Source.INSTANT)
         elif TaskStatus.QUEUED in starts:
-            self._say(turn, instant.QUEUED, Source.INSTANT)
+            search = all(job.route.job is Job.SEARCH for job in jobs)
+            self._say(turn, instant.SEARCH_QUEUED if search else instant.QUEUED, Source.INSTANT)
         for job in jobs:
             job.acknowledged.set()
 
@@ -409,6 +412,9 @@ class _Job:
         self._agreed = agreed
         self._answer = _Answer(core, turn, one_of_many=one_of_many)
         self._failures: dict[str, ModelError] = {}
+        self._waited = False
+        # Who has been shown to have the question.
+        self._shown: tuple[str, bool] | None = None
 
     async def work(self, task: Task) -> None:
         notice = asyncio.create_task(self._say_still_working(task))
@@ -430,6 +436,8 @@ class _Job:
         """Asks one expert after the other until one has an answer."""
         core = self._core
         left = self._line_up()
+        if not any(expert.search for expert in left) and await self._wait_for_search(task):
+            left = self._line_up()
         told = ""
         while left:
             expert, left = left[0], left[1:]
@@ -454,7 +462,22 @@ class _Job:
                 self._failures.setdefault(expert.id, error)
                 if self._answer.told:
                     break
+                if not left and await self._wait_for_search(task):
+                    left = self._line_up()
         raise self._failure()
+
+    async def _wait_for_search(self, task: Task) -> bool:
+        """Waits once until somebody can look things up again, if that is soon; False if not."""
+        rest = self._core._pool.rest_before_search
+        refused = self._core.consent is Consent.REFUSED
+        if self.route.job is not Job.SEARCH or refused or self._waited or rest > _WORTH_WAITING:
+            return False
+        log.info("turn %d waits %.0f s until something can be looked up again", self.turn.id, rest)
+        self._waited = True
+        task.waits()
+        await asyncio.sleep(rest)
+        task.goes_on()
+        return True
 
     def _is_wanted(self, expert: Expert) -> bool:
         """Whether this is whom the user named, if anybody."""
@@ -480,7 +503,7 @@ class _Job:
         """What to tell when nobody has answered. What is wrong on this computer comes first."""
         if here := self._failures.get(HERE):
             return here
-        reasons = " / ".join(f"{PROVIDERS[id].name}: {error}" for id, error in self._failures.items())
+        reasons = "、".join(f"{PROVIDERS[id].name}: {plainly(why)}" for id, why in self._failures.items())
         return NobodyOutside(reasons or "誰もいません", searching=self.route.job is Job.SEARCH)
 
     async def _ask(self, task: Task, expert: Expert, *, replaceable: bool) -> None:
@@ -519,7 +542,8 @@ class _Job:
         """What to do once the expert has the question."""
 
         def delivered() -> None:
-            if expert.id != HERE:
+            if expert.id != HERE and self._shown != (expert.id, expert.search):
+                self._shown = (expert.id, expert.search)
                 self._core._bus.publish(Asking(self.turn.id, expert.name, expert.search))
             task.began()
 
