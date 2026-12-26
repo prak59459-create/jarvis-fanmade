@@ -37,7 +37,7 @@ NOTHING_TO_REPEAT = "まだ何もお話ししていません。"
 QUEUED = "今の作業が終わりしだい、取りかかります。"
 SEARCH_QUEUED = "少し待ってから、お調べします。"
 STILL_WORKING = "もう少しかかります。"
-CODE_ON_SCREEN = "コードは画面に表示しました。"
+CODE_ON_SCREEN = "画面に表示しました。"
 CUT_SHORT = "長いので、ここで切りました。「続きを書いて」と言えば、続けます。"
 # Only shown, not said.
 NO_OPINION = "（答えがありませんでした）"
