@@ -16,7 +16,7 @@ on:
       - src/jarvis/moving.py
       - src/jarvis/services.py
       - src/jarvis/winjob.py
-      - src/jarvis/voice/audio.py
+      - src/jarvis/voice/**
       - .github/workflows/jarvis-setup.yml
   workflow_dispatch:
 
@@ -68,7 +68,7 @@ jobs:
           JARVIS_MOVE_TO: C:\もう一つの 場所;C:\さらに 別の場所
         run: |
           pipx run uv sync --locked
-          pipx run uv run pytest e2e -s -rs
+          pipx run uv run pytest e2e -s -rs --log-level=INFO
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -54,6 +54,16 @@ def test_the_user_stays() -> None:
     assert loudness(voice[end]) > loudness(user[end]) - 12
 
 
+@pytest.mark.parametrize(("seconds", "believed"), [(2.2, False), (3.2, True)])
+def test_nobody_else_is_believed_before_the_greeting_is_over(seconds: float, believed: bool) -> None:
+    count = int(seconds * MIC_RATE) // MIC_BLOCK * MIC_BLOCK
+    far = np.random.default_rng(1).normal(0, 0.1, count).astype(np.float32)
+    user = (0.1 * np.sin(2 * np.pi * 700 * np.arange(count) / MIC_RATE)).astype(np.float32)
+    user[: -MIC_RATE // 5] = 0
+    _, voice = through(EchoCanceller(), heard(far, 0.02) + user, far)
+    assert voice.any() == believed
+
+
 def test_nothing_is_changed_while_jarvis_is_silent() -> None:
     echo = EchoCanceller()
     through(echo, heard(jarvis(2), 0.02), jarvis(2))

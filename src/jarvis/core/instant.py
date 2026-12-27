@@ -146,9 +146,9 @@ _COMMANDS: list[tuple[Action, str, str]] = [
     ),
 ]
 
-# Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough
-# is easily heard as 「うん」, so what to make of these depends on the conversation.
-_BARE_NOD = r"(うん)+|ええ|はい|ああ|おお|へえ|へー|ほう|ふーん|ふうん"
+# Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough or
+# a click is easily heard as 「うん」 or 「あっ」, so what to make of these depends on the conversation.
+_BARE_NOD = r"(うん)+|ええ|はい|ああ|あっ|おお|おっ|へえ|へー|ほう|ふーん|ふうん"
 _NOD = (
     rf"({_BARE_NOD})?[、,\s]*(わかった|分かった|了解|りょうかい|オーケー|オッケー|ok|わかりました|分かりました)(よ|です)?"
     rf"|({_BARE_NOD})?[、,\s]*(そうなんだ|そうなの|そっか|そうか|そうだね|そうですね|なるほど)(ね|な|です|ですね)?"

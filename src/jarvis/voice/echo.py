@@ -15,8 +15,9 @@ _STEP = MIC_RATE // 100
 _LAG = 128
 # The room still answers for so long after the loudspeaker has fallen silent.
 _AFTERGLOW = MIC_RATE // 2
-# JARVIS has to talk for so long until the filter knows the room.
-_LEARNING = 2 * MIC_RATE
+# JARVIS has to talk for so long until the filter knows the room. That is a little more than its greeting, or
+# it would take the last word of it for somebody else's.
+_LEARNING = round(2.5 * MIC_RATE)
 # The filter usually leaves less than this share of the voice of JARVIS. If there is no more, nobody else talks.
 _LEFTOVER = 0.07
 

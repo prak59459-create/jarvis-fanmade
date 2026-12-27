@@ -15,7 +15,7 @@ import numpy as np
 
 from ..core import instant, name
 from ..core.instant import Action
-from .sound import MIC_RATE, Samples
+from .sound import MIC_BLOCK, MIC_RATE, Samples
 from .stt import Transcript
 from .vad import Began, Ended, Endpointer, Paused, Resumed
 
@@ -52,8 +52,12 @@ _MORE_THAN_A_WORD = 1.2
 # Whoever talks over JARVIS more often than this in a row does not listen to it. It may be a television.
 _INTERRUPTIONS = 4
 
-# How much of what was heard has to be the words of JARVIS to be nothing but its echo.
+# How much of what was heard has to be the words of JARVIS to be nothing but its echo, and for how much of
+# that time JARVIS must have been talking.
 _ECHO = 0.7
+_ALL_THE_TIME = 0.8
+# For so many blocks the room still answers when JARVIS has fallen silent.
+_ROOM_ANSWERS = round(0.3 * MIC_RATE / MIC_BLOCK)
 
 
 class Mode(StrEnum):
@@ -106,17 +110,18 @@ class _Utterance:
         self.endless = endless
         # JARVIS was talking when it began.
         self.interrupts = interrupts
-        self._blocks = self._over_jarvis = 0
+        self._talk = self._over_jarvis = 0
         self._hold: AbstractContextManager[None] | None = None
 
     def goes_on(self, *, audible: bool) -> None:
-        self._blocks += 1
+        """There is one more block of talk."""
+        self._talk += 1
         self._over_jarvis += audible
 
     @property
     def over_jarvis(self) -> bool:
-        """Whether JARVIS was talking for most of the time."""
-        return self._over_jarvis > self._blocks / 2
+        """Whether JARVIS was talking too, from the beginning to the end."""
+        return self._over_jarvis >= _ALL_THE_TIME * self._talk
 
     def silence(self, room: Room) -> None:
         """Keeps JARVIS from starting to talk until this is over."""
@@ -171,6 +176,9 @@ class Listener:
         self._mode = Mode.OFF
         self._awake = asyncio.Event()
         self._last_sound = 0.0
+        # For how many blocks nothing of JARVIS has come back to the microphone. Sound takes its time through
+        # both devices, so JARVIS may have fallen silent long before its last word is heard.
+        self._without_jarvis = _ROOM_ANSWERS
         # Somebody has just called JARVIS, so what is said next is meant for it.
         self._called = False
         # How often in a row JARVIS was not left to finish what it had to say.
@@ -229,6 +237,7 @@ class Listener:
             self._reader.shutdown(wait=False, cancel_futures=True)
 
     def _hear(self, near: Samples, far: Samples) -> None:
+        self._without_jarvis = 0 if far.any() else self._without_jarvis + 1
         clear, voice = self._echo(near, far)
         if self._claps and self._claps.feed(clear):
             log.info("two claps")
@@ -258,7 +267,8 @@ class Listener:
     def _attend(self, utterance: _Utterance) -> None:
         """What to do for as long as somebody talks."""
         length = self._endpointer.length
-        utterance.goes_on(audible=self._room.audible)
+        if self._endpointer.talking:
+            utterance.goes_on(audible=self._room.audible or self._without_jarvis < _ROOM_ANSWERS)
         if self._mode is Mode.OPEN and self._endpointer.faint:
             utterance.over()
             self._room.turn(1)

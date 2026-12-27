@@ -109,6 +109,11 @@ class Endpointer:
         return bool(self._blocks)
 
     @property
+    def talking(self) -> bool:
+        """Whether somebody talks right now, and does not only pause."""
+        return self.in_speech and not self._silence
+
+    @property
     def faint(self) -> bool:
         """Whether this is too quiet to be the user, apart from a loud word here and there."""
         return self._loud <= _MOSTLY_LOUD * self._talk

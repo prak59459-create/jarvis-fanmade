@@ -88,15 +88,17 @@ class Ear:
     def _clapped(self, when: float) -> None:
         self.claps += 1
 
-    async def hear(self, *sounds: tuple[float, float], pause: float = 0.001) -> None:
+    async def hear(self, *sounds: tuple[float, ...], pause: float = 0.001) -> None:
+        """For how many seconds, and how loud; and whether JARVIS is among it."""
+
         async def microphone() -> AsyncGenerator[tuple[Samples, Samples]]:
             self.opened += 1
-            for seconds, loud in sounds:
+            for seconds, loud, *jarvis in sounds:
                 for _ in range(max(1, round(seconds * SECOND))):
                     # Lets the recogniser, which works in its own thread, come back in between.
                     await asyncio.sleep(pause)
                     block = np.tile(np.array([loud, -loud], np.float32), MIC_BLOCK // 2)
-                    yield block, np.zeros_like(block)
+                    yield block, np.full_like(block, sum(jarvis))
 
         await self.listener.run(microphone)
 
@@ -227,6 +229,27 @@ async def test_jarvis_does_not_answer_its_own_echo() -> None:
     ear.stt.texts = ["東京は晴れ"]
     await ear.hear((1, 1), (1, 0))
     assert ear.heard == ["東京は晴れ"]
+
+
+@pytest.mark.parametrize(
+    ("after", "heard"),
+    [
+        # The last word of JARVIS itself
+        ([(0.4, 1, 1)], []),
+        # The user, who says the same right after JARVIS
+        ([(0.1, 0), (0.5, 1)], ["どうぞ"]),
+    ],
+)
+async def test_the_last_word_is_still_on_its_way_when_jarvis_is_silent(
+    after: list[tuple[float, ...]], heard: list[str]
+) -> None:
+    ear = Ear()
+    # By the clock it is: sound takes its time through both devices.
+    ear.room.audible = False
+    ear.room.saying = "起動しました。ご用件をどうぞ。"
+    ear.stt.texts = ["どうぞ"]
+    await ear.hear((2, 0, 1), *after, (1, 0))
+    assert ear.heard == heard
 
 
 # In standby
