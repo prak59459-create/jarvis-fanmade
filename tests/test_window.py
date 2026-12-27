@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 from conftest import Desk, StubServer
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
 
 from jarvis import autostart, config, install, keys, register, services, system
 from jarvis.config import Config
@@ -170,6 +170,28 @@ def test_what_can_be_typed_besides(desk: Desk, ollama: StubServer, open_window: 
     write(window, "/quit")
     desk.wait(lambda: window._gone)
     assert not window.isVisible()
+
+
+def test_the_menu(desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[QUrl] = []
+    monkeypatch.setattr("jarvis.window.main.QDesktopServices.openUrl", opened.append)
+    window = open_window()
+    desk.wait(is_ready(window))
+    (menu,) = [b.menu() for b in window.findChildren(QToolButton) if b.text().startswith("メニュー")]
+    choose = {action.text(): action.trigger for action in menu.actions()}
+    choose["設定…"]()
+    assert window._dialog and window._dialog.isVisible()
+    window._dialog.reject()
+    choose["準備と点検…"]()
+    assert window._pages.currentIndex() == 1
+    window._page._leave.click()
+    assert window._pages.currentIndex() == 0
+    choose["クラウドの AI を使った回数"]()
+    desk.wait(lambda: last(window)[1].startswith("今日クラウドの AI に送った回数"))
+    choose["使い方"]()
+    assert [url.host() for url in opened] == ["github.com"]
+    choose["終了"]()
+    desk.wait(lambda: window._gone)
 
 
 def test_whoever_answers_first_is_remembered(

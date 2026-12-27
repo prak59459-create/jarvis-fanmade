@@ -167,6 +167,7 @@ def main() -> None:
     window._send("PythonでCSVを読み込むコードを書いて")
     camera.wait(lambda: "cp932" in seen(window))
     window._show(MicrophoneTurned("standby"))
+    window._side.orb.hear(0)
     camera.take("program", window)
     window.open_settings("声")
     dialog = window._dialog

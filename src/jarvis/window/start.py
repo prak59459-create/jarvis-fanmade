@@ -32,7 +32,7 @@ def run(*, voice: bool, standby: bool, prepare: bool) -> int:
     """Returns when the window is closed: 0 if all went well."""
     if sys.platform == "win32":
         # Otherwise Windows shows the icon of Python in the taskbar.
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("jarvis-fanmade")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(desktop.APP_ID)
     app = QApplication(["JARVIS"])
     app.setApplicationName("JARVIS")
     # The window is hidden before everything has ended.

@@ -136,12 +136,12 @@ def test_the_icon(screen: QApplication, home: Path, monkeypatch: pytest.MonkeyPa
         assert (place / "JARVIS.lnk").stat().st_size > 100
         look = (
             "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
-            f"$link = (New-Object -ComObject Shell.Application).NameSpace('{place}').ParseName('JARVIS.lnk')"
-            ".GetLink; $link.Path; $link.WorkingDirectory"
+            f"$file = (New-Object -ComObject Shell.Application).NameSpace('{place}').ParseName('JARVIS.lnk');"
+            "$file.GetLink.Path; $file.GetLink.WorkingDirectory; $file.ExtendedProperty('System.AppUserModel.ID')"
         )
         said = subprocess.run(["powershell", "-NoProfile", "-Command", look], capture_output=True)
         lines = said.stdout.decode().lower().split("\r\n")
-        assert lines[:2] == [str(program).lower(), str(home).lower()], said
+        assert lines[:3] == [str(program).lower(), str(home).lower(), desktop.APP_ID], said
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can do it")

@@ -13,6 +13,10 @@ from .. import autostart
 from .. import config as settings
 from . import look
 
+# The window and its icon have this in common. By it Windows knows what to
+# start when the user pins the window to the taskbar.
+APP_ID = "jarvis-fanmade"
+
 
 def make_icon() -> None:
     """Puts one on the desktop and one into the start menu. Raises OSError if that is not possible."""
@@ -45,23 +49,40 @@ def _places() -> list[Path]:
 if sys.platform == "win32":
     _SHELL_LINK = "00021401-0000-0000-C000-000000000046"
     _AS_LINK = "000214F9-0000-0000-C000-000000000046"
+    _AS_PROPERTIES = "886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"
     _AS_FILE = "0000010B-0000-0000-C000-000000000046"
+    # System.AppUserModel.ID
+    _APP_ID = uuid.UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le + bytes((5, 0, 0, 0))
+
+    class _Text(ctypes.Structure):
+        """A PROPVARIANT with a text in it."""
+
+        _fields_ = (
+            ("kind", ctypes.c_ushort),
+            ("nothing", ctypes.c_ushort * 3),
+            ("text", ctypes.c_wchar_p),
+            ("more", ctypes.c_void_p),
+        )
 
     def _write_shortcut(file: Path, program: Path, folder: Path, icon: Path) -> None:
         """Asks Windows itself. Its scripting host can't write names that its old code page does not have."""
         ole = ctypes.oledll.ole32
         ole.CoInitialize(None)
-        link, stored = ctypes.c_void_p(), ctypes.c_void_p()
+        link, properties, stored = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
         try:
             ole.CoCreateInstance(_id(_SHELL_LINK), None, 1, _id(_AS_LINK), ctypes.byref(link))
             # The numbers are the places of SetPath and so on in the list of what a shortcut can do.
             for number, value in ((20, program), (9, folder), (7, "JARVIS")):
                 _call(link, number, ctypes.c_wchar_p(str(value)))
             _call(link, 17, ctypes.c_wchar_p(str(icon)), ctypes.c_int(0))
+            _call(link, 0, _id(_AS_PROPERTIES), ctypes.byref(properties))
+            app_id = _Text(kind=31, text=APP_ID)
+            _call(properties, 6, ctypes.create_string_buffer(_APP_ID, 20), ctypes.byref(app_id))
+            _call(properties, 7)
             _call(link, 0, _id(_AS_FILE), ctypes.byref(stored))
             _call(stored, 6, ctypes.c_wchar_p(str(file)), ctypes.c_int(1))
         finally:
-            for thing in (stored, link):
+            for thing in (stored, properties, link):
                 if thing:
                     _call(thing, 2)
             ole.CoUninitialize()
