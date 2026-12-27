@@ -1,7 +1,8 @@
 """The window, used the way somebody uses it who sits in front of it. JARVIS itself is the real one."""
 
 import asyncio
-import threading
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -541,18 +542,24 @@ def test_a_key(
 # The start
 
 
+_SECOND_START = """
+from PySide6.QtCore import QCoreApplication
+from jarvis.window import start
+app = QCoreApplication([])
+raise SystemExit(not start._ring("setup"))
+"""
+
+
 def test_a_second_start_brings_the_window_back(desk: Desk, ollama: StubServer, open_window: Open) -> None:
     window = open_window()
     bell = start.Bell()
     bell.rung.connect(window.come_forward)
     window.showMinimized()
     desk.rest()
-    heard: list[bool] = []
-    caller = threading.Thread(target=lambda: heard.append(start._ring("setup")))
-    caller.start()
+    # It has to be another program: Windows holds the caller until it is heard, and Python all its threads.
+    caller = subprocess.Popen([sys.executable, "-c", _SECOND_START])
     desk.wait(lambda: not window.isMinimized() and window._pages.currentIndex() == 1)
-    caller.join()
-    assert heard == [True]
+    assert caller.wait(10) == 0
     bell.close()
     assert not start._ring("show")
 

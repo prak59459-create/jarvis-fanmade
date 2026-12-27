@@ -73,14 +73,14 @@ if sys.platform == "win32":
             ole.CoCreateInstance(_id(_SHELL_LINK), None, 1, _id(_AS_LINK), ctypes.byref(link))
             # The numbers are the places of SetPath and so on in the list of what a shortcut can do.
             for number, value in ((20, program), (9, folder), (7, "JARVIS")):
-                _call(link, number, ctypes.c_wchar_p(str(value)))
-            _call(link, 17, ctypes.c_wchar_p(str(icon)), ctypes.c_int(0))
+                _call(link, number, str(value))
+            _call(link, 17, str(icon), 0)
             _call(link, 0, _id(_AS_PROPERTIES), ctypes.byref(properties))
             app_id = _Text(kind=31, text=APP_ID)
             _call(properties, 6, ctypes.create_string_buffer(_APP_ID, 20), ctypes.byref(app_id))
             _call(properties, 7)
             _call(link, 0, _id(_AS_FILE), ctypes.byref(stored))
-            _call(stored, 6, ctypes.c_wchar_p(str(file)), ctypes.c_int(1))
+            _call(stored, 6, str(file), 1)
         finally:
             for thing in (stored, properties, link):
                 if thing:
@@ -91,9 +91,10 @@ if sys.platform == "win32":
         return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
 
     def _call(thing: ctypes.c_void_p, number: int, *values: object) -> None:
-        """Calls a method of a COM object by its place in the list."""
+        """Calls a method of a COM object by its place in the list. What it gets are texts, numbers and pointers."""
         methods = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
-        ctypes.WINFUNCTYPE(ctypes.HRESULT)(methods[number])(thing, *values)
+        takes = [ctypes.c_void_p] * (1 + len(values))
+        ctypes.WINFUNCTYPE(ctypes.HRESULT, *takes)(methods[number])(thing, *values)
 
 else:
 

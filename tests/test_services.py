@@ -121,8 +121,8 @@ def test_an_ollama_that_was_put_next_to_the_models(home: Path, monkeypatch: pyte
     assert services.ollama_program(Config()) is None
     # Its setup tells Windows where it is. From then on it is used, whatever folder the user wants next.
     monkeypatch.setattr(services, "_path", lambda: str(program.parent))
-    assert services.ollama_program(Config()) == str(program)
-    assert services.ollama_program(Config(models_path=str(home / "another"))) == str(program)
+    for config in (Config(), Config(models_path=str(home / "another"))):
+        assert Path(services.ollama_program(config) or "") == program
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps this in its registry")
