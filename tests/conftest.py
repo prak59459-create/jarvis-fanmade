@@ -176,11 +176,15 @@ class Desk:
 
     def wait(self, what: Callable[[], object], seconds: float = 15.0) -> None:
         """Goes on until it is so."""
+        from PySide6.QtCore import QEvent
+
         ends = time.monotonic() + seconds
         while not what():
             assert not self.errors, self.errors
             assert time.monotonic() < ends, "it does not happen"
             self._app.processEvents()
+            # Only a running event loop does this by itself.
+            self._app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
             time.sleep(0.002)
 
     def rest(self, seconds: float = 0.05) -> None:

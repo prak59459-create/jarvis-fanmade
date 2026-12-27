@@ -76,14 +76,15 @@ def main() -> None:
 def _open_window(args: argparse.Namespace) -> int:
     try:
         from .window.start import run
-    except ImportError as error:
-        # On a computer without a screen, for one.
+
+        return run(voice=not args.text, standby=args.standby, prepare=args.setup)
+    except Exception as error:
+        # On a computer without a screen, for one. There is no terminal in which it could be seen.
         logging.getLogger(__name__).exception("no window")
         why = f"画面を開けません: {error}\n文字だけの画面で使うには: jarvis.bat --console"
         if sys.platform == "win32" and not sys.stderr:
             ctypes.windll.user32.MessageBoxW(None, why, "JARVIS", 0x10)
         sys.exit(why)
-    return run(voice=not args.text, standby=args.standby, prepare=args.setup)
 
 
 def _arguments() -> argparse.Namespace:

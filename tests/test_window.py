@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -12,16 +13,27 @@ from conftest import Desk, StubServer
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QToolButton,
+    QWidget,
+)
 
 from jarvis import autostart, config, install, keys, register, services, system
+from jarvis.__main__ import main
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
+from jarvis.core.model import ModelError
 from jarvis.tell import Finding, Teller
 from jarvis.window import desktop, start
 from jarvis.window.chat import Code, Entry, Words
 from jarvis.window.main import Window
 from jarvis.window.options import Settings
+from jarvis.window.worker import Job, Worker
 
 END = {"message": {"content": ""}, "done": True}
 
@@ -150,6 +162,31 @@ def test_a_conversation(desk: Desk, ollama: StubServer, open_window: Open) -> No
     assert freed == ["small", "big"]
 
 
+def test_nothing_goes_wrong_before_jarvis_is_ready(
+    desk: Desk, ollama: StubServer, open_window: Open, caplog: pytest.LogCaptureFixture
+) -> None:
+    version = ollama.routes["GET /api/version"]
+
+    def slowly(query: Any) -> Any:
+        time.sleep(0.3)
+        return version(query)
+
+    ollama.routes["GET /api/version"] = slowly
+    window = open_window()
+    assert not window._who.isEnabled()
+    window._side.quiet.emit()
+    window.open_settings("声")
+    dialog = settings(window)
+    button(dialog, "聞いてみる").click()
+    desk.wait(dialog._tried.text)
+    assert dialog._tried.text() == "いまは声を出せません。"
+    assert not window._side._ready
+    dialog.reject()
+    desk.wait(is_ready(window))
+    assert window._who.isEnabled()
+    assert not [record for record in caplog.records if record.name == "asyncio"]
+
+
 def test_a_program_can_be_copied(desk: Desk, ollama: StubServer, open_window: Open) -> None:
     window = open_window()
     write(window, "数を数えるコードを書いて")
@@ -267,7 +304,7 @@ def test_the_setup(
     done: list[Config] = []
     go_on = asyncio.Event()
 
-    async def fetch(config: Config, tell: Teller, *, before: Config, tidy: bool) -> bool:
+    async def fetch(config: Config, tell: Teller, *, tidy: bool) -> bool:
         done.append(config)
         tell.step(1, 1, "AI のモデル")
         with tell.progress("Gemma") as progress:
@@ -328,6 +365,71 @@ def test_the_setup_can_be_stopped(
     window._page._stop.click()
     desk.wait(lambda: "中止しました。" in report(window))
     assert window._page._check.isVisible()
+
+
+def test_nothing_begins_that_was_stopped_before(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check(config: Config, tell: Teller) -> bool:
+        raise AssertionError("it was not wanted any more")
+
+    monkeypatch.setattr("jarvis.window.main.doctor", check)
+    window = open_window()
+    desk.wait(is_ready(window))
+    window._prepare()
+    window._page._check.click()
+    window._page._stop.click()
+    # JARVIS was on its way out already, and can be started again.
+    desk.wait(lambda: window._page._check.isVisible())
+    assert window._app is None
+    assert "中止しました。" in report(window)
+    window._page._leave.click()
+    desk.wait(is_ready(window))
+
+
+def test_a_job_that_is_stopped_twice_still_cleans_up(desk: Desk) -> None:
+    steps: list[str] = []
+    ended: list[Job] = []
+
+    async def work() -> None:
+        try:
+            steps.append("begins")
+            await asyncio.sleep(1000)
+        finally:
+            await asyncio.sleep(0.05)
+            steps.append("has cleaned up")
+
+    worker = Worker()
+    job = Job(worker, work(), ended.append)
+    desk.wait(lambda: steps)
+    job.stop()
+    desk.rest(0.02)
+    job.stop()
+    desk.wait(lambda: ended)
+    worker.close()
+    assert steps == ["begins", "has cleaned up"]
+
+
+def test_the_settings_do_not_disturb_the_check(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_on = asyncio.Event()
+
+    async def check(config: Config, tell: Teller) -> bool:
+        with tell.progress("調べる") as progress:
+            await go_on.wait()
+            progress(1, 1)
+        return True
+
+    monkeypatch.setattr("jarvis.window.main.doctor", check)
+    window = open_window(prepare=True)
+    window._page._check.click()
+    desk.wait(lambda: "調べる" in report(window))
+    window._follow("jarvis:settings/声")
+    button(settings(window), "「準備と点検」で変える…").click()
+    assert window._page._stop.isVisible()
+    window._worker.do(go_on.set)
+    desk.wait(lambda: "完了" in report(window))
 
 
 def test_what_goes_wrong_in_the_setup_is_shown(
@@ -401,6 +503,29 @@ def test_a_choice_without_a_setup_is_not_lost_silently(
 def settings(window: Window) -> Settings:
     assert window._dialog
     return window._dialog
+
+
+def button(place: QWidget, text: str) -> QPushButton:
+    (found,) = [b for b in place.findChildren(QPushButton) if b.text() == text]
+    return found
+
+
+def test_settings_that_are_closed_at_once(desk: Desk, ollama: StubServer, open_window: Open) -> None:
+    models = ollama.routes["GET /api/tags"]
+
+    def slowly(query: Any) -> Any:
+        time.sleep(0.2)
+        return models(query)
+
+    window = open_window()
+    desk.wait(is_ready(window))
+    ollama.routes["GET /api/tags"] = slowly
+    before = window._app
+    window.open_settings()
+    desk.rest(0.05)
+    settings(window).reject()
+    desk.rest(0.4)
+    assert window._app is before
 
 
 def test_a_changed_setting(desk: Desk, ollama: StubServer, open_window: Open) -> None:
@@ -495,13 +620,9 @@ def test_every_setting_in_the_window_can_be_written(
     dialog.reject()
 
 
-def test_a_key(
-    desk: Desk,
-    stub: StubServer,
-    ollama: StubServer,
-    open_window: Open,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that are registered. At first there are none, and every service takes every key."""
     kept: dict[str, str] = {}
     monkeypatch.setattr(keys, "save", lambda provider, key: kept.update({provider.id: key}))
     monkeypatch.setattr(keys, "find", lambda provider: kept.get(provider.id))
@@ -509,20 +630,32 @@ def test_a_key(
     monkeypatch.setattr(register, "check_key", lambda http, provider: asyncio.sleep(0))
     for provider in PROVIDERS.values():
         monkeypatch.delenv(provider.key_variable, raising=False)
+    return kept
+
+
+def key_field(dialog: Settings, service: str) -> tuple[QLineEdit, Callable[[], str]]:
+    """Where a key is pasted, and what can be read around it."""
+    (field,) = [f for f in dialog.findChildren(QLineEdit) if f.accessibleName() == f"{service} の APIキー"]
+    row = field.parentWidget()
+    assert row
+
+    def seen() -> str:
+        return " ".join(label.text() for label in row.findChildren(QLabel) if not label.isHidden())
+
+    return field, seen
+
+
+def test_a_key(desk: Desk, ollama: StubServer, open_window: Open, kept: dict[str, str]) -> None:
     window = open_window()
     desk.wait(is_ready(window))
     before = window._app
     window.open_settings("クラウド")
     dialog = settings(window)
-    (field,) = [f for f in dialog.findChildren(QLineEdit) if f.accessibleName() == "Groq の APIキー"]
+    field, seen = key_field(dialog, "Groq")
     assert field.echoMode() is QLineEdit.EchoMode.Password
     row = field.parentWidget()
     assert row
-    add, forget = row.findChildren(QPushButton)
-
-    def seen() -> str:
-        return " ".join(label.text() for label in row.findChildren(QLabel) if not label.isHidden())
-
+    add, forget = button(row, "登録"), button(row, "消す")
     assert "APIキー: なし" in seen() and not forget.isEnabled()
     field.setText("two words")
     add.click()
@@ -539,7 +672,71 @@ def test_a_key(
     assert "Groq" in [action.text() for action in window._who.menu().actions()]
 
 
+def test_a_key_that_is_only_pasted_is_not_lost(
+    desk: Desk, ollama: StubServer, open_window: Open, kept: dict[str, str]
+) -> None:
+    window = open_window()
+    desk.wait(is_ready(window))
+    before = window._app
+    window.open_settings()
+    dialog = settings(window)
+    for service in ("Groq", "Gemini"):
+        key_field(dialog, service)[0].setText(KEY)
+    button(dialog, "保存").click()
+    desk.wait(lambda: window._dialog is None)
+    assert kept == {"groq": KEY, "gemini": KEY}
+    desk.wait(lambda: window._app not in (None, before) and window._side._ready)
+
+
+def test_a_key_that_is_not_accepted_does_not_keep_anybody_from_saving(
+    desk: Desk,
+    ollama: StubServer,
+    open_window: Open,
+    kept: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def refuse(http: Any, provider: Any) -> None:
+        raise ModelError("401")
+
+    monkeypatch.setattr(register, "check_key", refuse)
+    window = open_window()
+    desk.wait(is_ready(window))
+    window.open_settings()
+    dialog = settings(window)
+    field, seen = key_field(dialog, "OpenRouter")
+    field.setText(KEY)
+    dialog._fields["mic.claps"][1](False)
+    button(dialog, "保存").click()
+    assert "確かめています…" in seen()
+    desk.wait(lambda: "このキーを受け付けませんでした" in seen())
+    assert dialog.isVisible() and field.isVisible()
+    # Enter means both: to register it, and to save. So it is tried once more.
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert "確かめています…" in seen()
+    desk.wait(lambda: "このキーを受け付けませんでした" in seen())
+    assert dialog.isVisible()
+    button(dialog, "保存").click()
+    desk.wait(lambda: window._dialog is None)
+    assert not kept
+    assert not config.load().mic.claps
+
+
 # The start
+
+
+def test_a_window_that_does_not_open_says_why(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(**how: Any) -> int:
+        raise RuntimeError("no picture")
+
+    monkeypatch.setattr("jarvis.__main__._start_log", lambda: None)
+    monkeypatch.setattr(start, "run", broken)
+    monkeypatch.setattr(sys, "argv", ["jarvisw"])
+    with pytest.raises(SystemExit) as end:
+        main()
+    assert str(end.value).startswith("画面を開けません: no picture")
+    assert "RuntimeError: no picture" in caplog.text
 
 
 _SECOND_START = """

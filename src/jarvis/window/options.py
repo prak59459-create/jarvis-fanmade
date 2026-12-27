@@ -95,7 +95,7 @@ class Settings(QDialog):
     def __init__(
         self,
         config: Config,
-        run: Callable[[Coroutine[Any, Any, Any], Callable[[Job], None]], object],
+        run: Callable[[Coroutine[Any, Any, Any], Callable[[Job], None]], Job],
         sample: Callable[[VoiceConfig], Coroutine[Any, Any, None]] | None,
         parent: QWidget | None = None,
     ) -> None:
@@ -104,12 +104,17 @@ class Settings(QDialog):
         self.resize(640, 600)
         self._config = config
         self._run = run
+        self._jobs: list[Job] = []
+        self._closed = False
         self._sample = sample
         self._found = Choices()
         # By the names of the settings: how to read what is chosen, and how to choose.
         self._fields: dict[str, tuple[Callable[[], object], Callable[[Any], object]]] = {}
         # Whether a key was added or taken away. That is done at once and not only at the end.
         self.keys_changed = False
+        self._keys = [Key(provider, self._do) for provider in PROVIDERS.values()]
+        # Whether it closes as soon as the keys that were pasted are registered.
+        self._saving = False
 
         self._tabs = QTabWidget()
         for name, page in zip(
@@ -132,7 +137,7 @@ class Settings(QDialog):
 
         for name, (_, choose) in self._fields.items():
             choose(value_of(config, name))
-        run(choices(config), self._offer)
+        self._do(choices(config), self._offer)
 
     def go_to(self, tab: str) -> None:
         if tab in TABS:
@@ -147,7 +152,25 @@ class Settings(QDialog):
         """Whether this computer has this model already."""
         return model in self._found.models
 
+    def _do(self, work: Coroutine[Any, Any, Any], then: Callable[[Job], None]) -> None:
+        """Has something done over there. It ends with this window, and what comes too late is not heard."""
+        self._jobs.append(self._run(work, lambda job: None if self._closed else then(job)))
+
+    def done(self, how: int) -> None:
+        self._closed = True
+        for job in self._jobs:
+            job.stop()
+        super().done(how)
+
     def accept(self) -> None:
+        # Whoever pastes a key and saves wants to have it registered.
+        pasted = [key for key in self._keys if key.pasted]
+        self._saving = bool(pasted)
+        for key in pasted:
+            key.register()
+        if pasted:
+            self.go_to("クラウド")
+            return
         try:
             if values := self.changes():
                 settings.change(values)
@@ -258,71 +281,26 @@ class Settings(QDialog):
             self._fields[name] = box.currentData, partial(_choose_data, box)
         form.addRow("クラウドの AI", use)
         form.addRow("最初に答える AI", first)
-        for provider in PROVIDERS.values():
-            form.addRow(provider.name, self._key(provider))
+        for key in self._keys:
+            form.addRow(key.provider.name, key)
+            key.changed.connect(self._key_changed)
+            key.refused.connect(partial(self._key_refused, key))
         form.addRow("1 日に送る回数の上限", self._whole("cloud.daily_requests", 0, 100000, 10, " 回"))
         form.addRow("1 か月の料金の上限", self._decimal("cloud.monthly_dollars", 0, 1000, 1, " ドル"))
         form.addRow("", _small("0 なら、OpenRouter の無料のモデルだけを使います。"))
         form.addRow("", _small(team.usage(self._config).summary()))
         return page
 
-    def _key(self, provider: Provider) -> QWidget:
-        """The key of a service. It is never shown, and goes nowhere but to the service and to Windows."""
-        row = QWidget()
-        state = QLabel()
-        key = QLineEdit()
-        key.setEchoMode(QLineEdit.EchoMode.Password)
-        key.setPlaceholderText("APIキーを貼り付け")
-        key.setAccessibleName(f"{provider.name} の APIキー")
-        said = _small("")
-        said.setVisible(False)
-        add, forget = QPushButton("登録"), QPushButton("消す")
+    def _key_changed(self) -> None:
+        self.keys_changed = True
+        if self._saving:
+            self.accept()
 
-        def show(text: str = "") -> None:
-            state.setText(f"APIキー: {register.state(provider)}")
-            forget.setEnabled(register.state(provider) == "登録済み")
-            add.setEnabled(True)
-            said.setText(text)
-            said.setVisible(bool(text))
-
-        def tried(job: Job) -> None:
-            if not job.error:
-                key.clear()
-                self.keys_changed = True
-            show(str(job.error or job.result))
-
-        def try_it() -> None:
-            add.setEnabled(False)
-            self._run(register.register(provider, key.text()), tried)
-
-        def take_back() -> None:
-            try:
-                keys.forget(provider)
-                self.keys_changed = True
-                show("消しました。")
-            except keys.KeyStoreError as error:
-                show(str(error))
-
-        add.clicked.connect(try_it)
-        key.returnPressed.connect(try_it)
-        forget.clicked.connect(take_back)
-        line = QHBoxLayout()
-        line.addWidget(key, 1)
-        line.addWidget(add)
-        line.addWidget(forget)
-        about = _small("")
-        about.setText(f"{markup.link(provider.key_page, 'キーを作るページ')}　{provider.terms}")
-        about.setOpenExternalLinks(True)
-        column = QVBoxLayout(row)
-        column.setContentsMargins(0, 2, 0, 10)
-        column.setSpacing(5)
-        for part in (state, line, said, about):
-            if isinstance(part, QHBoxLayout):
-                column.addLayout(part)
-            else:
-                column.addWidget(part)
-        show()
-        return row
+    def _key_refused(self, key: "Key") -> None:
+        self._saving = False
+        area = self._tabs.currentWidget()
+        if isinstance(area, QScrollArea):
+            area.ensureWidgetVisible(key)
 
     # The fields
 
@@ -428,7 +406,86 @@ class Settings(QDialog):
             self._try.setEnabled(True)
             self._tried.setText(str(job.error or ""))
 
-        self._run(self._sample(voice), over)
+        self._do(self._sample(voice), over)
+
+
+class Key(QWidget):
+    """The key of a service. It is never shown, and goes nowhere but to the service and to Windows."""
+
+    # One was registered or taken away.
+    changed = Signal()
+    refused = Signal()
+
+    def __init__(
+        self, provider: Provider, do: Callable[[Coroutine[Any, Any, Any], Callable[[Job], None]], None]
+    ) -> None:
+        super().__init__()
+        self.provider = provider
+        self._do = do
+        # What the service did not accept is not tried again, unless the user asks for it.
+        self._wrong = ""
+        self._state = QLabel()
+        self._entry = QLineEdit()
+        self._entry.setEchoMode(QLineEdit.EchoMode.Password)
+        self._entry.setPlaceholderText("APIキーを貼り付け")
+        self._entry.setAccessibleName(f"{provider.name} の APIキー")
+        self._entry.returnPressed.connect(self.register)
+        self._add, self._forget = QPushButton("登録"), QPushButton("消す")
+        self._add.clicked.connect(self.register)
+        self._forget.clicked.connect(self._take_back)
+        self._said = _small("")
+        about = _small(f"{markup.link(provider.key_page, 'キーを作るページ')}　{provider.terms}")
+        about.setOpenExternalLinks(True)
+        line = QHBoxLayout()
+        line.addWidget(self._entry, 1)
+        line.addWidget(self._add)
+        line.addWidget(self._forget)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 2, 0, 10)
+        column.setSpacing(5)
+        column.addWidget(self._state)
+        column.addLayout(line)
+        column.addWidget(self._said)
+        column.addWidget(about)
+        self._show()
+
+    @property
+    def pasted(self) -> bool:
+        """Whether there is one that is waiting to be registered."""
+        return self._entry.text() not in ("", self._wrong)
+
+    def register(self) -> None:
+        if self._add.isEnabled():
+            self._show("確かめています…")
+            self._add.setEnabled(False)
+            self._wrong = ""
+            self._do(register.register(self.provider, self._entry.text()), self._tried)
+
+    def _tried(self, job: Job) -> None:
+        self._show(str(job.error or job.result))
+        if job.error:
+            self._wrong = self._entry.text()
+            self.refused.emit()
+        else:
+            self._entry.clear()
+            self.changed.emit()
+
+    def _take_back(self) -> None:
+        try:
+            keys.forget(self.provider)
+        except keys.KeyStoreError as error:
+            self._show(str(error))
+        else:
+            self._show("消しました。")
+            self.changed.emit()
+
+    def _show(self, said: str = "") -> None:
+        state = register.state(self.provider)
+        self._state.setText(f"APIキー: {state}")
+        self._forget.setEnabled(state == "登録済み")
+        self._add.setEnabled(True)
+        self._said.setText(said)
+        self._said.setVisible(bool(said))
 
 
 def _page() -> tuple[QWidget, QFormLayout]:
