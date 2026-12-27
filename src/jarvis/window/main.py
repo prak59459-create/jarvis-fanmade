@@ -298,25 +298,27 @@ class Window(QMainWindow):
         except (ConfigError, autostart.NotPossible, OSError) as error:
             page.report.say(str(error))
             return False
-        if page.wants_icon:
-            Job(self._worker, asyncio.to_thread(desktop.make_icon), self._icon_made)
         return True
-
-    def _icon_made(self, job: Job) -> None:
-        if job.error:
-            self._page.report.say(str(job.error))
 
     def _work(self, what: str) -> None:
         self._page.report.clear()
         telling, config = Telling(self._worker, self._page.report), self._config
         match what:
             case "install":
+                self._make_icon()
                 work = install.install(config, telling, before=self._before, tidy=self._page.tidy)
             case "check":
                 work = doctor(config, telling)
             case _:
                 work = try_out(config, telling)
         self._job = Job(self._worker, work, self._work_over)
+
+    def _make_icon(self) -> None:
+        if self._page.wants_icon:
+            try:
+                desktop.make_icon()
+            except OSError as error:
+                self._page.report.say(f"デスクトップにアイコンを置けません: {error}")
 
     def _work_over(self, job: Job) -> None:
         self._page.work(False)

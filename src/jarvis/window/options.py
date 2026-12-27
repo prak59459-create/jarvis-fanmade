@@ -407,10 +407,11 @@ class Settings(QDialog):
         self.elsewhere.emit(where)
 
     def _make_icon(self) -> None:
-        def over(job: Job) -> None:
-            self._iconed.setText(str(job.error or "デスクトップとスタートメニューに置きました。"))
-
-        self._run(asyncio.to_thread(desktop.make_icon), over)
+        try:
+            desktop.make_icon()
+            self._iconed.setText("デスクトップとスタートメニューに置きました。")
+        except OSError as error:
+            self._iconed.setText(f"置けません: {error}")
 
     def _listen(self) -> None:
         if not self._sample:

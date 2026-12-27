@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import psutil
 import pytest
 from conftest import StubServer
 from PySide6.QtGui import QImage
@@ -75,6 +76,8 @@ if sys.platform == "win32":
     def close(program: subprocess.Popen[bytes]) -> None:
         """A click on the X of the window."""
         user = ctypes.windll.user32
+        # What is started in a virtual environment starts the real Python.
+        family = [program.pid, *(child.pid for child in psutil.Process(program.pid).children(recursive=True))]
         found: list[int] = []
 
         def look(window: int, _: int) -> bool:
@@ -82,7 +85,7 @@ if sys.platform == "win32":
             user.GetWindowThreadProcessId(window, ctypes.byref(owner))
             title = ctypes.create_unicode_buffer(20)
             user.GetWindowTextW(window, title, 20)
-            if owner.value == program.pid and title.value == "JARVIS" and user.IsWindowVisible(window):
+            if owner.value in family and title.value == "JARVIS" and user.IsWindowVisible(window):
                 found.append(window)
             return True
 
@@ -118,11 +121,11 @@ def test_a_mistake_on_the_command_line_opens_no_window(run: Run) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows has these")
-def test_the_icon(screen: QApplication, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    places = [tmp_path / "机", tmp_path / "menu"]
-    for place in places:
-        place.mkdir()
-    monkeypatch.setattr(desktop, "_PLACES", ", ".join(f"'{place}'" for place in places))
+def test_the_icon(screen: QApplication, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = home / "ジャービス の フォルダ"
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    places = [home / "机", home / "menu"]
+    monkeypatch.setattr(desktop, "_places", lambda: places)
     program = autostart.program(home)
     program.parent.mkdir(parents=True)
     program.touch()
@@ -131,12 +134,18 @@ def test_the_icon(screen: QApplication, home: Path, tmp_path: Path, monkeypatch:
     assert not QImage(str(home / "data" / "jarvis.ico")).isNull()
     for place in places:
         assert (place / "JARVIS.lnk").stat().st_size > 100
-        look = f"(New-Object -ComObject WScript.Shell).CreateShortcut('{place / 'JARVIS.lnk'}').TargetPath"
-        said = subprocess.run(["powershell", "-NoProfile", "-Command", look], capture_output=True, text=True)
-        assert said.stdout.strip().lower() == str(program).lower()
+        look = (
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8;"
+            f"$link = (New-Object -ComObject Shell.Application).NameSpace('{place}').ParseName('JARVIS.lnk')"
+            ".GetLink; $link.Path; $link.WorkingDirectory"
+        )
+        said = subprocess.run(["powershell", "-NoProfile", "-Command", look], capture_output=True)
+        lines = said.stdout.decode().lower().split("\r\n")
+        assert lines[:2] == [str(program).lower(), str(home).lower()], said
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can do it")
-def test_no_icon_elsewhere() -> None:
-    with pytest.raises(desktop.NoIcon):
+def test_no_icon_elsewhere(screen: QApplication, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(desktop, "_places", lambda: [home])
+    with pytest.raises(OSError, match="Windows"):
         desktop.make_icon()

@@ -19,6 +19,7 @@ if sys.platform != "win32":
 os.environ.setdefault("QT_SCALE_FACTOR", "2")
 
 from conftest import Cloud, StubServer, events
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
 from jarvis import config, install, system, team
@@ -123,6 +124,8 @@ def main() -> None:
     system.gpu = lambda: system.Gpu("NVIDIA GeForce RTX 3060", "591.86", 12288, 600)
 
     window = Window(config.load(), voice=False)
+    # A window with a frame can't be bigger than the screen.
+    window.setWindowFlag(Qt.WindowType.FramelessWindowHint)
     window.resize(1000, 700)
     window.show()
     window.begin()
@@ -171,11 +174,15 @@ def main() -> None:
     window._show(MicrophoneTurned("standby"))
     camera.take("program", window)
     window.open_settings("声")
-    assert window._dialog
-    camera.take("voice", window._dialog)
+    dialog = window._dialog
+    assert dialog
+    dialog.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    dialog.resize(640, 600)
+    dialog.show()
+    camera.take("voice", dialog)
     window.open_settings("クラウド")
-    camera.take("cloud", window._dialog)
-    window._dialog.reject()
+    camera.take("cloud", dialog)
+    dialog.reject()
     window.close()
     camera.wait(lambda: window._gone)
     stub.close()

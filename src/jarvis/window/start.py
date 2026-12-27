@@ -95,11 +95,17 @@ class Bell(QObject):
         self._server.close()
 
     def _answer(self) -> None:
+        # It goes with the server; to delete it any earlier crashes.
         caller = self._server.nextPendingConnection()
-        caller.waitForReadyRead(500)
-        what = bytes(caller.readAll().data()).decode(errors="replace")
-        caller.close()
-        self.rung.emit(what)
+
+        def heard() -> None:
+            self.rung.emit(bytes(caller.readAll().data()).decode(errors="replace"))
+
+        # Whoever has said it hangs up.
+        if caller.state() == QLocalSocket.LocalSocketState.ConnectedState:
+            caller.disconnected.connect(heard)
+        else:
+            heard()
 
 
 def _ring(what: str) -> bool:

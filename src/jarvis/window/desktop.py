@@ -1,67 +1,27 @@
 """What JARVIS has to do with the rest of the desktop: its icon, and what is opened in other programs."""
 
-import os
+import ctypes
 import subprocess
 import sys
+import uuid
+from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QStandardPaths, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from .. import autostart
 from .. import config as settings
 from . import look
 
-_PLACES = "[Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')"
-# The names come in as variables, so that nothing in them can be taken for a command.
-_MAKE = """
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-foreach ($place in %s) {
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $place 'JARVIS.lnk'))
-    $link.TargetPath = $env:JARVIS_PROGRAM
-    $link.WorkingDirectory = $env:JARVIS_FOLDER
-    $link.IconLocation = $env:JARVIS_ICON
-    $link.Description = 'JARVIS'
-    $link.Save()
-}
-"""
-
-
-class NoIcon(Exception):
-    """The icon can't be made; the message says why, for the user."""
-
 
 def make_icon() -> None:
-    """Puts one on the desktop and one into the start menu. This takes a second."""
-    if sys.platform != "win32":
-        raise NoIcon("デスクトップのアイコンは Windows でだけ作れます。")
+    """Puts one on the desktop and one into the start menu. Raises OSError if that is not possible."""
     home = settings.home()
     icon = home / "data" / "jarvis.ico"
     look.save_icon(icon)
-    done = subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            _MAKE % _PLACES,
-        ],
-        env={
-            **os.environ,
-            "JARVIS_PROGRAM": str(autostart.program(home)),
-            "JARVIS_FOLDER": str(home),
-            "JARVIS_ICON": str(icon),
-        },
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if done.returncode:
-        why = done.stderr.decode(errors="replace").strip()
-        raise NoIcon(f"デスクトップにアイコンを置けません: {why[:300]}")
+    for place in _places():
+        place.mkdir(parents=True, exist_ok=True)
+        _write_shortcut(place / "JARVIS.lnk", autostart.program(home), home, icon)
 
 
 def open_file(name: str) -> None:
@@ -72,3 +32,49 @@ def open_file(name: str) -> None:
         subprocess.Popen(["notepad.exe", str(path)])
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def _places() -> list[Path]:
+    kinds = QStandardPaths.StandardLocation
+    return [
+        Path(QStandardPaths.writableLocation(kind))
+        for kind in (kinds.DesktopLocation, kinds.ApplicationsLocation)
+    ]
+
+
+if sys.platform == "win32":
+    _SHELL_LINK = "00021401-0000-0000-C000-000000000046"
+    _AS_LINK = "000214F9-0000-0000-C000-000000000046"
+    _AS_FILE = "0000010B-0000-0000-C000-000000000046"
+
+    def _write_shortcut(file: Path, program: Path, folder: Path, icon: Path) -> None:
+        """Asks Windows itself. Its scripting host can't write names that its old code page does not have."""
+        ole = ctypes.oledll.ole32
+        ole.CoInitialize(None)
+        link, stored = ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            ole.CoCreateInstance(_id(_SHELL_LINK), None, 1, _id(_AS_LINK), ctypes.byref(link))
+            # The numbers are the places of SetPath and so on in the list of what a shortcut can do.
+            for number, value in ((20, program), (9, folder), (7, "JARVIS")):
+                _call(link, number, ctypes.c_wchar_p(str(value)))
+            _call(link, 17, ctypes.c_wchar_p(str(icon)), ctypes.c_int(0))
+            _call(link, 0, _id(_AS_FILE), ctypes.byref(stored))
+            _call(stored, 6, ctypes.c_wchar_p(str(file)), ctypes.c_int(1))
+        finally:
+            for thing in (stored, link):
+                if thing:
+                    _call(thing, 2)
+            ole.CoUninitialize()
+
+    def _id(text: str) -> ctypes.Array[ctypes.c_char]:
+        return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
+
+    def _call(thing: ctypes.c_void_p, number: int, *values: object) -> None:
+        """Calls a method of a COM object by its place in the list."""
+        methods = ctypes.cast(thing, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        ctypes.WINFUNCTYPE(ctypes.HRESULT)(methods[number])(thing, *values)
+
+else:
+
+    def _write_shortcut(file: Path, program: Path, folder: Path, icon: Path) -> None:
+        raise OSError("デスクトップのアイコンは Windows でだけ作れます。")
