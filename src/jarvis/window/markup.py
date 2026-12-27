@@ -7,11 +7,13 @@ nothing that comes out makes the window load anything.
 import html
 import re
 
-from .look import CYAN, DIM, LINE, RAISED
+from .look import CODE_FAMILIES, CYAN, DIM, LINE, RAISED
 
 # Links that the window follows itself
 SETUP = "jarvis:setup"
 SETTINGS = "jarvis:settings/"
+
+_LOOK_OF_CODE = f"background: {RAISED}; font-family: {', '.join(f"'{name}'" for name in CODE_FAMILIES)}"
 
 _CODE = re.compile(r"`([^`\n]+)`")
 _BOLD = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__")
@@ -92,7 +94,7 @@ def _inline(text: str) -> str:
     made: list[str] = []
     for number, piece in enumerate(_CODE.split(text)):
         if number % 2:
-            made.append(f'<code style="background: {RAISED}">&nbsp;{html.escape(piece)}&nbsp;</code>')
+            made.append(f'<code style="{_LOOK_OF_CODE}">&nbsp;{html.escape(piece)}&nbsp;</code>')
         else:
             made.append(_BOLD.sub(lambda found: f"<b>{found[1] or found[2]}</b>", _linked(piece)))
     return "".join(made)

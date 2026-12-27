@@ -64,6 +64,9 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border-color: {CYAN};
 }}
+QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
+    color: #5d6d88;
+}}
 QTextBrowser[kind="words"], QPlainTextEdit[kind="words"] {{
     background: transparent; border: none; padding: 0;
 }}
@@ -105,7 +108,7 @@ QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: 6px; top: -1px; }}
 QTabBar::tab {{ background: transparent; color: {DIM}; padding: 9px 20px; border-bottom: 2px solid transparent; }}
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom-color: {CYAN}; }}
 QTabBar::tab:hover {{ color: {TEXT}; }}
-QProgressBar {{ background: {RAISED}; border: none; border-radius: 4px; height: 8px; }}
+QProgressBar {{ background: {RAISED}; border: none; border-radius: 4px; min-height: 8px; max-height: 8px; }}
 QProgressBar::chunk {{ background: {CYAN}; border-radius: 4px; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 11px; margin: 2px; }}
