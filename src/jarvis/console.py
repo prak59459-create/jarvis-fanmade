@@ -14,6 +14,7 @@ from .core.events import (
     EventBus,
     JarvisSaid,
     LookedUp,
+    MicrophoneTurned,
     Opinion,
     Problem,
     State,
@@ -28,18 +29,29 @@ _NOTE = "ansibrightblack"
 _PROBLEM = "ansiyellow"
 
 _MOST_PAGES = 3
+_MICROPHONE = {
+    "off": "マイク: オフ（/mute でオン）",
+    "standby": "マイク: 待機中（「ジャービス」と呼ぶか、手を 2 回たたいてください）",
+    "open": "マイク: オン",
+}
 
-HELP = """\
-文字を入力して Enter      JARVIS に話しかける
-何も入力せずに Enter      話している途中なら黙る。そうでなければ会話を始める・終える
+# What App understands, wherever it is typed
+COMMANDS = """\
 /mute                    マイクを完全に切る・入れる
 /stop                    話も作業も止める（「ストップ」でも同じ）
 /model                   答える AI を見る・切り替える（例: /model gemini、/model local）
 /usage                   クラウドの AI を使った回数を見る
-/quit                    終了（Ctrl+C でも同じ）"""
+/quit                    終了"""
+
+HELP = f"""\
+文字を入力して Enter      JARVIS に話しかける
+何も入力せずに Enter      話している途中なら黙る。そうでなければ会話を始める・終える
+{COMMANDS}（Ctrl+C でも同じ）"""
 
 
 class Console:
+    help = HELP
+
     def __init__(self, bus: EventBus) -> None:
         self.interactive = sys.stdin.isatty() and sys.stdout.isatty()
         self._terminal = Terminal() if self.interactive else None
@@ -47,7 +59,7 @@ class Console:
         self._session: PromptSession[str] | None = None
         bus.subscribe(self._show)
 
-    def note(self, text: str) -> None:
+    def note(self, text: str, *, passing: bool = False) -> None:
         self._print((_NOTE, text))
 
     async def lines(self) -> AsyncGenerator[str]:
@@ -88,6 +100,9 @@ class Console:
                     self._print((_NOTE, f"        出典: {title}  {url}"))
             case Problem(text=text):
                 self._print((_PROBLEM, f"[!] {text}"))
+            case MicrophoneTurned(mode=mode):
+                if mode:
+                    self.note(_MICROPHONE[mode])
             case StateChanged(state=state):
                 self._state = state
                 if self._session:

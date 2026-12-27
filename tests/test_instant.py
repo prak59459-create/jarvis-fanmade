@@ -49,6 +49,7 @@ def test_fixed_reply(heard: str, said: str) -> None:
         ("おやすみ", Action.SLEEP),
         ("以上です", Action.SLEEP),
         ("うん", Action.NOD),
+        ("あっ", Action.NOD),
         ("へえ、そうなんだ", Action.NOD),
         ("うん、わかった", Action.NOD),
         ("なるほどね", Action.NOD),

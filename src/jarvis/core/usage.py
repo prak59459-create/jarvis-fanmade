@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from .cloud import Receipt
+from .cloud import PROVIDERS, Receipt
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,14 @@ class Usage:
     def dollars_this_month(self) -> float:
         self._catch_up()
         return self._dollars
+
+    def summary(self) -> str:
+        """For the user."""
+        counts = "、".join(f"{p.name} {self.requests_today(p.id)} 回" for p in PROVIDERS.values())
+        return (
+            f"今日クラウドの AI に送った回数: {counts}（今日はあと {self.requests_left} 回まで）\n"
+            f"OpenRouter の今月の料金: {self.dollars_this_month():.3f} ドル"
+        )
 
     def record(
         self, provider: str, model: str, purpose: str, receipt: Receipt, seconds: float, end: str

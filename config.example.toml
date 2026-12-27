@@ -5,6 +5,13 @@
 # 別の Ollama を使うときだけ変えます（Ollama アプリは "http://127.0.0.1:11434"）。
 # ollama_url = "http://127.0.0.1:11435"
 
+# モデルなどの大きいファイル（約 12 GB）の置き場所。空なら、AI モデルは Ollama のいつもの場所
+# （C:\Users\ユーザー名\.ollama\models）、音声認識と声は JARVIS のフォルダの data に入ります。
+# 変えると、AI モデル、Ollama、音声認識、声が全部そこに入ります。Ollama のモデルが入っている
+# フォルダを書けば、そのモデルをそのまま使います。
+# パスは '' で囲みます（例: 'D:\jarvis-models'）。変えたら setup.bat を実行してください。
+# models_path = ""
+
 [quick]
 # 即答用の小さいモデル。CPU と RAM だけで動きます。変えたら setup.bat を実行してください。
 # model = "hf.co/mmnga/sarashina2.2-0.5b-instruct-v0.1-gguf:Q4_K_M"

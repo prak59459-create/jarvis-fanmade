@@ -60,7 +60,7 @@ async def bench(config: Config, *, soak: float) -> bool:
     report.add("GPU", f"{found.name} / VRAM {found.total} MiB / ドライバ {found.driver}" if found else "なし")
     async with AsyncExitStack() as at_end:
         http = await at_end.enter_async_context(client(config.ollama_url))
-        server = services.ollama(http)
+        server = services.ollama(http, config)
         at_end.callback(server.close)
         if not await server.ensure():
             print("Ollama が動いていないので測れません。`jarvis doctor` で確認してください。")
@@ -205,9 +205,9 @@ async def _measure_conversation(
     """Speaks to JARVIS with a made-up voice and listens for the answer, with no real sound."""
     report.title("音声での会話（話し終わってから声が返るまで）")
     http = await at_end.enter_async_context(client(config.voice.url))
-    engine = services.voicevox(http, config.voice.engine_path)
+    engine = services.voicevox(http, config)
     at_end.callback(engine.close)
-    if downloads.missing_speech_models() or not await engine.ensure():
+    if downloads.missing_speech_models(config.folders.speech) or not await engine.ensure():
         report.add("結果", "音声認識のモデルか VOICEVOX がないので測れませんでした")
         return
     voice = Voicevox(http, config.voice, settings.home() / "data" / "voice")
@@ -292,9 +292,10 @@ class _Room:
         )
         self._listener = Listener(
             Endpointer(
-                SileroVad(downloads.VAD.path, config.mic.sensitivity), end_silence=config.mic.end_silence
+                SileroVad(config.folders.speech / downloads.VAD.name, config.mic.sensitivity),
+                end_silence=config.mic.end_silence,
             ),
-            ReazonSpeech(downloads.folder(), config.mic.threads),
+            ReazonSpeech(config.folders.speech, config.mic.threads),
             self._speaker,
             echo=lambda near, far: (near, near),
             claps=ClapDetector(config.mic.clap_level),

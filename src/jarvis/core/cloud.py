@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from .model import Message, ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from .model import Message, ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 from .text import BracketFilter
 
 log = logging.getLogger(__name__)
@@ -19,10 +19,6 @@ log = logging.getLogger(__name__)
 
 class KeyRefused(ModelError):
     """The service does not accept the API key."""
-
-
-class TooLong(ModelError):
-    """The question, or what was found on the web for it, is more than the model can read."""
 
 
 class LimitReached(ModelError):

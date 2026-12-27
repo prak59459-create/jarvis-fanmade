@@ -4,18 +4,21 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AsyncExitStack, aclosing, suppress
-from typing import Any
+from typing import Any, Protocol
+
+import httpx
+import numpy as np
 
 from . import config as settings
 from . import downloads, services, system, team
-from .config import Config
-from .console import HELP, Console
+from .config import Config, VoiceConfig
+from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
 from .core.core import Consent, Core
-from .core.events import EventBus, Problem
+from .core.events import EventBus, Experts, MicrophoneTurned, Preferred, Problem, Talking
 from .core.expert import HERE
 from .core.model import ModelError, ModelMissing
 from .core.ollama import OllamaModel, client
@@ -24,6 +27,7 @@ from .core.quick import QuickAI
 from .services import Server
 from .voice.listener import Listener, Mode
 from .voice.reference import Reference
+from .voice.sound import Samples, loudness
 from .voice.speaker import Silence, Speaker
 from .voice.tts import VoiceError, Voicevox
 
@@ -33,47 +37,72 @@ _HEARTBEAT = 60.0
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
 _COMPLAINT_PAUSE = 60.0
 
-_RUN_SETUP = "setup.bat を実行してください。"
+_RUN_SETUP = "「準備と点検」（setup.bat）で入れてください。"
 _WHO = {HERE: "手元のモデル", "cloud": "クラウドの AI"}
-_MICROPHONE = {
-    Mode.OFF: "マイク: オフ（/mute でオン）",
-    Mode.STANDBY: "マイク: 待機中（「ジャービス」と呼ぶか、手を 2 回たたいてください）",
-    Mode.OPEN: "マイク: オン",
-}
+_SAMPLE = "こんにちは。ジャービスです。ご用件をどうぞ。"
+_NOTHING = np.zeros(0, np.float32)
+
+
+class Screen(Protocol):
+    """Where the conversation is shown and typed: the window, or a terminal."""
+
+    # What there is to type besides what is said to JARVIS.
+    help: str
+
+    @property
+    def interactive(self) -> bool:
+        """Whether somebody is typing; False if the input is a file."""
+
+    def note(self, text: str, *, passing: bool = False) -> None:
+        """What the user asked to see. A passing note only tells what is going on."""
+
+    def lines(self) -> AsyncGenerator[str]:
+        """Each line the user types, until they want to leave."""
 
 
 class App:
-    def __init__(self, config: Config, *, voice: bool, standby: bool = False) -> None:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        voice: bool,
+        standby: bool = False,
+        screen: Callable[[EventBus], Screen] = Console,
+    ) -> None:
         self._config = config
         self._with_voice = voice
         self._begins = Mode.STANDBY if standby else Mode.OPEN
         self._bus = EventBus()
-        self._console = Console(self._bus)
+        self._screen = screen(self._bus)
         self._jobs: set[asyncio.Task[None]] = set()
         self._replies: set[asyncio.Task[None]] = set()
         self._listener: Listener | None = None
         self._own_voice = Reference()
+        self._heard = _NOTHING
         self._complained = -math.inf
+        self._studio: httpx.AsyncClient
+        # Until everything has started
+        self._mouth: Speaker | Silence = Silence()
         self._core: Core
         self._pool: Pool
         self._expert_model: OllamaModel
 
     async def run(self) -> None:
-        self._console.note("JARVIS を起動しています…")
+        self._screen.note("JARVIS を起動しています…", passing=True)
         async with AsyncExitStack() as at_end:
             try:
-                core, mouth = await self._start(at_end)
-                await self._converse(core, mouth)
+                await self._start(at_end)
+                await self._converse()
             finally:
-                self._console.note("終了しています…")
+                self._screen.note("終了しています…", passing=True)
                 for job in (*self._replies, *self._jobs):
                     job.cancel()
                 await asyncio.gather(*self._replies, *self._jobs, return_exceptions=True)
 
-    async def _start(self, at_end: AsyncExitStack[Any]) -> tuple[Core, Speaker | Silence]:
+    async def _start(self, at_end: AsyncExitStack[Any]) -> None:
         config = self._config
         http = await at_end.enter_async_context(client(config.ollama_url))
-        server = services.ollama(http)
+        server = services.ollama(http, config)
         at_end.callback(server.close)
         models = team.models(http, config)
         self._expert_model = models.expert
@@ -92,7 +121,9 @@ class App:
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
-        self._core, self._pool = core, pool
+        self._core, self._pool, self._mouth = core, pool, mouth
+        self._tell_who_there_is()
+        self._bus.publish(Preferred(core.first))
         self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
         self._spawn(self._keep_loaded(core, models.quick, pool), "モデルの常駐")
         self._spawn(pool.look_around(), "クラウドの AI の確認")
@@ -102,7 +133,8 @@ class App:
         core.announce(instant.READY_WHEN_CALLED if waits else instant.READY)
         if self._listener:
             self._listener.mode = self._begins
-        return core, mouth
+        else:
+            self._bus.publish(MicrophoneTurned(None))
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
@@ -148,7 +180,7 @@ class App:
         if short and not pool.here.crowded_out:
             self._tell(
                 "GPU のメモリが足りず、モデルの一部が CPU で動いているので、答えが遅くなります。"
-                "ゲームなどを閉じるか、/model cloud でクラウドに切り替えてください。"
+                "ゲームなどを閉じるか、答える AI をクラウドに切り替えてください。"
             )
         pool.here.crowded_out = short
 
@@ -156,18 +188,20 @@ class App:
         if not self._with_voice:
             return Silence()
         config = self._config.voice
-        http = await at_end.enter_async_context(client(config.url))
-        engine = services.voicevox(http, config.engine_path)
+        http = self._studio = await at_end.enter_async_context(client(config.url))
+        engine = services.voicevox(http, self._config)
         at_end.callback(engine.close)
         if not await engine.ensure():
             why = "起動しませんでした" if engine.command else "入っていません"
             self._tell(f"VOICEVOX が{why}。声は出さず、文字だけで答えます。{_RUN_SETUP}")
             return Silence()
-        voice = Voicevox(http, config, settings.home() / "data" / "voice")
+        voice = self._voice(config)
         try:
             await voice.prepare()
             if voice.unmade(phrases):
-                self._console.note("よく使う返事の声を作っています（初回だけ、1〜2分かかります）…")
+                self._screen.note(
+                    "よく使う返事の声を作っています（初回だけ、1〜2分かかります）…", passing=True
+                )
             await voice.preload(phrases)
             from .voice.audio import Loudspeaker
 
@@ -177,12 +211,13 @@ class App:
             return Silence()
         at_end.callback(loudspeaker.close)
         self._spawn(engine.keep_up(_HEARTBEAT), "VOICEVOX の見守り")
-        speaker = Speaker(voice, loudspeaker, self._voice_failed)
+        speaker = Speaker(voice, loudspeaker, self._voice_failed, lambda now: self._bus.publish(Talking(now)))
         self._spawn(speaker.run(), "読み上げ")
         return speaker
 
     async def _open_ears(self, core: Core, mouth: Speaker | Silence) -> Listener | None:
-        if downloads.missing_speech_models():
+        speech = self._config.folders.speech
+        if downloads.missing_speech_models(speech):
             self._tell(f"音声認識のモデルがありません。文字で入力できます。{_RUN_SETUP}")
             return None
         config = self._config.mic
@@ -194,8 +229,8 @@ class App:
             from .voice.vad import Endpointer, SileroVad
 
             microphone = Microphone(config.device, self._tell, self._own_voice)
-            stt = await asyncio.to_thread(ReazonSpeech, downloads.folder(), config.threads)
-            vad = SileroVad(downloads.VAD.path, config.sensitivity)
+            stt = await asyncio.to_thread(ReazonSpeech, speech, config.threads)
+            vad = SileroVad(speech / downloads.VAD.name, config.sensitivity)
             echo = EchoCanceller(self._own_voice.move)
         except (ImportError, OSError, RuntimeError) as error:
             self._tell(f"マイクを使えないので、文字で入力してください: {error}（{_RUN_SETUP}）")
@@ -203,7 +238,16 @@ class App:
 
         def turned(mode: Mode) -> None:
             core.listening = mode is Mode.OPEN
-            self._console.note(_MICROPHONE[mode])
+            self._bus.publish(MicrophoneTurned(mode))
+
+        async def frames() -> AsyncGenerator[tuple[Samples, Samples]]:
+            try:
+                async with aclosing(microphone.frames()) as blocks:
+                    async for near, far in blocks:
+                        self._heard = near
+                        yield near, far
+            finally:
+                self._heard = _NOTHING
 
         listener = Listener(
             Endpointer(vad, end_silence=config.end_silence),
@@ -217,51 +261,86 @@ class App:
             busy=lambda: bool(core.tasks.active) or not mouth.idle,
             idle_after=config.idle_after,
         )
-        self._spawn(listener.run(microphone.frames), "音声入力")
+        self._spawn(listener.run(frames), "音声入力")
         return listener
 
-    async def _converse(self, core: Core, mouth: Speaker | Silence) -> None:
-        async with aclosing(self._console.lines()) as lines:
+    async def _converse(self) -> None:
+        core = self._core
+        async with aclosing(self._screen.lines()) as lines:
             async for line in lines:
                 match line:
                     case "":
-                        if not mouth.interrupt():
+                        if not self.quiet():
                             self._switch_microphone(Mode.STANDBY)
                     case "/mute":
                         self._switch_microphone(Mode.OFF)
                     case "/quit":
                         return
                     case "/stop":
-                        await core.stop()
-                        self._console.note(instant.STOPPED)
+                        await self.halt()
                     case "/usage":
-                        self._console.note(self._usage())
+                        self._screen.note(self._pool.usage.summary())
                     case _ if line == "/model" or line.startswith("/model "):
-                        await self._choose_model(line.removeprefix("/model").strip())
+                        if self.choose(line.removeprefix("/model").strip()):
+                            self._show_experts()
                     case _ if line.startswith("/"):
-                        self._console.note(HELP)
+                        self._screen.note(self._screen.help)
                     case _:
                         reply = asyncio.create_task(core.handle(line, by_voice=False))
                         self._replies.add(reply)
                         reply.add_done_callback(self._replies.discard)
-        if not self._console.interactive:
+        if not self._screen.interactive:
             # The input was a file that has come to its end; the answers have not.
-            while self._replies or core.tasks.active or not mouth.idle:
+            while self._replies or core.tasks.active or not self._mouth.idle:
                 await asyncio.sleep(0.1)
 
-    async def _choose_model(self, wish: str) -> None:
-        """Changes who does the work, or shows who can."""
-        core, pool = self._core, self._pool
+    def levels(self) -> tuple[float, float]:
+        """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""
+        return loudness(self._heard), loudness(self._own_voice.latest())
+
+    def quiet(self) -> bool:
+        """Ends what JARVIS is saying; False if it says nothing."""
+        return self._mouth.interrupt()
+
+    async def halt(self) -> None:
+        """Ends the talking and all work."""
+        await self._core.stop()
+        self._screen.note(instant.STOPPED)
+
+    async def sample(self, config: VoiceConfig) -> None:
+        """Lets the user hear how JARVIS would sound. Raises VoiceError if that is not possible."""
+        if not isinstance(self._mouth, Speaker):
+            raise VoiceError("いまは声を出せません。")
+        voice = self._voice(config)
+        await voice.prepare()
+        self._mouth.interrupt()
+        reply = self._mouth.open(urgent=True, voice=voice)
+        reply.feed(_SAMPLE)
+        reply.close()
+
+    def _voice(self, config: VoiceConfig) -> Voicevox:
+        return Voicevox(self._studio, config, settings.home() / "data" / "voice")
+
+    def choose(self, wish: str) -> bool:
+        """Changes who does the work. False if that is not possible, or not known yet."""
         if wish in (HERE, "cloud", *PROVIDERS):
-            if missing := core.prefer(wish):
+            if missing := self._core.prefer(wish):
                 self._tell(missing)
-                return
+                return False
         elif wish:
             self._spawn(self._change_expert(wish), "モデルの切り替え")
-            return
+            return False
+        return True
+
+    def _tell_who_there_is(self) -> None:
+        services = tuple((p.id, p.name) for p in self._pool.services)
+        self._bus.publish(Experts(self._expert_model.name, services))
+
+    def _show_experts(self) -> None:
+        core, pool = self._core, self._pool
         first = PROVIDERS[core.first].name if core.first in PROVIDERS else _WHO[core.first]
         others = ["local", *(("cloud", *(p.id for p in pool.services)) if pool.services else ())]
-        self._console.note(
+        self._screen.note(
             f"最初に答えるのは: {first}\n手元のモデル: {pool.here.name}\n"
             f"切り替えるには /model と名前を入力します（{', '.join(others)}、または Ollama のモデル名）"
         )
@@ -271,16 +350,16 @@ class App:
         core, before = self._core, self._expert_model
         model = team.expert_model(before.http, self._config, name)
         if name == before.name:
-            self._console.note(f"{name} をもう使っています。")
+            self._screen.note(f"{name} をもう使っています。")
             return
         try:
             if not await model.installed():
-                self._tell(f"{name} は入っていません。config.toml の [expert] model に書いて {_RUN_SETUP}")
+                self._tell(f"{name} は入っていません。設定の「AI」で選んで、{_RUN_SETUP}")
                 return
             if core.gpu.taken:
                 self._tell("今の作業が終わってから切り替えてください。")
                 return
-            self._console.note(f"{name} を読み込んでいます…")
+            self._screen.note(f"{name} を読み込んでいます…", passing=True)
             self._pool.here.model = self._expert_model = model
             began = time.perf_counter()
             with suppress(ModelMissing):
@@ -291,16 +370,9 @@ class App:
             self._pool.here.model = self._expert_model = before
             self._tell(f"{name} を読み込めません: {error}")
             return
-        self._console.note(f"{name} に切り替えました（{time.perf_counter() - began:.1f} 秒）。")
+        self._screen.note(f"{name} に切り替えました（{time.perf_counter() - began:.1f} 秒）。")
+        self._tell_who_there_is()
         await self._check_room(self._pool)
-
-    def _usage(self) -> str:
-        usage = self._pool.usage
-        counts = "、".join(f"{p.name} {usage.requests_today(p.id)} 回" for p in PROVIDERS.values())
-        return (
-            f"今日クラウドの AI に送った回数: {counts}（今日はあと {usage.requests_left} 回まで）\n"
-            f"OpenRouter の今月の料金: {usage.dollars_this_month():.3f} ドル"
-        )
 
     async def _unload(self, quick: OllamaModel) -> None:
         """Gives the memory back at once instead of after the keep-alive time."""
@@ -311,12 +383,16 @@ class App:
             except (ModelError, TimeoutError) as error:
                 log.info("%s was not unloaded: %s", model.name, error)
 
+    def turn_microphone(self, mode: Mode) -> None:
+        if self._listener:
+            self._listener.mode = mode
+        elif self._screen.interactive:
+            self._screen.note("マイクは使えません。文字で入力してください。")
+
     def _switch_microphone(self, down: Mode) -> None:
         """Down to this mode, or back to a conversation if that is where it is."""
-        if self._listener:
-            self._listener.mode = Mode.OPEN if self._listener.mode in (down, Mode.OFF) else down
-        elif self._console.interactive:
-            self._console.note("マイクは使えません。文字で入力してください。")
+        now = self._listener.mode if self._listener else down
+        self.turn_microphone(Mode.OPEN if now in (down, Mode.OFF) else down)
 
     def _sleep(self) -> None:
         if self._listener:

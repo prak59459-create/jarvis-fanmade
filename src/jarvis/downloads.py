@@ -11,8 +11,6 @@ from pathlib import Path
 
 import httpx
 
-from . import config, services
-
 _REAZON = (
     "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/"
     "291488c8151be24d7da4bf7af26e533fad96e407/"
@@ -32,14 +30,10 @@ class Download:
     def name(self) -> str:
         return self.url.rsplit("/", 1)[1]
 
-    @property
-    def path(self) -> Path:
-        return folder() / self.name
-
-    @property
-    def present(self) -> bool:
+    def present(self, folder: Path) -> bool:
         """Whether the file is there in full. Its checksum was compared when it was fetched."""
-        return self.path.is_file() and self.path.stat().st_size == self.size
+        file = folder / self.name
+        return file.is_file() and file.stat().st_size == self.size
 
 
 VAD = Download(
@@ -86,18 +80,13 @@ class DownloadFailed(Exception):
     """The message says why, for the user."""
 
 
-def folder() -> Path:
-    return config.home() / "data" / "models"
+def missing_speech_models(folder: Path) -> list[Download]:
+    return [d for d in SPEECH_MODELS if not d.present(folder)]
 
 
-def missing_speech_models() -> list[Download]:
-    return [d for d in SPEECH_MODELS if not d.present]
-
-
-async def fetch(download: Download, on_progress: Progress = lambda done, size: None) -> None:
+async def fetch(download: Download, folder: Path, on_progress: Progress = lambda done, size: None) -> None:
     """Downloads one file. It gets its name only when it is complete and correct."""
-    download.path.parent.mkdir(parents=True, exist_ok=True)
-    unfinished = download.path.with_name(download.name + ".part")
+    unfinished = _unfinished(download, folder)
     for left in reversed(range(_TRIES)):
         try:
             await _continue(download, unfinished, on_progress)
@@ -114,7 +103,7 @@ async def fetch(download: Download, on_progress: Progress = lambda done, size: N
     if await asyncio.to_thread(_checksum, unfinished) != download.sha256:
         unfinished.unlink()
         raise DownloadFailed(f"{download.name}: 届いたファイルが正しくありません")
-    unfinished.replace(download.path)
+    unfinished.replace(folder / download.name)
 
 
 async def _continue(download: Download, file: Path, on_progress: Progress) -> None:
@@ -136,6 +125,11 @@ async def _continue(download: Download, file: Path, on_progress: Progress) -> No
                 on_progress(done, download.size)
 
 
+def _unfinished(download: Download, folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{download.name}.part"
+
+
 def _size(file: Path) -> int:
     return file.stat().st_size if file.exists() else 0
 
@@ -145,12 +139,12 @@ def _checksum(file: Path) -> str:
         return hashlib.file_digest(content, "sha256").hexdigest()
 
 
-async def fetch_voicevox(on_progress: Progress = lambda done, size: None) -> None:
-    """Puts the VOICEVOX engine into its folder. Only Windows gets it this way."""
+async def fetch_voicevox(target: Path, on_progress: Progress = lambda done, size: None) -> None:
+    """Puts the VOICEVOX engine into this folder. Only Windows gets it this way."""
     if sys.platform != "win32":
         raise DownloadFailed("自動で入れられるのは Windows だけです。VOICEVOX を起動しておいてください。")
-    await fetch(VOICEVOX_ENGINE, on_progress)
-    await asyncio.to_thread(_unpack, VOICEVOX_ENGINE.path, services.engine_folder())
+    await fetch(VOICEVOX_ENGINE, target.parent, on_progress)
+    await asyncio.to_thread(_unpack, target.parent / VOICEVOX_ENGINE.name, target)
 
 
 def _unpack(archive: Path, target: Path) -> None:

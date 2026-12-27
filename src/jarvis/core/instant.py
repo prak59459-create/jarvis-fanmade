@@ -54,6 +54,7 @@ EXPERT_UNREACHABLE = "すみません。考えるためのモデルにつなが�
 EXPERT_MISSING = "すみません。考えるためのモデルが、まだ入っていません。"
 EXPERT_TOO_SLOW = "すみません。時間がかかりすぎたので、中止しました。"
 EXPERT_FAILED = "すみません。うまく答えを作れませんでした。"
+TOO_LONG = "すみません。長すぎて、一度に読めませんでした。"
 
 # Everything that leaves the computer to be thought about is asked for first.
 _MAY_I_ASK = "手元のモデルでは答えられませんでした。{}に聞いてもよろしいですか。"
@@ -145,9 +146,9 @@ _COMMANDS: list[tuple[Action, str, str]] = [
     ),
 ]
 
-# Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough
-# is easily heard as 「うん」, so what to make of these depends on the conversation.
-_BARE_NOD = r"(うん)+|ええ|はい|ああ|おお|へえ|へー|ほう|ふーん|ふうん"
+# Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough or
+# a click is easily heard as 「うん」 or 「あっ」, so what to make of these depends on the conversation.
+_BARE_NOD = r"(うん)+|ええ|はい|ああ|あっ|おお|おっ|へえ|へー|ほう|ふーん|ふうん"
 _NOD = (
     rf"({_BARE_NOD})?[、,\s]*(わかった|分かった|了解|りょうかい|オーケー|オッケー|ok|わかりました|分かりました)(よ|です)?"
     rf"|({_BARE_NOD})?[、,\s]*(そうなんだ|そうなの|そっか|そうか|そうだね|そうですね|なるほど)(ね|な|です|ですね)?"
@@ -372,7 +373,7 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         CODE_ON_SCREEN,
         CUT_SHORT,
     ]
-    phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED]
+    phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED, TOO_LONG]
     phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
     phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
     phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]

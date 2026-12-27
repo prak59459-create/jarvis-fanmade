@@ -60,7 +60,7 @@ def run(home: Path, *arguments: str, typed: str = "") -> subprocess.CompletedPro
 
 
 def test_a_typed_conversation(ollama: StubServer, home: Path) -> None:
-    done = run(home, "--text", typed="おはよう\n今日は寒いね\n17かける23は？\n")
+    done = run(home, "--console", "--text", typed="おはよう\n今日は寒いね\n17かける23は？\n")
     assert done.stderr == ""
     assert done.returncode == 0
     lines = done.stdout.splitlines()
@@ -93,7 +93,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
         "PATH": "",
     }
     done = subprocess.run(
-        [sys.executable, "-m", "jarvis", "--text"],
+        [sys.executable, "-m", "jarvis", "--console", "--text"],
         input="おはよう\n17かける23は？\n",
         capture_output=True,
         encoding="utf-8",
@@ -101,7 +101,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
         env=environment,
     )
     assert done.returncode == 0
-    assert "[!] Ollama が入っていません。setup.bat を実行してください。" in done.stdout
+    assert "[!] Ollama が入っていません。「準備と点検」（setup.bat）で入れてください。" in done.stdout
     assert "JARVIS  おはようございます。" in done.stdout
     # Nothing was started, so nothing may be promised.
     assert "計算します。" not in done.stdout
@@ -110,7 +110,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
 
 def test_a_mistake_in_the_settings_is_explained(home: Path) -> None:
     (home / "config.toml").write_text("[quick]\nthreads = 0\n", encoding="utf-8")
-    done = run(home, "--text")
+    done = run(home, "--console", "--text")
     assert done.returncode == 1
     assert "quick.threads は 1 から 64" in done.stderr
     assert "Traceback" not in done.stderr
@@ -182,7 +182,7 @@ async def test_services_that_are_there_are_used(
     assert lines.index("JARVIS（Groq）  晴れです。") > asked
     assert "        出典: 天気の例  https://example.com/" in lines
     assert any(line.startswith("今日クラウドの AI に送った回数: Groq 1 回、Gemini 0 回") for line in lines)
-    assert "[!] Gemini を使うには、jarvis.bat key gemini でAPIキーを登録してください。" in lines
+    assert "[!] Gemini を使うには、設定の「クラウド」でAPIキーを登録してください。" in lines
     assert lines.count("最初に答えるのは: Groq") == 2
     assert "切り替えるには /model と名前を入力します（local, cloud, groq、または Ollama のモデル名）" in lines
 
@@ -195,7 +195,7 @@ async def test_another_model_on_the_gpu(
         monkeypatch, capsys, cloud, "/model absent", "/model big", "/model other", "17かける23は？"
     )
     assert (
-        "[!] absent は入っていません。config.toml の [expert] model に書いて setup.bat を実行してください。"
+        "[!] absent は入っていません。設定の「AI」で選んで、「準備と点検」（setup.bat）で入れてください。"
         in lines
     )
     assert "big をもう使っています。" in lines

@@ -76,7 +76,7 @@ def test_only_groq_looks_things_up_for_free(make: Make) -> None:
     assert names(make(*everybody, money=1).line_up(SEARCH, HERE)) == ["openrouter/free", BIG, SMALL]
     without = make(GEMINI, OPENROUTER)
     assert without.rest_before_search == math.inf
-    assert "jarvis.bat key groq" in without.missing_search()
+    assert "設定の「クラウド」で Groq の" in without.missing_search()
     assert names(without.line_up(SEARCH, HERE)) == [HERE]
 
 
@@ -134,9 +134,9 @@ async def test_a_key_that_is_refused_is_reported_once(make: Make, cloud: Cloud) 
         with pytest.raises(ModelError):
             await answer(expert)
     assert len(told) == 1
-    assert "jarvis.bat key groq" in told[0]
+    assert "設定の「クラウド」" in told[0]
     assert pool.services == [GEMINI]
-    assert "jarvis.bat key groq" in pool.missing("groq")
+    assert "Groq を使うには、設定の「クラウド」" in pool.missing("groq")
     assert pool.missing("gemini") == pool.missing("cloud") == ""
 
 
@@ -165,7 +165,7 @@ async def test_the_limit_for_a_day(make: Make, cloud: Cloud) -> None:
     assert names(pool.line_up(TALK, "groq")) == [HERE]
     assert pool.rest_before_search == math.inf
     for missing in (pool.missing("groq"), pool.missing("cloud"), pool.missing_search()):
-        assert "daily_requests" in missing
+        assert "回数を使い切りました" in missing
 
 
 async def test_what_was_sent_is_remembered(make: Make, cloud: Cloud) -> None:

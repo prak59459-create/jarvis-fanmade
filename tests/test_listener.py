@@ -88,15 +88,17 @@ class Ear:
     def _clapped(self, when: float) -> None:
         self.claps += 1
 
-    async def hear(self, *sounds: tuple[float, float], pause: float = 0.001) -> None:
+    async def hear(self, *sounds: tuple[float, ...], pause: float = 0.001) -> None:
+        """For how many seconds, how loud, and how loud JARVIS is meanwhile."""
+
         async def microphone() -> AsyncGenerator[tuple[Samples, Samples]]:
             self.opened += 1
-            for seconds, loud in sounds:
+            for seconds, loud, *jarvis in sounds:
                 for _ in range(max(1, round(seconds * SECOND))):
                     # Lets the recogniser, which works in its own thread, come back in between.
                     await asyncio.sleep(pause)
-                    block = np.tile(np.array([loud, -loud], np.float32), MIC_BLOCK // 2)
-                    yield block, np.zeros_like(block)
+                    tone = np.tile(np.array([1, -1], np.float32), MIC_BLOCK // 2)
+                    yield tone * loud, tone * sum(jarvis)
 
         await self.listener.run(microphone)
 
@@ -227,6 +229,49 @@ async def test_jarvis_does_not_answer_its_own_echo() -> None:
     ear.stt.texts = ["東京は晴れ"]
     await ear.hear((1, 1), (1, 0))
     assert ear.heard == ["東京は晴れ"]
+
+
+@pytest.mark.parametrize(
+    ("after", "heard"),
+    [
+        # The last word of JARVIS itself
+        ([(0.4, 1, 1)], []),
+        # The user, who says the same right after JARVIS
+        ([(0.1, 0), (0.5, 1)], ["どうぞ"]),
+    ],
+)
+async def test_the_last_word_is_still_on_its_way_when_jarvis_is_silent(
+    after: list[tuple[float, ...]], heard: list[str]
+) -> None:
+    ear = Ear()
+    # By the clock it is: sound takes its time through both devices.
+    ear.room.audible = False
+    ear.room.saying = "起動しました。ご用件をどうぞ。"
+    ear.stt.texts = ["どうぞ"]
+    await ear.hear((2, 0, 1), *after, (1, 0))
+    assert ear.heard == heard
+
+
+@pytest.mark.parametrize(
+    ("jarvis", "text", "heard"),
+    [
+        ((1, 0.1, 1, 0.01, 0.6, 0.1, 1), "二十七日", []),
+        # Somebody else, while JARVIS says something
+        ((0.01, 0.01, 0.01, 1, 1, 1, 1), "二十七日", ["二十七日"]),
+        # A single word may sound like anything, and this one must not get lost.
+        ((1, 0.1, 1, 0.01, 0.6, 0.1, 1), "ストップ", ["ストップ"]),
+    ],
+)
+async def test_jarvis_is_known_by_its_sound_where_its_words_are_written_differently(
+    jarvis: tuple[float, ...], text: str, heard: list[str]
+) -> None:
+    ear = Ear()
+    ear.room.audible = True
+    ear.room.saying = "今日は12月27日です。"
+    ear.stt.texts = [text]
+    syllables = zip((1, 0.1, 1, 0.01, 0.6, 0.1, 1), jarvis, strict=True)
+    await ear.hear(*((0.13, loud, played) for loud, played in syllables), (1, 0))
+    assert ear.heard == heard
 
 
 # In standby

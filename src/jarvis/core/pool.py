@@ -21,12 +21,11 @@ from .cloud import (
     KeyRefused,
     LimitReached,
     Provider,
-    TooLong,
     WebPage,
     models_of,
 )
 from .expert import HERE, Assignment, Expert, LocalExpert, in_time, longest
-from .model import Message, ModelError, ModelMissing
+from .model import Message, ModelError, ModelMissing, TooLong
 from .router import Job, Route
 from .usage import Usage
 
@@ -188,22 +187,19 @@ class Pool:
         there = {service.id for service in self.services}
         if id not in there and (id in PROVIDERS or not there):
             example = PROVIDERS.get(id, GROQ)
-            return f"{example.name} を使うには、jarvis.bat key {example.id} でAPIキーを登録してください。"
+            return f"{example.name} を使うには、設定の「クラウド」でAPIキーを登録してください。"
         return self._used_up()
 
     def missing_search(self) -> str:
         """Why nobody can look things up on the web, and what to do about it; empty if it can be done."""
         if not any(self._may_search(s) and not s.key_refused for s in self._services):
-            return "Web で調べられるようにするには、jarvis.bat key groq でAPIキーを登録してください（無料）。"
+            return "Web で調べられるようにするには、設定の「クラウド」で Groq のAPIキーを登録してください（無料）。"
         return self._used_up()
 
     def _used_up(self) -> str:
         if self.usage.requests_left:
             return ""
-        return (
-            "今日クラウドの AI に送れる回数を使い切りました。"
-            "上限は config.toml の [cloud] daily_requests で変えられます。"
-        )
+        return "今日クラウドの AI に送れる回数を使い切りました。上限は設定の「クラウド」で変えられます。"
 
     async def look_around(self) -> None:
         """Asks each service for its models. Until then, and if it fails, the usual names are used."""
@@ -325,7 +321,7 @@ class Pool:
         if isinstance(error, KeyRefused):
             if not service.key_refused:
                 self._on_problem(
-                    f"{provider.name} がAPIキーを受け付けません。jarvis.bat key {provider.id} で登録し直してください。"
+                    f"{provider.name} がAPIキーを受け付けません。設定の「クラウド」で登録し直してください。"
                 )
             service.key_refused = True
         elif model and not isinstance(error, TooLong):

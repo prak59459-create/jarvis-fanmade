@@ -10,6 +10,7 @@ import pytest
 from jarvis.config import MicConfig
 from jarvis.hearing import Trial
 from jarvis.measure import clap
+from jarvis.tell import OnTerminal
 from jarvis.voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, AudioError, Samples, resample
 from jarvis.voice.stt import Transcript
 from jarvis.voice.tts import _wav
@@ -34,6 +35,7 @@ def trial(sound: Samples, *texts: str, far: Samples | None = None, config: MicCo
         frames(),
         lambda sound: Transcript(left.pop(0)),
         lambda block: float(np.abs(block).max()) > 0.02,
+        OnTerminal(),
     )
 
 

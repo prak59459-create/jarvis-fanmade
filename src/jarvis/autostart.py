@@ -1,5 +1,6 @@
 """`jarvis autostart`: starts JARVIS when the user signs in to Windows. And it makes sure that it runs only once."""
 
+import os
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -19,9 +20,18 @@ class AlreadyRunning(Exception):
     """There is a JARVIS on this computer already. Two would talk at the same time and fight for the GPU."""
 
 
+def program(project: Path) -> Path:
+    """What opens the window."""
+    return project / ".venv" / "Scripts" / "jarvisw.exe"
+
+
 def command(project: Path) -> str:
-    """Opens a window that stays out of the way and closes when JARVIS ends."""
-    return f'cmd.exe /c start "{_NAME}" /min cmd.exe /c ""{project / "jarvis.bat"}" --standby"'
+    return f'"{program(project)}" --standby'
+
+
+def is_on(project: Path) -> bool:
+    """Whether Windows starts this JARVIS, and not one in another folder."""
+    return f"{project}{os.sep}".lower() in current().lower()
 
 
 if sys.platform == "win32":
@@ -29,8 +39,8 @@ if sys.platform == "win32":
     import winreg
 
     def switch_on(project: Path) -> None:
-        if not (project / "jarvis.bat").exists():
-            raise NotPossible(f"{project} に jarvis.bat がありません。")
+        if not program(project).exists():
+            raise NotPossible(f"{program(project)} がありません。")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _KEY) as key:
             winreg.SetValueEx(key, _NAME, 0, winreg.REG_SZ, command(project))
 
@@ -68,7 +78,6 @@ else:
 
 def choose(wish: str | None) -> bool:
     """Switches it on or off, or just says how it is."""
-    wanted = command(config.home())
     try:
         if wish == "on":
             switch_on(config.home())
@@ -77,7 +86,7 @@ def choose(wish: str | None) -> bool:
         elif wish == "off":
             switch_off()
             print("自動起動をやめました。")
-        elif current() in ("", wanted):
+        elif not current() or is_on(config.home()):
             print(f"自動起動: {'オン' if current() else 'オフ（オンにするには: jarvis.bat autostart on）'}")
         else:
             print(f"別の場所の JARVIS が登録されています: {current()}")

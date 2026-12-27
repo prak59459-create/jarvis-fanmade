@@ -23,6 +23,7 @@ from .events import (
     JarvisSaid,
     LookedUp,
     Opinion,
+    Preferred,
     Problem,
     Source,
     State,
@@ -31,7 +32,7 @@ from .events import (
 )
 from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
 from .instant import Action, Instant, Work
-from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 from .pool import Pool
 from .quick import QuickAI
 from .router import Job, Route, Switch
@@ -115,8 +116,8 @@ class Core:
         self.state = State.IDLE
         self.conversation = Conversation()
         self.tasks = TaskManager(on_change=self._refresh_state)
-        # Who starts when the user names nobody, and whether anybody outside may be asked.
-        self.first = self._usual_first = first
+        # Who starts, and whether anybody outside may be asked.
+        self._first = self._usual_first = first
         self.consent = self._usual_consent = consent
         # Whoever works on the GPU has it alone.
         self.gpu = Slots(1)
@@ -130,6 +131,16 @@ class Core:
         self._hinted = False
         self._listening = False
         self._one_at_a_time = asyncio.Lock()
+
+    @property
+    def first(self) -> str:
+        """Who starts when the user names nobody."""
+        return self._first
+
+    @first.setter
+    def first(self, who: str) -> None:
+        self._first = who
+        self._bus.publish(Preferred(who))
 
     @property
     def listening(self) -> bool:
@@ -263,7 +274,7 @@ class Core:
         if who == HERE:
             return ""
         if self._usual_consent is Consent.REFUSED:
-            return 'クラウドの AI は使わない設定になっています（config.toml の [cloud] use = "off"）。'
+            return "クラウドの AI は使わない設定になっています。設定の「クラウド」で変えられます。"
         return self._pool.missing(who)
 
     def _in_context(self, turn: Turn, route: Route) -> Route:
@@ -378,13 +389,16 @@ class Core:
                 problem = f"クラウドの AI が答えませんでした: {error}"
             case ModelMissing():
                 said = instant.EXPERT_MISSING
-                problem = f"モデル {self._pool.here.name} がありません。setup.bat を実行してください。"
+                problem = f"モデル {self._pool.here.name} がありません。「準備と点検」（setup.bat）で入れてください。"
             case ModelUnreachable():
                 said = instant.EXPERT_UNREACHABLE
                 problem = "Ollama につながりません。Ollama が起動しているか確認してください。"
             case ModelTooSlow():
                 said = instant.EXPERT_TOO_SLOW
                 problem = ""
+            case TooLong():
+                said = instant.TOO_LONG
+                problem = "いくつかに分けて送ってください。設定の「AI」で、一度に読める長さも変えられます。"
             case _:
                 said = instant.EXPERT_FAILED
         if problem:
@@ -709,7 +723,17 @@ class _Answer:
             self._speech = core._mouth.open(urgent=False, on_start=lambda: _note(turn, "answer"))
             if self._one_of_many or core.conversation.latest is not turn:
                 self._tell_which()
-        core._bus.publish(JarvisSaid(turn.id, segment.text, Source.EXPERT, first=not self.told, by=self._by))
+        core._bus.publish(
+            JarvisSaid(
+                turn.id,
+                segment.text,
+                Source.EXPERT,
+                first=not self.told,
+                by=self._by,
+                code=segment.code,
+                new_line=segment.new_line,
+            )
+        )
         self.told = True
         if not segment.code:
             self._speech.feed(speakable(segment.text))

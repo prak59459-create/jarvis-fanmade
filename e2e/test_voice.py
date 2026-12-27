@@ -1,88 +1,34 @@
-"""Real spoken conversations: the real program, models, engine and sound devices.
+"""A conversation in the terminal, and the hearing test: what a user says and does, and what comes of it."""
 
-It needs everything `jarvis setup` installs, and a sound card whose output
-leads back into its microphone (a virtual cable). What JARVIS says comes back
-to its own microphone too, just as it does in a room.
-
-    uv run pytest e2e
-"""
-
-import json
 import os
 import queue
 import subprocess
 import sys
 import threading
 import time
-import urllib.parse
-import urllib.request
 from collections.abc import AsyncIterator, Callable, Iterator
 
-import numpy as np
 import pytest
-import sounddevice as sd
+from room import clap_twice, murmur, say
 
 from jarvis import config, services
 from jarvis.core import instant
 from jarvis.core.instant import Work
 from jarvis.core.ollama import client
-from jarvis.measure import clap
-from jarvis.voice.sound import MIC_RATE, Samples
-
-SETTINGS = config.load()
-# Not the voice of JARVIS, so that the two can be told apart when listening in.
-_USER_VOICE = 2
-
-
-def ask(url: str, body: object = None, **parameters: object) -> bytes:
-    request = urllib.request.Request(
-        f"{url}?{urllib.parse.urlencode(parameters)}",
-        data=None if body is None else json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with direct.open(request, timeout=60) as answer:
-        return bytes(answer.read())
-
-
-def say(text: str) -> None:
-    """Says something out loud, in a voice made by VOICEVOX."""
-    query = json.loads(ask(f"{SETTINGS.voice.url}/audio_query", {}, text=text, speaker=_USER_VOICE))
-    query |= {"outputSamplingRate": 24000, "outputStereo": False}
-    sound = ask(f"{SETTINGS.voice.url}/synthesis", query, speaker=_USER_VOICE)
-    play(np.frombuffer(sound[44:], np.int16).astype(np.float32) / np.float32(32768), 24000)
-
-
-def clap_twice() -> None:
-    pause = np.zeros(MIC_RATE // 8, np.float32)
-    play(np.concatenate([clap(0.5), pause, clap(0.4, seed=2)]), MIC_RATE)
-
-
-def play(sound: Samples, rate: int) -> None:
-    # Sound cards swallow the first and the last tenths of a second. And with less time to spare, a busy
-    # computer plays it with gaps.
-    edge = np.zeros(rate // 3, np.float32)
-    sd.play(np.concatenate([edge, sound, edge]), rate, latency=0.2)
-    sd.wait()
 
 
 @pytest.fixture(autouse=True)
 def a_room() -> Iterator[None]:
-    """No room is as silent as a virtual cable that nobody uses."""
-    noise = np.random.default_rng(0).normal(0, 0.0005, MIC_RATE).astype(np.float32)[:, None]
-
-    def murmur(out: Samples, frames: int, when: object, status: object) -> None:
-        out[:] = noise[:frames]
-
-    with sd.OutputStream(MIC_RATE, channels=1, dtype="float32", latency=0.2, callback=murmur):
+    with murmur():
         yield
 
 
 @pytest.fixture
 async def engine() -> AsyncIterator[None]:
     """VOICEVOX, where no JARVIS has started it: the voice of the user is made by it too."""
-    async with client(SETTINGS.voice.url) as http:
-        server = services.voicevox(http, SETTINGS.voice.engine_path)
+    settings = config.load()
+    async with client(settings.voice.url) as http:
+        server = services.voicevox(http, settings)
         assert await server.ensure()
         yield
         server.close()
@@ -147,7 +93,7 @@ def start() -> Iterator[Callable[..., Program]]:
 
 
 def test_a_spoken_conversation(start: Callable[..., Program]) -> None:
-    jarvis = start()
+    jarvis = start("--console")
     jarvis.expect("the microphone", lambda line: line == "マイク: オン", 180)
     time.sleep(5)  # the greeting, which it must not take for the user
 

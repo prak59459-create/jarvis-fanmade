@@ -22,6 +22,10 @@ class ModelTooSlow(ModelError):
     """Nothing came for longer than the limit."""
 
 
+class TooLong(ModelError):
+    """The question, or what was found on the web for it, is more than the model can read."""
+
+
 class Model(Protocol):
     name: str
     # Whether the last answer ended only because it had reached the limit of its length.

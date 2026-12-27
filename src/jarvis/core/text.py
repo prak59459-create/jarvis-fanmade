@@ -1,7 +1,7 @@
 """Cuts a streamed answer into sentences, and turns written text into text to read aloud."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _END = re.compile(r"[。！？!?]+|\n")
 _OPEN, _CLOSE = "「『（(", "」』）)"
@@ -21,6 +21,8 @@ def without_label(answer: str) -> str:
 class Segment:
     text: str
     code: bool = False
+    # Whether it stood at the beginning of a line.
+    new_line: bool = field(default=True, compare=False)
 
 
 class SentenceSplitter:
@@ -33,6 +35,7 @@ class SentenceSplitter:
         self._rest = ""
         self._in_code = False
         self._begun = False
+        self._new_line = True
 
     def feed(self, piece: str) -> list[Segment]:
         self._rest += piece
@@ -60,6 +63,7 @@ class SentenceSplitter:
                     self._rest = after
                     if line.strip().startswith(_FENCE):
                         self._in_code = not self._in_code
+                        self._new_line = True
                     else:
                         done.append(Segment(line, code=True))
                 else:
@@ -71,10 +75,15 @@ class SentenceSplitter:
             sentence, self._rest = self._rest[:cut], self._rest[cut:]
             done += self._sentence(sentence)
 
-    def _sentence(self, text: str) -> list[Segment]:
-        text = text.strip() if self._begun else without_label(text).strip()
-        self._begun = self._begun or bool(text)
-        return [Segment(text)] if text else []
+    def _sentence(self, piece: str) -> list[Segment]:
+        text = piece.strip() if self._begun else without_label(piece).strip()
+        ends_line = piece.endswith("\n")
+        if not text:
+            self._new_line = self._new_line or ends_line
+            return []
+        self._begun = True
+        new_line, self._new_line = self._new_line, ends_line
+        return [Segment(text, new_line=new_line)]
 
     def _sentence_end(self) -> int | None:
         text = self._rest

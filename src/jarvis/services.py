@@ -13,9 +13,14 @@ from pathlib import Path
 import httpx
 import psutil
 
-from . import config, winjob
+from . import config as settings
+from . import winjob
+from .config import Config
 
 log = logging.getLogger(__name__)
+
+# What starts the VOICEVOX engine
+ENGINE = "run.exe" if sys.platform == "win32" else "run"
 
 # Only a server on this computer can be started from here.
 _HERE = ("127.0.0.1", "localhost", "::1")
@@ -42,6 +47,11 @@ class Server:
         self._http = http
         self._health = health
         self._process: subprocess.Popen[bytes] | None = None
+
+    @property
+    def started(self) -> bool:
+        """Whether JARVIS has started it, so that it runs with the settings of JARVIS."""
+        return self._process is not None
 
     async def version(self) -> str | None:
         """What the running server calls its version; None if it does not answer."""
@@ -86,7 +96,7 @@ class Server:
             await self.ensure()
 
     def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
-        logs = config.home() / "data" / "logs"
+        logs = settings.home() / "data" / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         log.info("starting %s", command)
         with (logs / f"{self.name.lower()}.log").open("wb") as output:
@@ -125,45 +135,66 @@ class Server:
         process.wait()
 
 
-def ollama(http: httpx.AsyncClient) -> Server:
+def ollama(http: httpx.AsyncClient, config: Config) -> Server:
     """An Ollama of JARVIS's own, next to the one that the Ollama app may be running.
 
-    Both use the same models. This one ends with JARVIS, however that happens,
-    and frees the memory; and it can be started with settings that suit JARVIS.
+    Both use the same models, unless the user has chosen a folder for those of
+    JARVIS. This one ends with JARVIS, however that happens, and frees the
+    memory; and it can be started with settings that suit JARVIS.
     """
-    program = shutil.which("ollama") or _first([_local("Programs/Ollama/ollama.exe")])
-    url = http.base_url
-    return Server(
-        "Ollama",
-        http,
-        "/api/version",
-        [program, "serve"] if program and url.host in _HERE else None,
-        {
-            "OLLAMA_HOST": f"{url.host}:{url.port or 80}",
-            # Downloads that the app has not finished are not for this one to clear away.
-            "OLLAMA_NOPRUNE": "1",
-            # Without this every conversation that is over stays in RAM, up to 8 GB per model.
-            "LLAMA_ARG_CACHE_RAM": "0",
-        },
+    program, url = ollama_program(config), http.base_url
+    environment = {
+        "OLLAMA_HOST": f"{url.host}:{url.port or 80}",
+        # Downloads that the app has not finished are not for this one to clear away.
+        "OLLAMA_NOPRUNE": "1",
+        # Without this every conversation that is over stays in RAM, up to 8 GB per model.
+        "LLAMA_ARG_CACHE_RAM": "0",
+    }
+    if models := config.folders.models:
+        environment["OLLAMA_MODELS"] = str(models)
+    command = [program, "serve"] if program and url.host in _HERE else None
+    return Server("Ollama", http, "/api/version", command, environment)
+
+
+def ollama_program(config: Config) -> str | None:
+    name = "ollama.exe" if sys.platform == "win32" else "ollama"
+    chosen = config.folders.ollama
+    return shutil.which("ollama", path=_path()) or _first(
+        [*([chosen / name] if chosen else []), _local("Programs/Ollama") / name]
     )
 
 
-def voicevox(http: httpx.AsyncClient, engine_path: str) -> Server:
-    places = [
-        engine_folder() / ("run.exe" if sys.platform == "win32" else "run"),
-        # The VOICEVOX app brings the same engine along.
-        _local("Programs/VOICEVOX/vv-engine/run.exe"),
-        Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "VOICEVOX/vv-engine/run.exe",
-    ]
-    program = _first([Path(engine_path)] if engine_path else places)
-    url = http.base_url
+def voicevox(http: httpx.AsyncClient, config: Config) -> Server:
+    program, url = voicevox_program(config), http.base_url
     start = [program, "--host", url.host, "--port", str(url.port or 80)] if program else None
     return Server("VOICEVOX", http, "/version", start if url.host in _HERE else None)
 
 
-def engine_folder() -> Path:
-    """Where `jarvis setup` puts the VOICEVOX engine."""
-    return config.home() / "data" / "voicevox_engine"
+def voicevox_program(config: Config) -> str | None:
+    if chosen := config.voice.engine_path:
+        return _first([Path(chosen)])
+    places = [
+        config.folders.voicevox / ENGINE,
+        # The VOICEVOX app brings the same engine along.
+        _local("Programs/VOICEVOX/vv-engine/run.exe"),
+        Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "VOICEVOX/vv-engine/run.exe",
+    ]
+    return _first(places)
+
+
+def _path() -> str:
+    """The folders with programs, those included that came after JARVIS had been started.
+
+    The setup of Ollama adds its own, which must be found even when the user
+    has chosen another folder since.
+    """
+    known = os.environ.get("PATH", os.defpath)
+    if sys.platform == "win32":
+        import winreg
+
+        with suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            known += os.pathsep + os.path.expandvars(str(winreg.QueryValueEx(key, "Path")[0]))
+    return known
 
 
 def _local(path: str) -> Path:

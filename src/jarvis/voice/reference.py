@@ -18,6 +18,7 @@ class Reference:
     """
 
     _KEEP = 3 * MIC_RATE
+    _JUST_NOW = MIC_RATE // 20
     # The echo has to come after the sound, so it is expected a little too early.
     _EARLY = 0.02
 
@@ -42,6 +43,11 @@ class Reference:
             places = np.arange(self._out.count, self._out.count + len(samples)) % self._KEEP
             self._played[places] = samples
             self._out.count += len(samples)
+
+    def latest(self) -> Samples:
+        """What the loudspeaker was handed last."""
+        with self._lock:
+            return self._played[np.arange(self._out.count - self._JUST_NOW, self._out.count) % self._KEEP]
 
     def beside(self, count: int) -> Samples:
         """What could be heard from the loudspeaker while the microphone recorded its last `count` samples."""

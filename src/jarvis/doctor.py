@@ -4,7 +4,6 @@ import asyncio
 import platform
 import sys
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from typing import Any
 
 from . import autostart, downloads, services, system, team
@@ -14,47 +13,32 @@ from .core import instant
 from .core.cloud import Provider, check_key, internet, models_of
 from .core.model import ModelError
 from .core.ollama import client
+from .tell import Finding, OnTerminal, Teller
 from .voice.sound import AudioError
 from .voice.tts import VoiceError, Voicevox
 
-_SETUP = "setup.bat を実行してください。"
-_SOUND = "Windows のサウンド設定を確認してください。jarvis.bat --text なら文字だけで使えます。"
+_SETUP = "「準備と点検」（setup.bat）で入れてください。"
+_SOUND = "Windows のサウンド設定を確認してください。なくても、文字だけで使えます。"
 _VC_RUNTIME = "https://aka.ms/vs/17/release/vc_redist.x64.exe を入れてください。"
 
 
-@dataclass(frozen=True)
-class Finding:
-    what: str
-    ok: bool
-    detail: str
-    advice: str = ""
-    needed: bool = True
-
-
-async def doctor(config: Config) -> bool:
-    """Prints a line for everything; True if JARVIS can do all it should."""
-    findings = [_computer(), _gpu(), _speech_models()]
-    show(findings)
+async def doctor(config: Config, tell: Teller | None = None) -> bool:
+    """Tells how everything is; True if JARVIS can do all it should."""
+    tell = tell or OnTerminal()
+    findings = [_computer(), _gpu(), _speech_models(config)]
+    tell.show(findings)
     async with AsyncExitStack() as at_end:
         for check in (_ollama(at_end, config), _cloud(config), _voicevox(at_end, config)):
             found = await check
-            show(found)
+            tell.show(found)
             findings += found
-    show([_autostart()])
+    tell.show([_autostart()])
     found = sound(config)
-    show(found)
+    tell.show(found)
     findings += found
     missing = [f for f in findings if f.needed and not f.ok]
-    print("\n足りないものがあります。" if missing else "\nすべてそろっています。")
+    tell.say("\n足りないものがあります。" if missing else "\nすべてそろっています。")
     return not missing
-
-
-def show(findings: list[Finding]) -> None:
-    for f in findings:
-        mark = "OK" if f.ok else "NG" if f.needed else "--"
-        print(f"[{mark}] {f.what}: {f.detail}", flush=True)
-        if f.advice and not f.ok:
-            print(f"     → {f.advice}", flush=True)
 
 
 def _computer() -> Finding:
@@ -69,15 +53,16 @@ def _gpu() -> Finding:
     return Finding("GPU", True, f"{found.name} / VRAM {found.total} MiB / ドライバ {found.driver}")
 
 
-def _speech_models() -> Finding:
-    missing = downloads.missing_speech_models()
-    detail = f"{len(missing)} 個のファイルが足りません" if missing else str(downloads.folder())
+def _speech_models(config: Config) -> Finding:
+    folder = config.folders.speech
+    missing = downloads.missing_speech_models(folder)
+    detail = f"{len(missing)} 個のファイルが足りません" if missing else str(folder)
     return Finding("音声認識のモデル", not missing, detail, _SETUP)
 
 
 async def _ollama(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:
     http = await at_end.enter_async_context(client(config.ollama_url))
-    server = services.ollama(http)
+    server = services.ollama(http, config)
     at_end.callback(server.close)
     if not await server.ensure():
         return [Finding("Ollama", False, "動いていません" if server.command else "入っていません", _SETUP)]
@@ -89,13 +74,15 @@ async def _ollama(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:
             findings.append(Finding(what, False, str(error)))
             continue
         findings.append(Finding(what, there, model.name if there else f"{model.name} がありません", _SETUP))
+    if server.started:
+        findings.append(Finding("AI モデルの置き場所", True, str(config.folders.usual_models)))
     return findings
 
 
 async def _cloud(config: Config) -> list[Finding]:
     async def look(provider: Provider, key: str | None) -> Finding:
         what = f"クラウド: {provider.name}"
-        advice = f"使うなら jarvis.bat key {provider.id} でAPIキーを登録してください。"
+        advice = "使うなら、設定の「クラウド」でAPIキーを登録してください。"
         if not key:
             return Finding(what, False, "APIキーがありません（なくても動きます）", advice, needed=False)
         async with internet(provider, key) as http:
@@ -110,7 +97,7 @@ async def _cloud(config: Config) -> list[Finding]:
 
 async def _voicevox(at_end: AsyncExitStack[Any], config: Config) -> list[Finding]:
     http = await at_end.enter_async_context(client(config.voice.url))
-    engine = services.voicevox(http, config.voice.engine_path)
+    engine = services.voicevox(http, config)
     at_end.callback(engine.close)
     if not await engine.ensure():
         return [Finding("VOICEVOX", False, "動いていません" if engine.command else "入っていません", _SETUP)]
@@ -118,7 +105,7 @@ async def _voicevox(at_end: AsyncExitStack[Any], config: Config) -> list[Finding
     try:
         await voice.prepare()
     except VoiceError as error:
-        return [Finding("VOICEVOX", False, str(error), "config.toml の [voice] を確認してください。")]
+        return [Finding("VOICEVOX", False, str(error), "設定の「声」を確認してください。")]
     unmade = voice.unmade(instant.fixed_phrases())
     detail = f"{await engine.version()} / {voice.name}"
     return [
@@ -128,10 +115,10 @@ async def _voicevox(at_end: AsyncExitStack[Any], config: Config) -> list[Finding
 
 
 def _autostart() -> Finding:
-    registered = autostart.current() == autostart.command(settings.home())
+    registered = autostart.is_on(settings.home())
     detail = "オン" if registered else "オフ"
     return Finding(
-        "自動起動", registered, detail, "オンにするなら jarvis.bat autostart on です。", needed=False
+        "自動起動", registered, detail, "オンにするなら、設定の「全般」で選んでください。", needed=False
     )
 
 
@@ -154,8 +141,9 @@ def sound(config: Config) -> list[Finding]:
     try:
         from .voice.stt import ReazonSpeech
 
-        if not downloads.missing_speech_models():
-            ReazonSpeech(downloads.folder(), config.mic.threads)
+        folder = config.folders.speech
+        if not downloads.missing_speech_models(folder):
+            ReazonSpeech(folder, config.mic.threads)
             findings.append(Finding("音声認識", True, "動きます"))
     except (ImportError, RuntimeError) as error:
         findings.append(Finding("音声認識", False, str(error), _VC_RUNTIME))

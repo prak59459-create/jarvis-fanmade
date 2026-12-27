@@ -13,9 +13,10 @@ on:
       - e2e/**
       - src/jarvis/downloads.py
       - src/jarvis/install.py
+      - src/jarvis/moving.py
       - src/jarvis/services.py
       - src/jarvis/winjob.py
-      - src/jarvis/voice/audio.py
+      - src/jarvis/voice/**
       - .github/workflows/jarvis-setup.yml
   workflow_dispatch:
 
@@ -35,24 +36,39 @@ jobs:
         shell: cmd
     env:
       JARVIS_NO_PAUSE: 1
+      PYTHONUTF8: 1
     steps:
       - uses: actions/checkout@v4
       - uses: LABSN/sound-ci-helpers@v1
-      - name: Choose a small expert
+      - name: Choose a small expert, and a folder with a difficult name
+        shell: pwsh
         run: |
-          echo [expert]> config.toml
-          echo model = "qwen3:0.6b">> config.toml
-      - run: call setup.bat
+          @"
+          models_path = '$env:RUNNER_TEMP\JARVIS の モデル'
+          [expert]
+          model = "qwen3:0.6b"
+          "@ | Set-Content -Encoding utf8NoBOM config.toml
+          Get-Content config.toml
+      - run: call setup.bat --console
       - run: call jarvis.bat doctor
       - run: call jarvis.bat bench
       - run: call jarvis.bat compare qwen3:0.6b
       - run: call jarvis.bat key
-      - name: A spoken conversation
+      - name: The window opens and closes
+        run: |
+          call jarvis.bat
+          .venv\Scripts\python e2e\start.py talk
+      - name: So it does after the setup
+        run: |
+          call setup.bat
+          .venv\Scripts\python e2e\start.py setup
+      - name: Spoken conversations, and the files move to another folder
         env:
-          PYTHONUTF8: 1
+          # The first one is on another drive.
+          JARVIS_MOVE_TO: C:\もう一つの 場所;C:\さらに 別の場所
         run: |
           pipx run uv sync --locked
-          pipx run uv run pytest e2e -s
+          pipx run uv run pytest e2e -s -rs --log-level=INFO
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -60,3 +76,4 @@ jobs:
           path: |
             data/logs
             data/bench
+            data/pictures

@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from conftest import StubServer
 
-from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.ollama import OllamaModel, client
 
 OPTIONS = {"num_gpu": 0, "num_ctx": 2048}
@@ -120,6 +120,15 @@ async def test_errors(stub: StubServer) -> None:
         stub.routes["POST /api/chat"] = lambda request: (500, {"error": "not enough memory"})
         with pytest.raises(ModelError, match="not enough memory"):
             await anext(model.stream([], max_tokens=10))
+
+        reasons = [
+            "request (10829 tokens) exceeds the available context size (8192 tokens), try increasing it",
+            "the input length exceeds the context length",
+        ]
+        stub.routes["POST /api/chat"] = lambda request: (400, {"error": reasons.pop()})
+        while reasons:
+            with pytest.raises(TooLong):
+                await anext(model.stream([], max_tokens=10))
 
         stub.routes["POST /api/chat"] = lambda request: [said("途中"), {"error": "it crashed"}]
         async with aclosing(model.stream([], max_tokens=10)) as pieces:

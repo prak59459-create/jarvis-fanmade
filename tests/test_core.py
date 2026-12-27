@@ -26,7 +26,7 @@ from jarvis.core.events import (
     StateChanged,
 )
 from jarvis.core.expert import LocalExpert
-from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
 from jarvis.core.router import Job
@@ -248,6 +248,7 @@ async def test_nothing_is_promised_when_the_expert_is_not_there(table: Table) ->
     [
         (ModelMissing("no such model"), instant.EXPERT_MISSING),
         (ModelError("out of memory"), instant.EXPERT_FAILED),
+        (TooLong("400 request (10829 tokens) exceeds"), instant.TOO_LONG),
         (ValueError("a mistake in the program"), instant.EXPERT_FAILED),
     ],
 )
@@ -669,7 +670,7 @@ async def test_if_nobody_can_search_the_expert_is_told_so(cloud: Cloud) -> None:
     assert table.heard[-1] == (Source.EXPERT, "最新の情報が必要です。")
     assert "Web検索、" in table.expert.asked[0][0]["content"]
     (hint,) = table.problems
-    assert "jarvis.bat key groq" in hint
+    assert "設定の「クラウド」" in hint
     await table.say("明日の東京の天気を教えて")
     await table.quiet()
     assert len(table.problems) == 1
@@ -854,7 +855,7 @@ async def test_who_is_named_but_not_there(cloud: Cloud) -> None:
         "ジェミニは今は使えないので、手元のモデルで答えます。",
         "散乱です。",
     ]
-    assert table.problems == ["Gemini を使うには、jarvis.bat key gemini でAPIキーを登録してください。"]
+    assert table.problems == ["Gemini を使うには、設定の「クラウド」でAPIキーを登録してください。"]
 
 
 async def test_who_is_named_but_fails(cloud: Cloud) -> None:

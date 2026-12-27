@@ -15,10 +15,43 @@ _STEP = MIC_RATE // 100
 _LAG = 128
 # The room still answers for so long after the loudspeaker has fallen silent.
 _AFTERGLOW = MIC_RATE // 2
-# JARVIS has to talk for so long until the filter knows the room.
-_LEARNING = 2 * MIC_RATE
+# JARVIS has to talk for so long until the filter knows the room. That is a little more than its greeting, or
+# it would take the last word of it for somebody else's.
+_LEARNING = round(2.5 * MIC_RATE)
 # The filter usually leaves less than this share of the voice of JARVIS. If there is no more, nobody else talks.
 _LEFTOVER = 0.07
+
+
+# To compare two sounds: where the bands begin in a spectrum. Below 300 Hz there is little but hum.
+_WINDOW = 512
+_BANDS = np.round(np.geomspace(300, 3400, 16) * _WINDOW / MIC_RATE).astype(int)
+# An echo comes up to so many half windows late, which is what the filter can deal with, and a little more.
+_LATEST = 8
+_HANN = np.hanning(_WINDOW).astype(np.float32)
+
+
+def likeness(heard: Samples, played: Samples) -> float:
+    """How much the one sounds like the other: 0 is not at all, 1 is the same.
+
+    It goes by how each band gets louder and quieter, which stays what it is in every room. If the filter has
+    lost the thread because the computer is busy, this still tells JARVIS from everybody else.
+    """
+    ours, theirs = _ups_and_downs(played), _ups_and_downs(heard)
+    best = 0.0
+    for late in range(min(_LATEST, len(theirs))):
+        a, b = ours[: len(ours) - late], theirs[late:]
+        a, b = a - a.mean(axis=0), b - b.mean(axis=0)
+        best = max(best, float((a * b).sum() / np.sqrt(np.square(a).sum() * np.square(b).sum() + 1e-9)))
+    return best
+
+
+def _ups_and_downs(sound: Samples) -> Samples:
+    """How loud each band is over time, with a floor under it."""
+    if len(sound) < _WINDOW:
+        return np.zeros((0, len(_BANDS)), np.float32)
+    pieces = np.lib.stride_tricks.sliding_window_view(sound, _WINDOW)[:: _WINDOW // 2] * _HANN
+    power: Samples = np.add.reduceat(np.abs(np.fft.rfft(pieces, axis=1)) ** 2, _BANDS, axis=1)
+    return np.log(power + 1e-4 * power.max() + 1e-9)
 
 
 class EchoCanceller:

@@ -19,8 +19,8 @@ from .core.expert import Assignment, LocalExpert
 from .core.model import ModelError
 from .core.ollama import OllamaModel, Resident, client
 from .core.router import Job
-from .install import ProgressLine
 from .measure import Peak, Report, timed, unload
+from .tell import ProgressLine
 
 # All fit into 11 GB of VRAM with the usual context.
 CANDIDATES = ("gemma4:12b-it-qat", "qwen3.5:9b", "gemma4:e4b-it-qat")
@@ -121,7 +121,7 @@ async def compare(config: Config, names: list[str], *, download: bool) -> bool:
     results: list[_Result] = []
     async with AsyncExitStack() as at_end:
         http = await at_end.enter_async_context(client(config.ollama_url))
-        server = services.ollama(http)
+        server = services.ollama(http, config)
         at_end.callback(server.close)
         if not await server.ensure():
             print("Ollama が動いていないので比べられません。`jarvis doctor` で確認してください。")

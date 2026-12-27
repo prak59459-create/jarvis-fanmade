@@ -36,6 +36,15 @@ def find_device(name: str, kind: str) -> int | None:
     return int(found[0]["index"])
 
 
+def names(kind: str) -> list[str]:
+    """The devices there are to choose from: "input" or "output"."""
+    usual = [
+        d for d in sd.query_devices() if d["hostapi"] == sd.default.hostapi and d[f"max_{kind}_channels"]
+    ]
+    # The first one on Windows only stands for the one that is used by default.
+    return list(dict.fromkeys(str(d["name"]) for d in usual[sys.platform == "win32" :]))
+
+
 def check(name: str, kind: str) -> str:
     """What the device is called that will be used. Raises AudioError if it can't be."""
     number = find_device(name, kind)
