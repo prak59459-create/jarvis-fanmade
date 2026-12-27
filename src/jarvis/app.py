@@ -81,7 +81,8 @@ class App:
         self._heard = _NOTHING
         self._complained = -math.inf
         self._studio: httpx.AsyncClient
-        self._mouth: Speaker | Silence
+        # Until everything has started
+        self._mouth: Speaker | Silence = Silence()
         self._core: Core
         self._pool: Pool
         self._expert_model: OllamaModel

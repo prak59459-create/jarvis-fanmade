@@ -1,6 +1,7 @@
 """The setup: fetches whatever is missing. It can be run again at any time."""
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -49,8 +50,11 @@ def _answers(url: str) -> bool:
         return False
 
 
-def trouble(place: Path) -> str:
-    """What speaks against putting the big files there; empty if nothing does."""
+def trouble(place: Path, *, all_there: bool = False) -> str:
+    """What speaks against having the big files there; empty if nothing does.
+
+    `all_there`: they are there already, so it does not matter how much room is left.
+    """
     try:
         there = next(p for p in (place, *place.parents) if p.is_dir())
         free = shutil.disk_usage(there).free
@@ -61,32 +65,55 @@ def trouble(place: Path) -> str:
         return "このドライブは FAT32 なので、4 GB を超えるモデルを置けません。"
     if any(part.lower().startswith("onedrive") for part in place.parts):
         return "OneDrive の中は避けてください。数 GB のファイルが同期されます。"
-    if free < _ROOM:
+    if free < _ROOM and not all_there:
         return f"空きは {free / 1e9:.0f} GB です。{_ROOM / 1e9:.0f} GB くらい要ります。"
     return ""
 
 
-def to_carry(before: Config, config: Config) -> list[moving.Item]:
-    """What does not have to be fetched, because it is where the big files were before, or usually are."""
+def leave(place: str) -> None:
+    """The big files are to go to another folder. What is in this one has to be carried there."""
+    _left().parent.mkdir(exist_ok=True)
+    _left().write_text(json.dumps(list(dict.fromkeys((place, *_left_places())))), encoding="utf-8")
+
+
+def _left() -> Path:
+    """It is there until everything has been carried away, even if JARVIS is started anew."""
+    return settings.home() / "data" / "moving.json"
+
+
+def _left_places() -> list[str]:
+    try:
+        return [str(place) for place in json.loads(_left().read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def to_carry(config: Config, *before: str) -> list[moving.Item]:
+    """What does not have to be fetched, because it is in a folder that was left, or where it usually is."""
     names = [config.quick.model, config.expert.model]
-    for old in (before, replace(config, models_path="")):
-        if found := moving.items(old.folders, config.folders, names):
-            return found
-    return []
+    found: dict[Path, moving.Item] = {}
+    twice: list[moving.Item] = []
+    for place in dict.fromkeys((*before, *_left_places(), "")):
+        old = replace(config, models_path=place).folders
+        for item in moving.items(old, config.folders, names):
+            if item.target not in found:
+                found[item.target] = item
+            elif place:
+                # It comes from one of the others. In the usual place it may be somebody else's.
+                twice.append(replace(item, there=True))
+    return [*found.values(), *twice]
 
 
-async def install(
-    config: Config, tell: Teller | None = None, *, before: Config | None = None, tidy: bool = False
-) -> bool:
+async def install(config: Config, tell: Teller | None = None, *, tidy: bool = False) -> bool:
     """Fetches what is missing, and checks everything; True if all is well.
 
-    `before`: how it was set until now. What is there is taken along, and with `tidy` nothing stays behind.
+    What is in another folder is taken along, and with `tidy` nothing stays behind.
     """
     tell = tell or OnTerminal()
     if (file := write_config()) is not None:
         tell.say(f"設定ファイルを作りました: {file}")
     steps: list[tuple[str, Callable[[Config, Teller], Awaitable[None]]]] = []
-    if carried := to_carry(before or config, config):
+    if carried := to_carry(config):
         steps.append(("前の置き場所にあるファイル", lambda config, tell: _carry(carried, tidy, tell)))
     steps += [
         ("音声認識のモデル", _speech_models),
@@ -113,11 +140,15 @@ async def _carry(items: list[moving.Item], tidy: bool, tell: Teller) -> None:
                 raise InterruptedError
             progress(done, size)
 
+        work = asyncio.create_task(asyncio.to_thread(moving.carry, items, tidy=tidy, on_progress=go_on))
         try:
-            await asyncio.to_thread(moving.carry, items, tidy=tidy, on_progress=go_on)
+            await asyncio.shield(work)
         except asyncio.CancelledError:
             stopped = True
+            # The thread puts down what it has in its hands. It must not get in the way of the next one.
+            await asyncio.gather(work, return_exceptions=True)
             raise
+    _left().unlink(missing_ok=True)
 
 
 def write_config() -> Path | None:

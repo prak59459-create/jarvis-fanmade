@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 
 _GUIDE = "https://github.com/prak59459-create/jarvis-fanmade#readme"
 _AGAIN = "jarvis:again"
+_STOPPED = "中止しました。"
 # JARVIS gives the memory back at the end, which takes a few seconds.
 _PATIENCE = 20_000
 
@@ -100,7 +101,7 @@ class Window(QMainWindow):
         self.setWindowTitle("JARVIS")
         self.resize(1000, 680)
         self.setMinimumSize(720, 520)
-        self._config = self._before = config
+        self._config = config
         self._with_voice = voice
         self._standby = standby
         self._worker = Worker()
@@ -170,6 +171,7 @@ class Window(QMainWindow):
 
         self._side.claps = self._config.mic.claps
         self._side.begin()
+        self._who.setEnabled(False)
         self._first = self._config.cloud.first
         self._app = App(self._config, voice=self._with_voice, standby=self._standby, screen=screen)
         # Only the first time: whoever comes from the settings is here to talk.
@@ -187,6 +189,7 @@ class Window(QMainWindow):
             case MicrophoneTurned(mode=mode):
                 self._side.turn(Mode(mode) if mode else None)
                 self._side.is_ready()
+                self._who.setEnabled(True)
             case Experts():
                 self._experts = event
                 self._show_who_answers()
@@ -208,6 +211,7 @@ class Window(QMainWindow):
     def _jarvis_ended(self, job: Job) -> None:
         self._app = self._link = None
         self._side.rest("")
+        self._who.setEnabled(False)
         if not self._go_on():
             if not job.error:
                 # The user has typed /quit.
@@ -287,8 +291,9 @@ class Window(QMainWindow):
     def _take_choices(self) -> bool:
         """What was chosen on the page of the setup is written down; False if that is not possible."""
         page, project = self._page, settings.home()
-        self._before = self._config
         try:
+            if page.place != self._config.models_path:
+                install.leave(self._config.models_path)
             self._config = settings.change({"models_path": page.place, "expert.model": page.model})
             if page.wants_autostart != autostart.is_on(project):
                 if page.wants_autostart:
@@ -306,7 +311,7 @@ class Window(QMainWindow):
         match what:
             case "install":
                 self._make_icon()
-                work = install.install(config, telling, before=self._before, tidy=self._page.tidy)
+                work = install.install(config, telling, tidy=self._page.tidy)
             case "check":
                 work = doctor(config, telling)
             case _:
@@ -326,7 +331,7 @@ class Window(QMainWindow):
         if job.error:
             self._page.report.say(f"止まりました: {job.error}\n詳しくは data/logs/jarvis.log にあります。")
         elif job.result is None:
-            self._page.report.say("中止しました。")
+            self._page.report.say(_STOPPED)
         self._go_on()
 
     def _leave_page(self) -> None:
@@ -343,8 +348,16 @@ class Window(QMainWindow):
 
     def _stop_work(self) -> None:
         self._page.is_stopping()
-        if self._job:
+        if self._app:
+            # JARVIS is still on its way out. What was to come after it does not begin.
+            self._next = self._not_begun
+        elif self._job:
             self._job.stop()
+
+    def _not_begun(self) -> None:
+        self._page.work(False)
+        self._page.is_done(self._config)
+        self._page.report.say(_STOPPED)
 
     # The settings
 
@@ -374,6 +387,9 @@ class Window(QMainWindow):
             self._after(self.start_jarvis)
 
     def _go_elsewhere(self, where: str) -> None:
+        if self._job and not self._app:
+            # It is on that page that something is being done. It goes on.
+            return
         self._prepare()
         if where == "hear":
             self._want("hear")

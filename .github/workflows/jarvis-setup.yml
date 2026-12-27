@@ -64,7 +64,8 @@ jobs:
           .venv\Scripts\python e2e\start.py setup
       - name: Spoken conversations, and the files move to another folder
         env:
-          JARVIS_MOVE_TO: ${{ runner.temp }}\もう一つの 場所
+          # The first one is on another drive.
+          JARVIS_MOVE_TO: C:\もう一つの 場所;C:\さらに 別の場所
         run: |
           pipx run uv sync --locked
           pipx run uv run pytest e2e -s -rs

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config as settings
-from .. import install, services
+from .. import install, moving, services
 from ..config import Config
 from ..system import Gpu
 from .look import AMBER, DIM
@@ -180,7 +180,8 @@ class Preparation(QWidget):
             self._gpu.setText("NVIDIA の GPU が見つかりません。動きますが、本格的な答えが遅くなります。")
             return
         self._gpu.setText(f"このパソコンの GPU: {gpu.name}（VRAM {gpu.total / 1024:.0f} GB）")
-        if choose and self.model == _BIG and gpu.total < _BIG_NEEDS:
+        in_time = self._form.isEnabled()
+        if choose and in_time and self.model == _BIG and gpu.total < _BIG_NEEDS:
             self._model.setCurrentIndex(self._model.findData(_SMALLER))
 
     def put_into(self, place: str) -> None:
@@ -188,7 +189,8 @@ class Preparation(QWidget):
         self._shown_place.setText(place or self._usual)
         self._shown_place.setCursorPosition(0)
         folder = settings.home() / place if place else Config().folders.usual_models
-        warning = install.trouble(folder)
+        chosen = replace(self._config, models_path=place)
+        warning = install.trouble(folder, all_there=not install.missing(chosen))
         # An Ollama that is there already stays where it is.
         ollama = "Ollama、" if place and not services.ollama_program(self._config) else ""
         self._room.setText(
@@ -196,9 +198,7 @@ class Preparation(QWidget):
         )
         self._room.setStyleSheet(f"color: {AMBER if warning else DIM}")
         self._reset.setEnabled(bool(place))
-        size = sum(
-            item.size for item in install.to_carry(self._config, replace(self._config, models_path=place))
-        )
+        size = moving.size_of(install.to_carry(chosen, self._config.models_path))
         self._carried.setText(
             f"前の場所にあるファイル（{size / 1e9:.1f} GB）は、ダウンロードし直さずに移します。"
         )

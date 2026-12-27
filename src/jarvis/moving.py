@@ -21,51 +21,76 @@ _PIECE = 16 * 1024 * 1024
 
 @dataclass(frozen=True)
 class Item:
+    """A file, or a folder whose files are only of use together."""
+
     source: Path
     target: Path
     size: int
     # Whether somebody else needs it where it is.
     shared: bool = False
+    # Whether it has arrived already. Then all that is left to do is to clear away the old one.
+    there: bool = False
 
 
 def items(old: Folders, new: Folders, models: Iterable[str]) -> list[Item]:
-    """Everything that is in the old folders and not in the new ones.
+    """What is in the old folders and belongs into the new ones; nothing if all of it is there.
 
     What makes a set of files complete comes last: should this break off, the
-    setup sees that something is missing, and fetches it.
+    setup sees that something is missing, and goes on.
     """
     found: list[Item] = []
     if old.speech != new.speech:
         for model in SPEECH_MODELS:
-            if model.present(old.speech) and not model.present(new.speech):
-                found.append(Item(old.speech / model.name, new.speech / model.name, model.size))
-    program = old.voicevox / ENGINE
-    if old.voicevox != new.voicevox and program.is_file() and not (new.voicevox / ENGINE).is_file():
-        parts = [file for file in old.voicevox.rglob("*") if file.is_file() and file != program]
-        for file in [*parts, program]:
-            target = new.voicevox / file.relative_to(old.voicevox)
-            found.append(Item(file, target, file.stat().st_size))
+            if model.present(old.speech):
+                there = model.present(new.speech)
+                found.append(Item(old.speech / model.name, new.speech / model.name, model.size, there=there))
+    if old.voicevox != new.voicevox and (old.voicevox / ENGINE).is_file():
+        there = (new.voicevox / ENGINE).is_file()
+        size = 0 if there else sum(file.stat().st_size for file in _files(old.voicevox))
+        found.append(Item(old.voicevox, new.voicevox, size, there=there))
     if (source := old.usual_models) != (target := new.usual_models):
         found += _models(source, target, models)
-    return found
+    return found if size_of(found) else []
+
+
+def size_of(items: Iterable[Item]) -> int:
+    """How much there is to carry."""
+    return sum(item.size for item in items if not item.there)
 
 
 def carry(items: list[Item], *, tidy: bool, on_progress: OnProgress) -> None:
-    """Puts them into the new folders. `tidy`: and takes them out of the old ones."""
-    size, done = sum(item.size for item in items), 0
+    """Puts them into the new folders. `tidy`: and takes them out of the old ones.
+
+    That comes at the very end, so until then the old ones can still be used.
+    """
+    size, done = size_of(items), 0
     for item in items:
+        if item.there:
+            continue
         item.target.parent.mkdir(parents=True, exist_ok=True)
-        if not (tidy and not item.shared and _moved(item)):
-            unfinished = item.target.with_name(f"{item.target.name}.part")
-            for piece in _copied(item.source, unfinished):
-                on_progress(done + piece, size)
-            unfinished.replace(item.target)
-        done += item.size
-        on_progress(done, size)
+        if tidy and not item.shared and _moved(item):
+            done += item.size
+            on_progress(done, size)
+            continue
+        for source in _files(item.source):
+            for piece in _copied(source, item.target / source.relative_to(item.source)):
+                done += piece
+                on_progress(done, size)
     if tidy:
         for item in items:
             if not item.shared:
-                _remove(item.source)
+                # What has another name by now may have left an empty folder.
+                for file in _files(item.source) or [item.source]:
+                    _remove(file)
+
+
+def _files(thing: Path) -> list[Path]:
+    """All that belongs to it. In the folder of the engine, the program comes last."""
+    if not thing.is_dir():
+        return [thing] if thing.exists() else []
+    return sorted(
+        (file for file in thing.rglob("*") if file.is_file()), key=lambda file: file == thing / ENGINE
+    )
 
 
 def _moved(item: Item) -> bool:
@@ -78,14 +103,15 @@ def _moved(item: Item) -> bool:
 
 
 def _copied(source: Path, target: Path) -> Iterator[int]:
-    """Copies a file, and tells how far it is."""
-    done = 0
-    with source.open("rb") as content, target.open("wb") as copy:
+    """Copies a file, and tells how much of it was added. It only gets its name when it is complete."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = target.with_name(f"{target.name}.part")
+    with source.open("rb") as content, unfinished.open("wb") as copy:
         while piece := content.read(_PIECE):
             copy.write(piece)
-            done += len(piece)
-            yield done
-    shutil.copystat(source, target)
+            yield len(piece)
+    shutil.copystat(source, unfinished)
+    unfinished.replace(target)
 
 
 def _remove(file: Path) -> None:
@@ -110,16 +136,17 @@ def _models(old: Path, new: Path, names: Iterable[str]) -> list[Item]:
         part: blobs
         for part in map(_list_of, names)
         if (blobs := lists.pop(part, None))
-        and not (new / part).is_file()
-        and all((old / "blobs" / blob).is_file() for blob in blobs)
+        and all(any((place / "blobs" / blob).is_file() for place in (old, new)) for blob in blobs)
     }
     others = {blob for blobs in lists.values() for blob in blobs or ()}
-    items = [
-        Item(source, new / "blobs" / blob, source.stat().st_size, unclear or blob in others)
-        for blob in dict.fromkeys(blob for blobs in ours.values() for blob in blobs)
-        if not (new / "blobs" / blob).is_file() and (source := old / "blobs" / blob)
+    needed = dict.fromkeys(blob for blobs in ours.values() for blob in blobs)
+    parts = [(Path("blobs", blob), unclear or blob in others) for blob in needed]
+    parts += [(part, False) for part in ours]
+    return [
+        Item(old / part, new / part, (old / part).stat().st_size, shared, there=(new / part).is_file())
+        for part, shared in parts
+        if (old / part).is_file()
     ]
-    return items + [Item(old / part, new / part, (old / part).stat().st_size) for part in ours]
 
 
 def _list_of(name: str) -> Path:

@@ -76,7 +76,9 @@ def test_everything_is_taken_along(old: Folders, new: Folders) -> None:
 
 def test_what_is_complete_comes_last(old: Folders, new: Folders) -> None:
     order = [item.target for item in moving.items(old, new, (SMALL,))]
-    assert order.index(new.voicevox / ENGINE) > order.index(new.voicevox / "engine" / "日本語.dic")
+    # The engine goes as a whole, so that no half of it is ever left.
+    assert [place for place in order if new.voicevox in (place, *place.parents)] == [new.voicevox]
+    assert moving._files(old.voicevox)[-1] == old.voicevox / ENGINE
     assert order[-1] == new.usual_models / SMALL_LIST
 
 

@@ -56,7 +56,12 @@ class Job:
 
     def stop(self) -> None:
         """Ends it before its time. It can still clean up, so it takes a moment."""
-        self._worker.do(lambda: self._task and self._task.cancel())
+        self._worker.do(self._cancel)
+
+    def _cancel(self) -> None:
+        # Not a second time: that would break off the cleaning up.
+        if self._task and not self._task.cancelling():
+            self._task.cancel()
 
     def _begin(self, work: Coroutine[Any, Any, Any]) -> None:
         self._task = asyncio.get_running_loop().create_task(work)

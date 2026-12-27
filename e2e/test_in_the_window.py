@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QProgressBar, QWidget
 from room import clap_twice, murmur, say
 
 from jarvis import config, install, services
@@ -103,29 +103,45 @@ def files(place: config.Folders) -> list[Path]:
 
 
 def test_the_big_files_go_where_the_user_wants(user: User) -> None:
-    if not (place := os.environ.get("JARVIS_MOVE_TO")):
-        pytest.skip("only where it is wanted: with a folder in JARVIS_MOVE_TO")
+    places = [place for place in os.environ.get("JARVIS_MOVE_TO", "").split(os.pathsep) if place]
+    if not places:
+        pytest.skip("only where it is wanted: with folders in JARVIS_MOVE_TO, the first one on another drive")
     window, page = user._window, user._window._page
     before = window._config.folders
     there = len(files(before))
     assert there > 100
     program = services.ollama_program(window._config)
     window.begin(prepare=True)
-    page.put_into(place)
+    page.put_into(places[0])
     page._icon.setChecked(False)
     user.rest(1)
     user.look("the-setup")
+
+    # The user breaks it off on the way.
     page._install.click()
-    user.wait("the setup", lambda: window._job is None, 900)
-    user.look("moved")
-    assert "失敗" not in text_of(page.report)
-    assert not install.missing(window._config)
-    after = window._config.folders
-    assert after.speech.is_relative_to(place) and after.usual_models.is_relative_to(place)
-    assert len(files(after)) >= there
-    assert not files(before)
-    # It is known to Windows where it is, so it stays there, and no second one is fetched.
-    assert services.ollama_program(window._config) == program
+    bars = page.report.findChildren
+    user.wait("the first files", lambda: any(bar.value() > 10 for bar in bars(QProgressBar)), 60)
+    page._stop.click()
+    user.wait("the end of that", lambda: window._job is None, 60)
+    user.look("broken-off")
+    assert "中止しました。" in text_of(page.report)
+    assert page._carried.isVisible()
+    assert len(files(before)) == there
+
+    for number, place in enumerate(places):
+        page.put_into(place)
+        page._install.click()
+        user.wait("the setup", lambda: window._job is None, 900)
+        user.look(f"moved-{number}")
+        assert "失敗" not in text_of(page.report)
+        assert not install.missing(window._config)
+        after = window._config.folders
+        assert after.speech.is_relative_to(place) and after.usual_models.is_relative_to(place)
+        assert len(files(after)) >= there
+        assert not files(before)
+        # It is known to Windows where it is, so it stays there, and no second one is fetched.
+        assert services.ollama_program(window._config) == program
+        before = after
 
 
 def test_a_spoken_conversation(user: User, monkeypatch: pytest.MonkeyPatch) -> None:

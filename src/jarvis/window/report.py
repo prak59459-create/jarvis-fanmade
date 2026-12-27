@@ -108,7 +108,8 @@ class Bar(QFrame):
     def end(self, well: bool) -> None:
         if well:
             self._bar.setValue(1000)
-        self._count.setText("完了" if well else "失敗")
+        # Why it did not go on is said below.
+        self._count.setText("完了" if well else "途中まで")
 
 
 class Telling:
