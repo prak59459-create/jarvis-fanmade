@@ -12,7 +12,8 @@ from . import downloads
 from .config import Config, MicConfig
 from .core import name
 from .core.name import NAME
-from .doctor import Finding, show, sound
+from .doctor import sound
+from .tell import Finding, OnTerminal, Teller
 from .voice.reference import Reference
 from .voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, AudioError, Highpass, Samples, loudness
 from .voice.stt import ReazonSpeech, Transcript
@@ -28,36 +29,37 @@ _DEAD = 10.0
 _SILENT = -90.0
 _NOISY = -45.0
 _LOUD_ENOUGH = 12.0
-_SETUP = "setup.bat を実行してください。"
+_SETUP = "「準備と点検」（setup.bat）で作ってください。"
 
 
-async def try_out(config: Config) -> bool:
+async def try_out(config: Config, tell: Teller | None = None) -> bool:
     """Goes through it step by step; True if everything works."""
-    findings = sound(config)
-    show(findings)
-    if not all(f.ok for f in findings) or downloads.missing_speech_models():
+    tell = tell or OnTerminal()
+    findings, speech = sound(config), config.folders.speech
+    tell.show(findings)
+    if not all(f.ok for f in findings) or downloads.missing_speech_models(speech):
         return False
     from .voice.audio import Loudspeaker, Microphone
 
     own_voice = Reference()
-    microphone = Microphone(config.mic.device, lambda text: print(f"[!] {text}", flush=True), own_voice)
+    microphone = Microphone(config.mic.device, lambda text: tell.say(f"[!] {text}"), own_voice)
     loudspeaker = Loudspeaker(config.voice.device, own_voice)
-    stt = await asyncio.to_thread(ReazonSpeech, downloads.folder(), config.mic.threads)
-    vad = SileroVad(downloads.VAD.path, config.mic.sensitivity)
+    stt = await asyncio.to_thread(ReazonSpeech, speech, config.mic.threads)
+    vad = SileroVad(speech / downloads.VAD.name, config.mic.sensitivity)
     try:
         async with aclosing(microphone.frames()) as frames:
-            trial = Trial(config.mic, frames, stt.transcribe, vad)
+            trial = Trial(config.mic, frames, stt.transcribe, vad, tell)
             for step in (trial.silence, trial.name, trial.claps):
                 findings.append(await step())
-                show(findings[-1:])
+                tell.show(findings[-1:])
                 if trial.deaf:
                     return False
             findings.append(await trial.own_voice(loudspeaker.play, own_voice.move))
-            show(findings[-1:])
+            tell.show(findings[-1:])
     finally:
         loudspeaker.close()
     well = all(f.ok for f in findings if f.needed)
-    print(f"\n{'よく聞こえています。' if well else '→ のところを直して、もう一度試してください。'}")
+    tell.say(f"\n{'よく聞こえています。' if well else '→ のところを直して、もう一度試してください。'}")
     return well
 
 
@@ -70,7 +72,9 @@ class Trial:
         frames: AsyncGenerator[tuple[Samples, Samples]],
         transcribe: Callable[[Samples], Transcript],
         is_speech: Callable[[Samples], bool],
+        tell: Teller,
     ) -> None:
+        self._tell = tell
         self._config = config
         self._frames = frames
         self._transcribe = transcribe
@@ -80,7 +84,7 @@ class Trial:
         self.deaf = False
 
     async def silence(self) -> Finding:
-        _ask("3 秒間、静かにしていてください")
+        self._tell.ask("3 秒間、静かにしていてください")
         levels = [self._level(near) async for near, _ in self._listen(3)]
         self._quiet = max(_SILENT, statistics.median(levels))
         return Finding(
@@ -91,7 +95,7 @@ class Trial:
         )
 
     async def name(self) -> Finding:
-        _ask(f"いつもの場所から「{NAME}」と {_TIMES} 回、間をあけて呼んでください")
+        self._tell.ask(f"いつもの場所から「{NAME}」と {_TIMES} 回、間をあけて呼んでください")
         ears = Endpointer(self._is_speech, end_silence=self._config.end_silence)
         levels: list[float] = []
         self.deaf = True
@@ -112,7 +116,7 @@ class Trial:
             text = (await asyncio.to_thread(self._transcribe, signal.sound)).text
             pieces = [signal.sound[at : at + MIC_BLOCK] for at in range(0, len(signal.sound), MIC_BLOCK)]
             level = float(np.quantile([self._level(piece) for piece in pieces], 0.8))
-            print(f"     「{text}」 {level:.0f} dB", flush=True)
+            self._tell.say(f"     「{text}」 {level:.0f} dB")
             if name.request(text) is not None:
                 levels.append(level)
                 if len(levels) == _TIMES:
@@ -131,14 +135,14 @@ class Trial:
 
         what = "拍手"
         if not self._config.claps:
-            return Finding(what, False, "config.toml でオフになっています", needed=False)
-        _ask(f"手を 2 回続けてたたいてください。これを {_TIMES} 回お願いします")
+            return Finding(what, False, "設定でオフになっています", needed=False)
+        self._tell.ask(f"手を 2 回続けてたたいてください。これを {_TIMES} 回お願いします")
         detector = ClapDetector(self._config.clap_level)
         count = 0
         async for near, _ in self._listen(_PATIENCE):
             if detector.feed(near):
                 count += 1
-                print(f"     {count} 回目", flush=True)
+                self._tell.say(f"     {count} 回目")
                 if count == _TIMES:
                     break
         return Finding(
@@ -163,7 +167,7 @@ class Trial:
         if not files:
             return Finding(what, False, "声のデータがまだありません", _SETUP, needed=False)
         voice = np.concatenate([read_wav(file.read_bytes()) for file in files[-6:]])
-        _ask("JARVIS の声を流します。静かにしていてください")
+        self._tell.ask("JARVIS の声を流します。静かにしていてください")
         echo = EchoCanceller(on_late)
         levels: list[float] = []
         mistaken: list[bool] = []
@@ -203,7 +207,3 @@ class Trial:
 
     def _level(self, block: Samples) -> float:
         return loudness(self._highpass(block))
-
-
-def _ask(what: str) -> None:
-    print(f"\n{what}…", flush=True)

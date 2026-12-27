@@ -122,16 +122,34 @@ class Voicevox:
         return answer
 
 
+async def voices(http: httpx.AsyncClient) -> dict[str, dict[str, int]]:
+    """Everybody who can speak, and the number of each of their styles."""
+    try:
+        answer = await http.get("/speakers", timeout=10)
+        answer.raise_for_status()
+        return _styles(answer.json())
+    except (httpx.HTTPError, ValueError) as error:
+        raise VoiceError(f"/speakers: {type(error).__name__}: {error}") from error
+
+
+def _styles(speakers: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    # Styles for singing are listed too, but can't read text.
+    return {
+        speaker["name"]: {
+            s["name"]: int(s["id"]) for s in speaker["styles"] if "talk" in s.get("type", "talk")
+        }
+        for speaker in speakers
+    }
+
+
 def _find_style(speakers: list[dict[str, Any]], config: VoiceConfig) -> int:
-    for speaker in speakers:
-        if speaker["name"] == config.speaker:
-            # Styles for singing are listed too, but can't read text.
-            styles = {s["name"]: int(s["id"]) for s in speaker["styles"] if "talk" in s.get("type", "talk")}
-            if config.style in styles:
-                return styles[config.style]
-            raise VoiceError(f"{config.speaker} に「{config.style}」はありません（{'、'.join(styles)}）")
-    names = "、".join(s["name"] for s in speakers)
-    raise VoiceError(f"「{config.speaker}」という声はありません（{names}）")
+    known = _styles(speakers)
+    if config.speaker not in known:
+        raise VoiceError(f"「{config.speaker}」という声はありません（{'、'.join(known)}）")
+    styles = known[config.speaker]
+    if config.style not in styles:
+        raise VoiceError(f"{config.speaker} に「{config.style}」はありません（{'、'.join(styles)}）")
+    return styles[config.style]
 
 
 def read_wav(file: bytes) -> Samples:

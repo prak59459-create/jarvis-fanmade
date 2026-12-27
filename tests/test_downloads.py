@@ -1,4 +1,5 @@
 import hashlib
+import os
 import zipfile
 from pathlib import Path
 
@@ -17,46 +18,34 @@ def described(stub: StubServer, content: bytes = CONTENT) -> Download:
 
 async def test_fetch(stub: StubServer, home: Path) -> None:
     stub.routes["GET /files/model.onnx"] = lambda query: CONTENT
-    download = described(stub)
-    assert not download.present
+    download, folder = described(stub), home / "models"
+    assert not download.present(folder)
     seen: list[tuple[int, int]] = []
-    await fetch(download, lambda done, size: seen.append((done, size)))
-    assert download.present
-    assert download.path == home / "data" / "models" / "model.onnx"
-    assert download.path.read_bytes() == CONTENT
+    await fetch(download, folder, lambda done, size: seen.append((done, size)))
+    assert download.present(folder)
+    assert (folder / "model.onnx").read_bytes() == CONTENT
     assert seen[-1] == (len(CONTENT), len(CONTENT))
 
 
-async def test_a_wrong_file_is_not_kept(stub: StubServer) -> None:
+async def test_a_wrong_file_is_not_kept(stub: StubServer, tmp_path: Path) -> None:
     stub.routes["GET /files/model.onnx"] = lambda query: CONTENT[::-1]
-    download = described(stub)
     with pytest.raises(DownloadFailed, match="正しくありません"):
-        await fetch(download)
-    assert not download.present
-    assert list(downloads.folder().iterdir()) == []
+        await fetch(described(stub), tmp_path)
+    assert os.listdir(tmp_path) == []
 
 
-async def test_a_missing_file(stub: StubServer) -> None:
+async def test_a_missing_file(stub: StubServer, tmp_path: Path) -> None:
     with pytest.raises(DownloadFailed, match="404"):
-        await fetch(described(stub))
+        await fetch(described(stub), tmp_path)
 
 
-async def test_goes_on_where_it_stopped(stub: StubServer) -> None:
-    download = described(stub)
-    downloads.folder().mkdir(parents=True)
-    download.path.with_name("model.onnx.part").write_bytes(CONTENT[:1000])
-    stub.routes["GET /files/model.onnx"] = lambda query: (206, CONTENT[1000:])
-    await fetch(download)
-    assert download.path.read_bytes() == CONTENT
-
-
-async def test_starts_again_when_the_server_can_not_go_on(stub: StubServer) -> None:
-    download = described(stub)
-    downloads.folder().mkdir(parents=True)
-    download.path.with_name("model.onnx.part").write_bytes(CONTENT[:1000])
-    stub.routes["GET /files/model.onnx"] = lambda query: CONTENT
-    await fetch(download)
-    assert download.path.read_bytes() == CONTENT
+@pytest.mark.parametrize("answer", [(206, CONTENT[1000:]), CONTENT])
+async def test_goes_on_where_it_stopped(stub: StubServer, tmp_path: Path, answer: object) -> None:
+    """Or from the beginning, if the server can't go on."""
+    (tmp_path / "model.onnx.part").write_bytes(CONTENT[:1000])
+    stub.routes["GET /files/model.onnx"] = lambda query: answer
+    await fetch(described(stub), tmp_path)
+    assert (tmp_path / "model.onnx").read_bytes() == CONTENT
 
 
 def test_unpack_replaces_what_was_there(tmp_path: Path) -> None:
@@ -71,9 +60,8 @@ def test_unpack_replaces_what_was_there(tmp_path: Path) -> None:
     assert not archive.exists()
 
 
-def test_what_is_missing(home: Path) -> None:
-    assert downloads.missing_speech_models() == list(downloads.SPEECH_MODELS)
-    downloads.folder().mkdir(parents=True)
-    with downloads.VAD.path.open("wb") as file:
+def test_what_is_missing(tmp_path: Path) -> None:
+    assert downloads.missing_speech_models(tmp_path) == list(downloads.SPEECH_MODELS)
+    with (tmp_path / downloads.VAD.name).open("wb") as file:
         file.truncate(downloads.VAD.size)
-    assert downloads.VAD not in downloads.missing_speech_models()
+    assert downloads.VAD not in downloads.missing_speech_models(tmp_path)

@@ -101,7 +101,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
         env=environment,
     )
     assert done.returncode == 0
-    assert "[!] Ollama が入っていません。setup.bat を実行してください。" in done.stdout
+    assert "[!] Ollama が入っていません。「準備と点検」（setup.bat）で入れてください。" in done.stdout
     assert "JARVIS  おはようございます。" in done.stdout
     # Nothing was started, so nothing may be promised.
     assert "計算します。" not in done.stdout
@@ -182,7 +182,7 @@ async def test_services_that_are_there_are_used(
     assert lines.index("JARVIS（Groq）  晴れです。") > asked
     assert "        出典: 天気の例  https://example.com/" in lines
     assert any(line.startswith("今日クラウドの AI に送った回数: Groq 1 回、Gemini 0 回") for line in lines)
-    assert "[!] Gemini を使うには、jarvis.bat key gemini でAPIキーを登録してください。" in lines
+    assert "[!] Gemini を使うには、設定の「クラウド」でAPIキーを登録してください。" in lines
     assert lines.count("最初に答えるのは: Groq") == 2
     assert "切り替えるには /model と名前を入力します（local, cloud, groq、または Ollama のモデル名）" in lines
 
@@ -195,7 +195,7 @@ async def test_another_model_on_the_gpu(
         monkeypatch, capsys, cloud, "/model absent", "/model big", "/model other", "17かける23は？"
     )
     assert (
-        "[!] absent は入っていません。config.toml の [expert] model に書いて setup.bat を実行してください。"
+        "[!] absent は入っていません。設定の「AI」で選んで、「準備と点検」（setup.bat）で入れてください。"
         in lines
     )
     assert "big をもう使っています。" in lines

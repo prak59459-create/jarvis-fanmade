@@ -1,9 +1,13 @@
-"""`jarvis setup`: fetches whatever is missing. It can be run again at any time."""
+"""The setup: fetches whatever is missing. It can be run again at any time."""
 
+import asyncio
+import os
+import re
 import shutil
+import subprocess
 import sys
-import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from . import config as settings
 from . import downloads, services, team
@@ -13,103 +17,126 @@ from .core.model import ModelError
 from .core.ollama import client
 from .doctor import doctor
 from .downloads import DownloadFailed
+from .tell import OnProgress, OnTerminal, Teller
 from .voice.tts import VoiceError, Voicevox
 
 # The first start takes much longer than any other: Windows checks every new file for viruses.
 _FIRST_START = 180.0
+# The official installer. It fetches the program and checks who has signed it.
+_OLLAMA = "https://ollama.com/install.ps1"
+_PERCENT = re.compile(rb"([\d.]+)%")
 
 
-async def install(config: Config) -> bool:
-    _write_config()
-    steps: list[tuple[str, Callable[[Config], Awaitable[None]]]] = [
+def missing(config: Config) -> bool:
+    """Whether the setup has something to do, as far as that shows without starting anything."""
+    programs = services.ollama_program(config), services.voicevox_program(config)
+    return not all(programs) or bool(downloads.missing_speech_models(config.folders.speech))
+
+
+async def install(config: Config, tell: Teller | None = None) -> bool:
+    tell = tell or OnTerminal()
+    if (file := write_config()) is not None:
+        tell.say(f"設定ファイルを作りました: {file}")
+    steps: list[tuple[str, Callable[[Config, Teller], Awaitable[None]]]] = [
         ("音声認識のモデル", _speech_models),
+        ("Ollama（AI モデルの実行）", _ollama),
         ("AI のモデル", _language_models),
         ("声（VOICEVOX）", _voice),
     ]
     for number, (what, step) in enumerate(steps, 1):
-        print(f"\n[{number}/{len(steps)}] {what}", flush=True)
+        tell.step(number, len(steps), what)
         try:
-            await step(config)
+            await step(config, tell)
         except (DownloadFailed, ModelError, VoiceError, OSError) as error:
-            print(f"  失敗しました: {error}", flush=True)
-    print("\n確認", flush=True)
-    return await doctor(config)
+            tell.say(f"  失敗しました: {error}")
+    tell.say("\n確認")
+    return await doctor(config, tell)
 
 
-def _write_config() -> None:
+def write_config() -> Path | None:
+    """Gives the user a file with all settings to change; None if there is one."""
     file = settings.home() / "config.toml"
     example = settings.home() / "config.example.toml"
-    if not file.exists() and example.exists():
-        shutil.copyfile(example, file)
-        print(f"設定ファイルを作りました: {file}")
+    if file.exists() or not example.exists():
+        return None
+    shutil.copyfile(example, file)
+    return file
 
 
-async def _speech_models(config: Config) -> None:
-    for download in downloads.missing_speech_models():
-        with ProgressLine(download.name) as progress:
-            await downloads.fetch(download, progress)
+async def _speech_models(config: Config, tell: Teller) -> None:
+    folder = config.folders.speech
+    for download in downloads.missing_speech_models(folder):
+        with tell.progress(download.name) as progress:
+            await downloads.fetch(download, folder, progress)
 
 
-async def _language_models(config: Config) -> None:
+async def _ollama(config: Config, tell: Teller) -> None:
+    if program := services.ollama_program(config):
+        tell.say(f"  入っています: {program}")
+        return
+    if sys.platform != "win32":
+        raise DownloadFailed("https://ollama.com/download から入れてください。")
+    with tell.progress("Ollama", "%") as progress:
+        await _run_installer(_OLLAMA, config, progress)
+    if not services.ollama_program(config):
+        raise DownloadFailed(
+            "Ollama を入れられませんでした。https://ollama.com/download から入れてください。"
+        )
+
+
+async def _run_installer(script: str, config: Config, on_progress: OnProgress) -> None:
+    environment = {**os.environ}
+    if folder := config.folders.ollama:
+        environment["OLLAMA_INSTALL_DIR"] = str(folder)
+    process = await asyncio.create_subprocess_exec(
+        *("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"irm {script} | iex"),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=environment,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert process.stdout
+    said = b""
+    try:
+        while piece := await process.stdout.read(4096):
+            said = (said + piece)[-2000:]
+            if percent := _PERCENT.findall(said):
+                on_progress(round(float(percent[-1])), 100)
+        if await process.wait():
+            raise DownloadFailed(said.decode(errors="replace").strip()[-500:])
+    finally:
+        if process.returncode is None:
+            process.kill()
+
+
+async def _language_models(config: Config, tell: Teller) -> None:
     async with client(config.ollama_url) as http:
-        server = services.ollama(http)
+        server = services.ollama(http, config)
         try:
             if not await server.ensure(_FIRST_START):
                 raise ModelError("Ollama が起動しません。https://ollama.com/download から入れてください。")
             for _, model in team.models(http, config).all:
-                with ProgressLine(model.name) as progress:
+                with tell.progress(model.name) as progress:
                     await model.pull(progress)
         finally:
             server.close()
 
 
-async def _voice(config: Config) -> None:
+async def _voice(config: Config, tell: Teller) -> None:
     async with client(config.voice.url) as http:
-        engine = services.voicevox(http, config.voice.engine_path)
+        engine = services.voicevox(http, config)
         if not engine.command and not await engine.version():
-            with ProgressLine("VOICEVOX エンジン") as progress:
-                await downloads.fetch_voicevox(progress)
-            engine = services.voicevox(http, config.voice.engine_path)
+            with tell.progress("VOICEVOX エンジン") as progress:
+                await downloads.fetch_voicevox(config.folders.voicevox, progress)
+            engine = services.voicevox(http, config)
         try:
             if not await engine.ensure(_FIRST_START):
                 raise VoiceError("VOICEVOX が起動しません。")
             voice = Voicevox(http, config.voice, settings.home() / "data" / "voice")
             await voice.prepare()
             phrases = instant.fixed_phrases()
-            with ProgressLine("よく使う返事の声", "個") as progress:
+            with tell.progress("よく使う返事の声", "個") as progress:
                 await voice.preload(phrases, lambda made: progress(made, len(phrases)))
         finally:
             engine.close()
-
-
-class ProgressLine:
-    """One line on the screen that is written over as the work goes on."""
-
-    def __init__(self, what: str, unit: str = "MB") -> None:
-        self._what = what
-        self._unit = unit
-        self._shown = 0.0
-        self._line = ""
-
-    def __enter__(self) -> "ProgressLine":
-        self._write(f"  {self._what} …")
-        return self
-
-    def __call__(self, done: int, size: int) -> None:
-        now = time.monotonic()
-        if now - self._shown < 0.5 and done < size:
-            return
-        self._shown = now
-        if self._unit == "MB":
-            done, size = round(done / 1e6), round(size / 1e6)
-        self._write(f"  {self._what} … {done:,} / {size:,} {self._unit}")
-
-    def __exit__(self, kind: object, error: object, trace: object) -> None:
-        self._write(f"  {self._what} … {'失敗' if error else '完了'}")
-        print(flush=True)
-
-    def _write(self, line: str) -> None:
-        # In a file each state would become a line of its own, so only the last one is written there.
-        if sys.stdout.isatty() or line.endswith(("完了", "失敗")):
-            print(f"\r{line.ljust(len(self._line))}", end="", flush=True)
-        self._line = line

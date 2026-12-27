@@ -1,6 +1,4 @@
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -17,9 +15,18 @@ def test_only_one_jarvis(tmp_path: Path) -> None:
     only_one(tmp_path / "data").close()
 
 
-def test_the_command_survives_blanks_in_the_path() -> None:
-    folder = Path("C:/Users/山田 太郎/jarvis (1)")
-    assert autostart.command(folder).endswith(f'cmd.exe /c ""{folder / "jarvis.bat"}" --standby"')
+def test_whose_command_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = Path("C:/Users/山田 太郎/jarvis")
+    # What earlier versions have put there still works, and is just as good.
+    batch = f'cmd.exe /c start "JARVIS" /min cmd.exe /c ""{folder / "jarvis.bat"}" --standby"'
+    for command, ours in (
+        (autostart.command(folder), True),
+        (batch, True),
+        (autostart.command(folder.with_name("jarvis 2")), False),
+        ("", False),
+    ):
+        monkeypatch.setattr(autostart, "current", lambda command=command: command)
+        assert autostart.is_on(folder) is ours
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows has a registry")
@@ -28,25 +35,14 @@ def test_start_with_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert autostart.current() == ""
     with pytest.raises(NotPossible):
         autostart.switch_on(tmp_path)
-    (tmp_path / "jarvis.bat").touch()
+    program = autostart.program(tmp_path)
+    program.parent.mkdir(parents=True)
+    program.touch()
     autostart.switch_on(tmp_path)
-    assert str(tmp_path / "jarvis.bat") in autostart.current()
+    assert autostart.current() == f'"{program}" --standby'
     autostart.switch_off()
     autostart.switch_off()
     assert autostart.current() == ""
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has batch files")
-def test_what_windows_runs(tmp_path: Path) -> None:
-    folder = tmp_path / "jarvis (1)"
-    folder.mkdir()
-    (folder / "jarvis.bat").write_text('@echo %1> "%~dp0started.txt"\n')
-    subprocess.run(autostart.command(folder), check=True)
-    started = folder / "started.txt"
-    ends = time.monotonic() + 20
-    while time.monotonic() < ends and not (started.exists() and started.read_text()):
-        time.sleep(0.1)
-    assert started.read_text().strip() == "--standby"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows can do it")

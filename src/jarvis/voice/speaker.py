@@ -82,10 +82,17 @@ class SpokenReply:
 class Speaker:
     """The mouth of JARVIS: one reply after another, urgent ones first."""
 
-    def __init__(self, voice: Voice, player: Player, on_trouble: Callable[[Exception], None]) -> None:
+    def __init__(
+        self,
+        voice: Voice,
+        player: Player,
+        on_trouble: Callable[[Exception], None],
+        on_talking: Callable[[bool], None] = lambda now: None,
+    ) -> None:
         self._voice = voice
         self._player = player
         self._on_trouble = on_trouble
+        self._on_talking = on_talking
         self._urgent: deque[SpokenReply] = deque()
         self._waiting: deque[SpokenReply] = deque()
         self._current: SpokenReply | None = None
@@ -121,8 +128,10 @@ class Speaker:
         """Whether there is nothing being read and nothing waiting."""
         return not (self._current or self._urgent or self._waiting)
 
-    def open(self, *, urgent: bool, on_start: Callable[[], None] = lambda: None) -> SpokenReply:
-        reply = SpokenReply(self._voice, on_start, self._on_trouble)
+    def open(
+        self, *, urgent: bool, on_start: Callable[[], None] = lambda: None, voice: Voice | None = None
+    ) -> SpokenReply:
+        reply = SpokenReply(voice or self._voice, on_start, self._on_trouble)
         (self._urgent if urgent else self._waiting).append(reply)
         self._news.set()
         return reply
@@ -158,6 +167,7 @@ class Speaker:
                 await self._read(self._current)
             finally:
                 self._current = None
+                self._on_talking(False)
 
     async def _next(self) -> SpokenReply:
         while True:
@@ -175,6 +185,7 @@ class Speaker:
             if not begun:
                 begun = True
                 reply.on_start()
+                self._on_talking(True)
             self._sounding = True
             self._said.append((text, math.inf))
             try:

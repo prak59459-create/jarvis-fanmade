@@ -82,7 +82,7 @@ def a_room() -> Iterator[None]:
 async def engine() -> AsyncIterator[None]:
     """VOICEVOX, where no JARVIS has started it: the voice of the user is made by it too."""
     async with client(SETTINGS.voice.url) as http:
-        server = services.voicevox(http, SETTINGS.voice.engine_path)
+        server = services.voicevox(http, SETTINGS)
         assert await server.ensure()
         yield
         server.close()

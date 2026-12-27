@@ -1,8 +1,12 @@
 """Settings: the defaults below, changed by config.toml."""
 
+import json
 import os
+import re
 import tomllib
-from dataclasses import dataclass, field, fields
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields, replace
+from functools import reduce
 from pathlib import Path
 from typing import Any, get_type_hints
 
@@ -81,13 +85,41 @@ class MicConfig:
 
 
 @dataclass(frozen=True)
+class Folders:
+    """Where the big files are: the models, and the programs that run them."""
+
+    speech: Path
+    voicevox: Path
+    # None: wherever Ollama itself puts them. Its app, if there is one, then uses the same models.
+    models: Path | None = None
+    ollama: Path | None = None
+
+    @property
+    def usual_models(self) -> Path:
+        """Where the models of Ollama are in any case."""
+        chosen = os.environ.get("OLLAMA_MODELS")
+        return self.models or Path(chosen or Path.home() / ".ollama" / "models")
+
+
+@dataclass(frozen=True)
 class Config:
     ollama_url: str = "http://127.0.0.1:11435"
+    models_path: str = ""
     quick: QuickConfig = field(default_factory=QuickConfig)
     expert: ExpertConfig = field(default_factory=ExpertConfig)
     cloud: CloudConfig = field(default_factory=CloudConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     mic: MicConfig = field(default_factory=MicConfig)
+
+    @property
+    def folders(self) -> Folders:
+        if not self.models_path:
+            data = home() / "data"
+            return Folders(data / "models", data / "voicevox_engine")
+        place = home() / self.models_path
+        # The user may have named the folder in which their Ollama has models already.
+        models = place if (place / "manifests").is_dir() else place / "ollama"
+        return Folders(place / "speech", place / "voicevox_engine", models, place / "ollama_program")
 
 
 def home() -> Path:
@@ -104,14 +136,107 @@ def load(path: Path | None = None) -> Config:
         if path:
             raise ConfigError(f"設定ファイルがありません: {path}")
         return Config()
+    return _parse(_text_of(file))
+
+
+def change(values: Mapping[str, object]) -> Config:
+    """Writes new values into config.toml, and gives the settings that come of it.
+
+    They are named like "voice.speed". The rest of the file, with all its
+    comments, stays as it is; what is as usual again becomes a comment.
+    Raises ConfigError, and changes nothing, if that is not possible.
+    """
+    file = home() / "config.toml"
+    text = before = _text_of(file) if file.exists() else ""
+    usual = Config()
+    for name, value in values.items():
+        text = _with(text, name, value, usual=value == value_of(usual, name))
+    try:
+        after = _parse(text)
+    except ConfigError as error:
+        if "読めません" in str(error):
+            raise ConfigError("config.toml を書き換えられません。ファイルを直接直してください。") from error
+        raise
+    if after != _changed(_parse(before), values):
+        raise ConfigError("config.toml を書き換えられません。ファイルを直接直してください。")
+    unfinished = file.with_suffix(".part")
+    unfinished.write_text(text, encoding="utf-8", newline="")
+    unfinished.replace(file)
+    return after
+
+
+def value_of(config: Config, name: str) -> object:
+    """A setting by its name, such as "voice.speed"."""
+    return reduce(getattr, name.split("."), config)
+
+
+def _changed(config: Config, values: Mapping[str, Any]) -> Config:
+    for name, value in values.items():
+        section, _, key = name.rpartition(".")
+        changed = (
+            {key: value} if not section else {section: replace(getattr(config, section), **{key: value})}
+        )
+        config = replace(config, **changed)
+    return config
+
+
+def _text_of(file: Path) -> str:
     try:
         # utf-8-sig: Windows Notepad can put a byte order mark in front.
-        values = tomllib.loads(file.read_text(encoding="utf-8-sig"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        with file.open(encoding="utf-8-sig", newline="") as content:
+            return content.read()
+    except UnicodeDecodeError as error:
         raise ConfigError(f"{file.name} を読めません: {error}") from error
+
+
+def _parse(text: str) -> Config:
+    try:
+        # Python wants its line ends in the short form.
+        values = tomllib.loads(text.replace("\r\n", "\n"))
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"config.toml を読めません: {error}") from error
     config = _build(Config, values, "")
     _check(config)
     return config
+
+
+_HEADING = re.compile(r"\s*\[([^\[\]]+)\]")
+
+
+def _with(text: str, name: str, value: object, *, usual: bool) -> str:
+    """The file with another value in it, in the place where the setting is explained."""
+    section, _, key = name.rpartition(".")
+    end_of_line = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    headings = {at: found[1].strip() for at, line in enumerate(lines) if (found := _HEADING.match(line))}
+    begins = [at + 1 for at, heading in headings.items() if heading == section] if section else [0]
+    if not begins:
+        lines += ["", f"[{section}]"]
+        begins = [len(lines)]
+    ends = min((at for at in headings if at >= begins[0]), default=len(lines))
+    new = f"{'# ' if usual else ''}{key} = {_written(value)}"
+    for mark in (rf"\s*{key}\s*=", rf"#\s*{key}\s*="):
+        for at in range(begins[0], ends):
+            if re.match(mark, lines[at]):
+                lines[at] = new
+                return end_of_line.join(lines) + end_of_line
+    lines.insert(begins[0], new)
+    return end_of_line.join(lines) + end_of_line
+
+
+def _written(value: object) -> str:
+    match value:
+        case bool():
+            return "true" if value else "false"
+        case str() if "\\" in value and "'" not in value:
+            # In these quotes a Windows path stays readable.
+            return f"'{value}'"
+        case str():
+            return json.dumps(value, ensure_ascii=False)
+        case tuple():
+            return f"[{', '.join(map(_written, value))}]"
+        case _:
+            return str(value)
 
 
 def _build[T](cls: type[T], values: dict[str, Any], where: str) -> T:
