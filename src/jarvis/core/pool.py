@@ -21,12 +21,11 @@ from .cloud import (
     KeyRefused,
     LimitReached,
     Provider,
-    TooLong,
     WebPage,
     models_of,
 )
 from .expert import HERE, Assignment, Expert, LocalExpert, in_time, longest
-from .model import Message, ModelError, ModelMissing
+from .model import Message, ModelError, ModelMissing, TooLong
 from .router import Job, Route
 from .usage import Usage
 

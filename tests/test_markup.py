@@ -52,6 +52,11 @@ def test_nothing_is_loaded_and_nothing_else_is_a_link(written: str) -> None:
         assert link.startswith("https://example.com/")
 
 
+def test_what_was_typed_keeps_its_blanks() -> None:
+    typed = "説明して\n\nfor n in range(3):\n    print(n  < 2)\n**x**"
+    assert shown(markup.plain(typed)) == typed
+
+
 def test_links() -> None:
     made = markup.rich("[天気](https://example.com/a?b=1&c=2)と https://example.org/x。")
     assert 'href="https://example.com/a?b=1&amp;c=2"' in made

@@ -56,8 +56,8 @@ def rich(text: str) -> str:
 
 
 def plain(text: str) -> str:
-    """Any text just as it is, line by line."""
-    return "".join(_paragraph(html.escape(line) or "&nbsp;") for line in text.split("\n"))
+    """Any text just as it is, line by line, with its blanks."""
+    return f'<p style="margin: 2px 0; white-space: pre-wrap">{html.escape(text)}</p>'
 
 
 def advice(text: str, setup: str = f'<a href="{SETUP}">「準備と点検」</a>') -> str:

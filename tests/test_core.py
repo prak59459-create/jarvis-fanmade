@@ -26,7 +26,7 @@ from jarvis.core.events import (
     StateChanged,
 )
 from jarvis.core.expert import LocalExpert
-from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable
+from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
 from jarvis.core.router import Job
@@ -248,6 +248,7 @@ async def test_nothing_is_promised_when_the_expert_is_not_there(table: Table) ->
     [
         (ModelMissing("no such model"), instant.EXPERT_MISSING),
         (ModelError("out of memory"), instant.EXPERT_FAILED),
+        (TooLong("400 request (10829 tokens) exceeds"), instant.TOO_LONG),
         (ValueError("a mistake in the program"), instant.EXPERT_FAILED),
     ],
 )

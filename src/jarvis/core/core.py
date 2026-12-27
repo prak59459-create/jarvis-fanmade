@@ -32,7 +32,7 @@ from .events import (
 )
 from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
 from .instant import Action, Instant, Work
-from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 from .pool import Pool
 from .quick import QuickAI
 from .router import Job, Route, Switch
@@ -396,6 +396,9 @@ class Core:
             case ModelTooSlow():
                 said = instant.EXPERT_TOO_SLOW
                 problem = ""
+            case TooLong():
+                said = instant.TOO_LONG
+                problem = "いくつかに分けて送ってください。設定の「AI」で、一度に読める長さも変えられます。"
             case _:
                 said = instant.EXPERT_FAILED
         if problem:

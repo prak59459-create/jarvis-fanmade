@@ -1,13 +1,17 @@
 """Talks to Ollama, which runs both models: the quick one on the CPU, the expert on the GPU."""
 
 import json
+import re
 from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-from .model import Message, ModelError, ModelMissing, ModelUnreachable
+from .model import Message, ModelError, ModelMissing, ModelUnreachable, TooLong
+
+# What it says about a question that does not fit in differs from model to model.
+_TOO_LONG = re.compile(r"exceed\w* .*\bcontext\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -199,6 +203,8 @@ class OllamaModel:
             reason = body.decode(errors="replace")[:200]
         if status == 404:
             return ModelMissing(f"{self.name}: {reason}")
+        if _TOO_LONG.search(str(reason)):
+            return TooLong(f"{self.name}: {reason}")
         return ModelError(f"{self.name}: {status} {reason}")
 
 

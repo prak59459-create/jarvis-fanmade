@@ -18,14 +18,13 @@ from jarvis.core.cloud import (
     LimitReached,
     NoMoney,
     Provider,
-    TooLong,
     WebPage,
     check_key,
     internet,
     models_of,
     plainly,
 )
-from jarvis.core.model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable
+from jarvis.core.model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 
 ASKED = [{"role": "user", "content": "こんにちは"}]
 CHAT = "POST /chat/completions"

@@ -54,6 +54,7 @@ EXPERT_UNREACHABLE = "すみません。考えるためのモデルにつなが�
 EXPERT_MISSING = "すみません。考えるためのモデルが、まだ入っていません。"
 EXPERT_TOO_SLOW = "すみません。時間がかかりすぎたので、中止しました。"
 EXPERT_FAILED = "すみません。うまく答えを作れませんでした。"
+TOO_LONG = "すみません。長すぎて、一度に読めませんでした。"
 
 # Everything that leaves the computer to be thought about is asked for first.
 _MAY_I_ASK = "手元のモデルでは答えられませんでした。{}に聞いてもよろしいですか。"
@@ -372,7 +373,7 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         CODE_ON_SCREEN,
         CUT_SHORT,
     ]
-    phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED]
+    phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED, TOO_LONG]
     phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
     phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
     phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]
