@@ -19,6 +19,9 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 
+# What starts the VOICEVOX engine
+ENGINE = "run.exe" if sys.platform == "win32" else "run"
+
 # Only a server on this computer can be started from here.
 _HERE = ("127.0.0.1", "localhost", "::1")
 
@@ -171,7 +174,7 @@ def voicevox_program(config: Config) -> str | None:
     if chosen := config.voice.engine_path:
         return _first([Path(chosen)])
     places = [
-        config.folders.voicevox / ("run.exe" if sys.platform == "win32" else "run"),
+        config.folders.voicevox / ENGINE,
         # The VOICEVOX app brings the same engine along.
         _local("Programs/VOICEVOX/vv-engine/run.exe"),
         Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "VOICEVOX/vv-engine/run.exe",

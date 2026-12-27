@@ -49,6 +49,16 @@ def client(url: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=url, trust_env=False, timeout=httpx.Timeout(None, connect=2.0))
 
 
+async def installed(http: httpx.AsyncClient) -> list[str]:
+    """The names of all the models that this Ollama has."""
+    try:
+        answer = await http.get("/api/tags", timeout=5)
+        answer.raise_for_status()
+        return [str(model["name"]) for model in answer.json()["models"]]
+    except (httpx.HTTPError, ValueError, KeyError) as error:
+        raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
+
+
 # These could think, but take hundreds of words for every sum, most of them about how to put the answer.
 _LONG_THINKERS = ("gemma4",)
 
