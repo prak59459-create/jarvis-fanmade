@@ -6,10 +6,11 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 from ..tell import Finding, OnProgress
 from . import markup
+from .column import Column
 from .look import AMBER, CYAN, DIM, GREEN, RED
 from .worker import Worker
 
@@ -18,21 +19,15 @@ _SHOW_EVERY = 0.1
 _BUTTON = "「準備を始める」"
 
 
-class Report(QScrollArea):
+class Report(Column):
     """Grows downwards; the newest line is always in sight."""
 
     followed = Signal(str)
 
     def __init__(self) -> None:
-        super().__init__()
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._begin()
+        super().__init__(4, 0, 12, 8, spacing=4)
         bar = self.verticalScrollBar()
         bar.rangeChanged.connect(lambda low, high: bar.setValue(high))
-
-    def clear(self) -> None:
-        self._begin()
 
     def say(self, text: str) -> None:
         if text := text.strip():
@@ -66,14 +61,6 @@ class Report(QScrollArea):
         self._add(bar)
         return bar
 
-    def _begin(self) -> None:
-        inner = QWidget()
-        self._column = QVBoxLayout(inner)
-        self._column.setContentsMargins(4, 0, 12, 8)
-        self._column.setSpacing(4)
-        self._column.addStretch(1)
-        self.setWidget(inner)
-
     def _line(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setTextFormat(Qt.TextFormat.RichText)
@@ -86,7 +73,8 @@ class Report(QScrollArea):
         return label
 
     def _add(self, line: QWidget) -> None:
-        self._column.insertWidget(self._column.count() - 1, line)
+        self.put(line)
+        self.settle()
 
 
 class Bar(QFrame):

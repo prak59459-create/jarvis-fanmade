@@ -19,15 +19,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QTextBrowser,
     QVBoxLayout,
-    QWidget,
 )
 
 from ..core.events import Asking, Event, JarvisSaid, LookedUp, Opinion, Problem, Source, UserSaid
 from . import markup
+from .column import Column
 from .look import CODE_FAMILIES
 
 # Older ones make room, so that JARVIS can run for weeks.
@@ -153,6 +152,7 @@ class Bubble(QFrame):
             part = last if isinstance(last, Code) else self._add(Code())
             part.add(text)
             part.fit(self._inner_width)
+            self._column.activate()
             return
         if not isinstance(last, Words):
             self._written = ""
@@ -163,16 +163,19 @@ class Bubble(QFrame):
         words = last if isinstance(last, Words) else self._add(Words())
         words.setHtml(markup.rich(self._written))
         words.fit(self._inner_width)
+        self._column.activate()
 
     def show_html(self, text: str) -> None:
         words = self._add(Words())
         words.setHtml(text)
         words.fit(self._inner_width)
+        self._column.activate()
 
     def fit(self, widest: int) -> None:
         self._widest = widest
         for part in self._parts:
             part.fit(self._inner_width)
+        self._column.activate()
 
     @property
     def _inner_width(self) -> int:
@@ -182,27 +185,20 @@ class Bubble(QFrame):
     def _add[T: Words | Code](self, part: T) -> T:
         self._parts.append(part)
         self._column.addWidget(part)
+        part.show()
         if isinstance(part, Words):
             part.anchorClicked.connect(lambda url: self.followed.emit(url.toString()))
         return part
 
 
-class Conversation(QScrollArea):
+class Conversation(Column):
     """Everything that was said, the newest at the bottom."""
 
     # A link was clicked.
     followed = Signal(str)
 
     def __init__(self) -> None:
-        super().__init__()
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        inner = QWidget()
-        self._column = QVBoxLayout(inner)
-        self._column.setContentsMargins(6, 6, 6, 10)
-        self._column.setSpacing(10)
-        self._column.addStretch(1)
-        self.setWidget(inner)
+        super().__init__(6, 6, 6, 10, spacing=10)
         self._bubbles: list[Bubble] = []
         # The replies that may still go on, and the last thing that was said to each turn.
         self._replies: dict[tuple[int, Source, str], Bubble] = {}
@@ -234,13 +230,15 @@ class Conversation(QScrollArea):
             case Problem(text=text):
                 self._add(Bubble("problem")).show_html(markup.advice(text))
             case _:
-                pass
+                return
+        self.settle()
 
     def note(self, text: str) -> None:
         self.note_html(markup.advice(text))
 
     def note_html(self, text: str) -> None:
         self._add(Bubble("note")).show_html(text)
+        self.settle()
 
     def go_to_end(self) -> None:
         self._at_end = True
@@ -250,6 +248,7 @@ class Conversation(QScrollArea):
         super().resizeEvent(event)
         for bubble in self._bubbles:
             bubble.fit(self._widest)
+        self.settle()
 
     @property
     def _widest(self) -> int:
@@ -264,7 +263,7 @@ class Conversation(QScrollArea):
         side = (
             Qt.AlignmentFlag.AlignRight if bubble.property("kind") == "user" else Qt.AlignmentFlag.AlignLeft
         )
-        self._column.insertWidget(self._column.count() - 1, bubble, 0, side)
+        self.put(bubble, side)
         self._bubbles.append(bubble)
         if len(self._bubbles) > _MOST:
             self._forget(self._bubbles.pop(0))
