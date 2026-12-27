@@ -1,18 +1,22 @@
 """Stand-ins for everything that is slow, loud or not there on a test machine."""
 
 import json
+import os
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
 
 from jarvis.core.cloud import Provider
+
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QApplication
 
 
 class _Server(ThreadingHTTPServer):
@@ -145,3 +149,50 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """No test touches the real config.toml and data folder."""
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture(scope="session")
+def screen() -> "QApplication":
+    """What every window needs. On Windows it is the real screen."""
+    if sys.platform != "win32":
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from jarvis.window import look
+
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    app.setQuitOnLastWindowClosed(False)
+    look.dress(app)
+    return app
+
+
+class Desk:
+    """Somebody who sits in front of the screen."""
+
+    def __init__(self, app: "QApplication") -> None:
+        self._app = app
+        self.errors: list[BaseException] = []
+
+    def wait(self, what: Callable[[], object], seconds: float = 15.0) -> None:
+        """Goes on until it is so."""
+        ends = time.monotonic() + seconds
+        while not what():
+            assert not self.errors, self.errors
+            assert time.monotonic() < ends, "it does not happen"
+            self._app.processEvents()
+            time.sleep(0.002)
+
+    def rest(self, seconds: float = 0.05) -> None:
+        ends = time.monotonic() + seconds
+        self.wait(lambda: time.monotonic() > ends)
+
+
+@pytest.fixture
+def desk(screen: "QApplication", monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
+    desk = Desk(screen)
+    # Qt only prints what goes wrong in the window, and carries on.
+    monkeypatch.setattr("sys.excepthook", lambda kind, error, trace: desk.errors.append(error))
+    yield desk
+    desk.rest(0.01)
+    assert not desk.errors, desk.errors

@@ -1,7 +1,8 @@
-"""The command line: `jarvis`, and what sets it up, checks it and measures it."""
+"""The way in: the window of JARVIS, and the commands that set it up, check it and measure it."""
 
 import argparse
 import asyncio
+import ctypes
 import io
 import logging
 import logging.handlers
@@ -19,6 +20,8 @@ def main() -> None:
     args = _arguments()
     _start_log()
     try:
+        if not args.command and not args.console:
+            sys.exit(_open_window(args))
         settings = config.load()
         match args.command:
             case "setup":
@@ -70,8 +73,23 @@ def main() -> None:
     sys.exit(0 if done else 1)
 
 
+def _open_window(args: argparse.Namespace) -> int:
+    try:
+        from .window.start import run
+    except ImportError as error:
+        # On a computer without a screen, for one.
+        logging.getLogger(__name__).exception("no window")
+        why = f"画面を開けません: {error}\n文字だけの画面で使うには: jarvis.bat --console"
+        if sys.platform == "win32" and not sys.stderr:
+            ctypes.windll.user32.MessageBoxW(None, why, "JARVIS", 0x10)
+        sys.exit(why)
+    return run(voice=not args.text, standby=args.standby, prepare=args.setup)
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="jarvis", description="JARVIS CORE")
+    parser.add_argument("--console", action="store_true", help="窓を開かず、文字だけの画面で使う")
+    parser.add_argument("--setup", action="store_true", help="「準備と点検」を開く")
     parser.add_argument("--text", action="store_true", help="マイクと声を使わず、文字だけで会話する")
     parser.add_argument("--standby", action="store_true", help="会話を始めずに、呼ばれるのを待つ")
     commands = parser.add_subparsers(dest="command", metavar="命令")

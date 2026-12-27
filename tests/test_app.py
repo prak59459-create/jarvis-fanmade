@@ -60,7 +60,7 @@ def run(home: Path, *arguments: str, typed: str = "") -> subprocess.CompletedPro
 
 
 def test_a_typed_conversation(ollama: StubServer, home: Path) -> None:
-    done = run(home, "--text", typed="おはよう\n今日は寒いね\n17かける23は？\n")
+    done = run(home, "--console", "--text", typed="おはよう\n今日は寒いね\n17かける23は？\n")
     assert done.stderr == ""
     assert done.returncode == 0
     lines = done.stdout.splitlines()
@@ -93,7 +93,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
         "PATH": "",
     }
     done = subprocess.run(
-        [sys.executable, "-m", "jarvis", "--text"],
+        [sys.executable, "-m", "jarvis", "--console", "--text"],
         input="おはよう\n17かける23は？\n",
         capture_output=True,
         encoding="utf-8",
@@ -110,7 +110,7 @@ def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:
 
 def test_a_mistake_in_the_settings_is_explained(home: Path) -> None:
     (home / "config.toml").write_text("[quick]\nthreads = 0\n", encoding="utf-8")
-    done = run(home, "--text")
+    done = run(home, "--console", "--text")
     assert done.returncode == 1
     assert "quick.threads は 1 から 64" in done.stderr
     assert "Traceback" not in done.stderr

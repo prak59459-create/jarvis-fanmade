@@ -147,7 +147,7 @@ def start() -> Iterator[Callable[..., Program]]:
 
 
 def test_a_spoken_conversation(start: Callable[..., Program]) -> None:
-    jarvis = start()
+    jarvis = start("--console")
     jarvis.expect("the microphone", lambda line: line == "マイク: オン", 180)
     time.sleep(5)  # the greeting, which it must not take for the user
 
