@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config as settings
-from .. import install
+from .. import install, services
 from ..config import Config
 from ..system import Gpu
 from .look import AMBER, DIM
@@ -189,10 +189,11 @@ class Preparation(QWidget):
         self._shown_place.setCursorPosition(0)
         folder = settings.home() / place if place else Config().folders.usual_models
         warning = install.trouble(folder)
-        text = (
-            "AI モデル、Ollama、音声認識、声が入ります。" if place else "AI モデル、音声認識、声が入ります。"
+        # An Ollama that is there already stays where it is.
+        ollama = "Ollama、" if place and not services.ollama_program(self._config) else ""
+        self._room.setText(
+            warning or f"AI モデル、{ollama}音声認識、声が入ります。空き: {_free(folder):,.0f} GB"
         )
-        self._room.setText(warning or f"{text}空き: {_free(folder):,.0f} GB")
         self._room.setStyleSheet(f"color: {AMBER if warning else DIM}")
         self._reset.setEnabled(bool(place))
         size = sum(

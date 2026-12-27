@@ -13,7 +13,7 @@ from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QPushButton
 
-from jarvis import autostart, config, install, keys, register, system
+from jarvis import autostart, config, install, keys, register, services, system
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
 from jarvis.tell import Finding, Teller
@@ -256,6 +256,7 @@ def test_the_setup(
 
     monkeypatch.setattr(install, "missing", lambda config: not go_on.is_set())
     monkeypatch.setattr(install, "install", fetch)
+    monkeypatch.setattr(services, "ollama_program", lambda config: None)
     window = open_window()
     page = window._page
     assert window._pages.currentIndex() == 1
@@ -263,6 +264,7 @@ def test_the_setup(
 
     # The user takes another drive, and the model that fits into the GPU.
     page.put_into(str(home / "大きい ファイル"))
+    assert page._room.text().startswith("AI モデル、Ollama、音声認識、声が入ります。")
     page._model.setCurrentIndex(page._model.findData("qwen3.5:9b"))
     page._install.click()
     desk.wait(lambda: "3,100 / 7,200 MB" in report(window))
@@ -276,6 +278,12 @@ def test_the_setup(
     assert "1/1  AI のモデル" in report(window)
     assert "「準備を始める」で直す" in report(window)
     assert not page.changed
+
+    # An Ollama that is there already does not move.
+    monkeypatch.setattr(services, "ollama_program", lambda config: "ollama")
+    page.put_into(str(home / "another"))
+    assert page._room.text().startswith("AI モデル、音声認識、声が入ります。")
+    page.put_into(chosen.models_path)
 
     page._leave.click()
     desk.wait(is_ready(window))
