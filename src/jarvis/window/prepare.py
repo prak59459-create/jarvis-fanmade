@@ -77,6 +77,8 @@ class Preparation(QWidget):
 
         self._model = QComboBox()
         self._model.setAccessibleName("手元の AI モデル")
+        # How much there is to fetch and to carry depends on it.
+        self._model.activated.connect(lambda: self.put_into(self._place))
         self._gpu = _dim("GPU を調べています…")
 
         self._icon = QCheckBox("デスクトップにアイコンを置く")
@@ -183,14 +185,16 @@ class Preparation(QWidget):
         in_time = self._form.isEnabled()
         if choose and in_time and self.model == _BIG and gpu.total < _BIG_NEEDS:
             self._model.setCurrentIndex(self._model.findData(_SMALLER))
+            self.put_into(self._place)
 
     def put_into(self, place: str) -> None:
         self._place = place
         self._shown_place.setText(place or self._usual)
         self._shown_place.setCursorPosition(0)
         folder = settings.home() / place if place else Config().folders.usual_models
-        chosen = replace(self._config, models_path=place)
-        warning = install.trouble(folder, all_there=not install.missing(chosen))
+        expert = replace(self._config.expert, model=self.model)
+        chosen = replace(self._config, models_path=place, expert=expert)
+        warning = install.trouble(folder, needs_room=not install.all_there(chosen))
         # An Ollama that is there already stays where it is.
         ollama = "Ollama、" if place and not services.ollama_program(self._config) else ""
         self._room.setText(

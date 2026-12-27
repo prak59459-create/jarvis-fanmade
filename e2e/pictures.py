@@ -113,7 +113,7 @@ def main() -> None:
     look.dress(app)
     camera = Photographer(app, folder)
     install.missing = lambda config: True
-    install.trouble = lambda place, *, all_there=False: ""
+    install.trouble = lambda place, *, needs_room=True: ""
     install.install = set_up  # type: ignore[assignment]
     desktop.make_icon = lambda: None
     system.gpu = lambda: system.Gpu("NVIDIA GeForce RTX 3060", "591.86", 12288, 600)

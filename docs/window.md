@@ -74,7 +74,7 @@ Phase 3 までの JARVIS は、コマンドプロンプトの中の文字だけ�
 |---|---|---|
 | `setup.bat` と `jarvis.bat` で画面が開き、閉じると何も残らない | `e2e/start.py`（GitHub Actions の Windows） | 済 |
 | 日本語と空白のある名前のフォルダに全部入れて動く | `e2e/`（同上） | 済 |
-| 画面で置き場所を変えると、ファイルが移ってそのまま動く | `e2e/test_in_the_window.py`（同上）、`tests/test_moving.py` | 済 |
+| 画面で置き場所を変えると、ファイルが別のドライブに移ってそのまま動く。途中で止めても続きから進む | `e2e/test_in_the_window.py`（同上）、`tests/test_install.py` | 済 |
 | 声で会話でき、拍手で呼べ、ボタンで止められる | `e2e/test_in_the_window.py`（合成した声、仮想の音声機器） | Windows と Linux で済 |
 | 画面のすべての項目が、本物の JARVIS に届く | `tests/test_window.py` | 済 |
 | 対象の PC で使える | 対象の PC で使う | 未確認 |

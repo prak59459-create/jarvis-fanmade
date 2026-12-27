@@ -67,14 +67,14 @@ def a(home: Path) -> Config:
 
 
 @pytest.mark.parametrize(
-    ("place", "kind", "free", "all_there", "said"),
+    ("place", "kind", "free", "needs_room", "said"),
     [
-        ("models", "NTFS", 100, False, ""),
-        ("models", "exFAT", 100, False, ""),
-        ("models", "NTFS", 15, False, "空きは 15 GB です。"),
-        ("models", "NTFS", 15, True, ""),
-        ("models", "FAT32", 100, True, "このドライブは FAT32 なので"),
-        ("OneDrive - 学校/models", "NTFS", 100, False, "OneDrive の中は避けてください。"),
+        ("models", "NTFS", 100, True, ""),
+        ("models", "exFAT", 100, True, ""),
+        ("models", "NTFS", 15, True, "空きは 15 GB です。"),
+        ("models", "NTFS", 15, False, ""),
+        ("models", "FAT32", 100, False, "このドライブは FAT32 なので"),
+        ("OneDrive - 学校/models", "NTFS", 100, True, "OneDrive の中は避けてください。"),
     ],
 )
 def test_what_speaks_against_a_folder(
@@ -83,15 +83,25 @@ def test_what_speaks_against_a_folder(
     place: str,
     kind: str,
     free: int,
-    all_there: bool,
+    needs_room: bool,
     said: str,
 ) -> None:
     monkeypatch.setattr(
         "psutil.disk_partitions", lambda all: [SimpleNamespace(mountpoint=str(home), fstype=kind)]
     )
     monkeypatch.setattr("shutil.disk_usage", lambda folder: SimpleNamespace(free=free * 10**9))
-    trouble = install.trouble(home / place, all_there=all_there)
+    trouble = install.trouble(home / place, needs_room=needs_room)
     assert trouble.startswith(said) and bool(trouble) is bool(said)
+
+
+@pytest.mark.parametrize(
+    ("model", "missing", "there"), [(BIG, False, True), (BIG, True, False), ("another:9b", False, False)]
+)
+def test_whether_something_big_is_left_to_fetch(
+    a: Config, monkeypatch: pytest.MonkeyPatch, model: str, missing: bool, there: bool
+) -> None:
+    monkeypatch.setattr(install, "missing", lambda config: missing)
+    assert install.all_there(replace(a, expert=ExpertConfig(model=model))) is there
 
 
 def test_a_drive_that_is_not_there(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:

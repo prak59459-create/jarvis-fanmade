@@ -42,6 +42,12 @@ def missing(config: Config) -> bool:
     )
 
 
+def all_there(config: Config) -> bool:
+    """Whether nothing big is left to fetch: no program, and no model either."""
+    models = [config.quick.model, config.expert.model]
+    return moving.has_models(config.folders, models) and not missing(config)
+
+
 def _answers(url: str) -> bool:
     """Whether there is a server already. Who has one of their own needs no other."""
     try:
@@ -50,11 +56,8 @@ def _answers(url: str) -> bool:
         return False
 
 
-def trouble(place: Path, *, all_there: bool = False) -> str:
-    """What speaks against having the big files there; empty if nothing does.
-
-    `all_there`: they are there already, so it does not matter how much room is left.
-    """
+def trouble(place: Path, *, needs_room: bool = True) -> str:
+    """What speaks against having the big files there; empty if nothing does."""
     try:
         there = next(p for p in (place, *place.parents) if p.is_dir())
         free = shutil.disk_usage(there).free
@@ -65,7 +68,7 @@ def trouble(place: Path, *, all_there: bool = False) -> str:
         return "このドライブは FAT32 なので、4 GB を超えるモデルを置けません。"
     if any(part.lower().startswith("onedrive") for part in place.parts):
         return "OneDrive の中は避けてください。数 GB のファイルが同期されます。"
-    if free < _ROOM and not all_there:
+    if needs_room and free < _ROOM:
         return f"空きは {free / 1e9:.0f} GB です。{_ROOM / 1e9:.0f} GB くらい要ります。"
     return ""
 

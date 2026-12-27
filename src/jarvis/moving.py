@@ -127,6 +127,11 @@ def _remove(file: Path) -> None:
             folder.rmdir()
 
 
+def has_models(folders: Folders, names: Iterable[str]) -> bool:
+    """Whether Ollama has all of these there."""
+    return all((folders.usual_models / _list_of(name)).is_file() for name in names)
+
+
 def _models(old: Path, new: Path, names: Iterable[str]) -> list[Item]:
     """The files of these models of Ollama: a list for each model, and the blobs that are in it."""
     lists = {file.relative_to(old): _blobs(file) for file in (old / "manifests").rglob("*") if file.is_file()}

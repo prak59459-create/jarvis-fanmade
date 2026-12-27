@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
 )
+from test_moving import add
 
 from jarvis import autostart, config, install, keys, register, services, system
 from jarvis.__main__ import main
@@ -348,6 +349,21 @@ def test_the_setup(
     page._leave.click()
     desk.wait(is_ready(window))
     assert window._pages.currentIndex() == 0
+
+
+def test_what_comes_along_depends_on_the_model(
+    desk: Desk, ollama: StubServer, open_window: Open, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OLLAMA_MODELS", str(home / "usual"))
+    add(config.load().folders, "manifests/registry.ollama.ai/library/big/latest", "big")
+    page = open_window(prepare=True)._page
+    assert not page._carried.isVisible() and not page._tidy.isVisible()
+    page.put_into(str(home / "x"))
+    assert page._carried.isVisible() and page._tidy.isVisible()
+    # The one above it in the list has to be fetched.
+    QTest.keyClick(page._model, Qt.Key.Key_Up)
+    assert page.model == "qwen3.5:9b"
+    assert not page._carried.isVisible() and not page._tidy.isVisible()
 
 
 def test_the_setup_can_be_stopped(
