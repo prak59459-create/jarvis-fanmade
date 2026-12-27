@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from room import clap_twice, murmur, say
 
-from jarvis import config, install
+from jarvis import config, install, services
 from jarvis.core import instant
 from jarvis.voice import audio
 from jarvis.window import look
@@ -57,7 +57,7 @@ class User:
     def look(self, name: str) -> None:
         """Keeps a picture of the whole screen."""
         PICTURES.mkdir(parents=True, exist_ok=True)
-        self._app.processEvents()
+        self.rest(0.5)
         screen = self._window.screen()
         picture = screen.grabWindow(0) if sys.platform == "win32" else self._window.grab()
         picture.save(str(PICTURES / f"{name}.png"))
@@ -109,6 +109,7 @@ def test_the_big_files_go_where_the_user_wants(user: User) -> None:
     before = window._config.folders
     there = len(files(before))
     assert there > 100
+    program = services.ollama_program(window._config)
     window.begin(prepare=True)
     page.put_into(place)
     page._icon.setChecked(False)
@@ -123,6 +124,8 @@ def test_the_big_files_go_where_the_user_wants(user: User) -> None:
     assert after.speech.is_relative_to(place) and after.usual_models.is_relative_to(place)
     assert len(files(after)) >= there
     assert not files(before)
+    # It is known to Windows where it is, so it stays there, and no second one is fetched.
+    assert services.ollama_program(window._config) == program
 
 
 def test_a_spoken_conversation(user: User, monkeypatch: pytest.MonkeyPatch) -> None:

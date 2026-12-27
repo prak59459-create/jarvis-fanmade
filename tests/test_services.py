@@ -94,7 +94,7 @@ async def test_another_program_may_be_faster(stub: StubServer, home: Path) -> No
 
 
 async def test_ollama_runs_where_the_settings_say(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("shutil.which", lambda name: f"/programs/{name}")
+    monkeypatch.setattr("shutil.which", lambda name, path: f"/programs/{name}")
     async with client("http://127.0.0.1:11435") as http:
         server = services.ollama(http, Config())
         assert server.command == ["/programs/ollama", "serve"]
@@ -110,15 +110,29 @@ async def test_ollama_runs_where_the_settings_say(home: Path, monkeypatch: pytes
 
 
 def test_an_ollama_that_was_put_next_to_the_models(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(services, "_path", lambda: "")
     monkeypatch.setenv("LOCALAPPDATA", str(home / "local"))
     config = Config(models_path=str(home / "big"))
     assert services.ollama_program(config) is None
     program = home / "big" / "ollama_program" / ("ollama.exe" if sys.platform == "win32" else "ollama")
     program.parent.mkdir(parents=True)
-    program.touch()
+    program.touch(0o755)
     assert services.ollama_program(config) == str(program)
     assert services.ollama_program(Config()) is None
+    # Its setup tells Windows where it is. From then on it is used, whatever folder the user wants next.
+    monkeypatch.setattr(services, "_path", lambda: str(program.parent))
+    assert services.ollama_program(Config()) == str(program)
+    assert services.ollama_program(Config(models_path=str(home / "another"))) == str(program)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps this in its registry")
+def test_programs_that_came_after_jarvis_was_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    import winreg
+
+    monkeypatch.setenv("PATH", r"C:\one")
+    monkeypatch.setenv("HERE", r"C:\here")
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (r"%HERE%\two;C:\three", 2))
+    assert services._path() == r"C:\one;C:\here\two;C:\three"
 
 
 async def test_the_command_for_voicevox(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

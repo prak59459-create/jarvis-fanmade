@@ -159,7 +159,7 @@ def ollama(http: httpx.AsyncClient, config: Config) -> Server:
 def ollama_program(config: Config) -> str | None:
     name = "ollama.exe" if sys.platform == "win32" else "ollama"
     chosen = config.folders.ollama
-    return shutil.which("ollama") or _first(
+    return shutil.which("ollama", path=_path()) or _first(
         [*([chosen / name] if chosen else []), _local("Programs/Ollama") / name]
     )
 
@@ -180,6 +180,21 @@ def voicevox_program(config: Config) -> str | None:
         Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "VOICEVOX/vv-engine/run.exe",
     ]
     return _first(places)
+
+
+def _path() -> str:
+    """The folders with programs, those included that came after JARVIS had been started.
+
+    The setup of Ollama adds its own, which must be found even when the user
+    has chosen another folder since.
+    """
+    known = os.environ.get("PATH", os.defpath)
+    if sys.platform == "win32":
+        import winreg
+
+        with suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            known += os.pathsep + os.path.expandvars(str(winreg.QueryValueEx(key, "Path")[0]))
+    return known
 
 
 def _local(path: str) -> Path:
