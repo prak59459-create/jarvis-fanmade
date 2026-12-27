@@ -22,6 +22,38 @@ _LEARNING = round(2.5 * MIC_RATE)
 _LEFTOVER = 0.07
 
 
+# To compare two sounds: where the bands begin in a spectrum. Below 300 Hz there is little but hum.
+_WINDOW = 512
+_BANDS = np.round(np.geomspace(300, 3400, 16) * _WINDOW / MIC_RATE).astype(int)
+# An echo comes up to so many half windows late, which is what the filter can deal with, and a little more.
+_LATEST = 8
+_HANN = np.hanning(_WINDOW).astype(np.float32)
+
+
+def likeness(heard: Samples, played: Samples) -> float:
+    """How much the one sounds like the other: 0 is not at all, 1 is the same.
+
+    It goes by how each band gets louder and quieter, which stays what it is in every room. If the filter has
+    lost the thread because the computer is busy, this still tells JARVIS from everybody else.
+    """
+    ours, theirs = _ups_and_downs(played), _ups_and_downs(heard)
+    best = 0.0
+    for late in range(min(_LATEST, len(theirs))):
+        a, b = ours[: len(ours) - late], theirs[late:]
+        a, b = a - a.mean(axis=0), b - b.mean(axis=0)
+        best = max(best, float((a * b).sum() / np.sqrt(np.square(a).sum() * np.square(b).sum() + 1e-9)))
+    return best
+
+
+def _ups_and_downs(sound: Samples) -> Samples:
+    """How loud each band is over time, with a floor under it."""
+    if len(sound) < _WINDOW:
+        return np.zeros((0, len(_BANDS)), np.float32)
+    pieces = np.lib.stride_tricks.sliding_window_view(sound, _WINDOW)[:: _WINDOW // 2] * _HANN
+    power: Samples = np.add.reduceat(np.abs(np.fft.rfft(pieces, axis=1)) ** 2, _BANDS, axis=1)
+    return np.log(power + 1e-4 * power.max() + 1e-9)
+
+
 class EchoCanceller:
     """Works in two steps, because no single one is good at both jobs.
 

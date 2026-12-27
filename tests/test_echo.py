@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from jarvis.voice.echo import EchoCanceller
+from jarvis.voice.echo import EchoCanceller, likeness
 from jarvis.voice.sound import MIC_BLOCK, MIC_RATE, Samples, loudness
 
 SILENCE = np.zeros(MIC_BLOCK, np.float32)
@@ -62,6 +62,19 @@ def test_nobody_else_is_believed_before_the_greeting_is_over(seconds: float, bel
     user[: -MIC_RATE // 5] = 0
     _, voice = through(EchoCanceller(), heard(far, 0.02) + user, far)
     assert voice.any() == believed
+
+
+def test_likeness() -> None:
+    played = jarvis(2)
+    somebody = np.random.default_rng(4).normal(0, 0.1, len(played)).astype(np.float32)
+    somebody *= np.sin(2 * np.pi * 4.3 * np.arange(len(played)) / MIC_RATE) > 0
+    echo = heard(played, 0.08)
+    assert likeness(echo, played) > 0.8
+    assert likeness(somebody, played) < 0.3
+    # Both at once
+    assert likeness(echo * 0.1 + somebody, played) < 0.6
+    assert likeness(np.zeros_like(played), played) == 0
+    assert likeness(played[:100], played[:100]) == 0
 
 
 def test_nothing_is_changed_while_jarvis_is_silent() -> None:

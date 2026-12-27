@@ -5,6 +5,7 @@ import difflib
 import logging
 import re
 import time
+from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, aclosing
@@ -15,6 +16,7 @@ import numpy as np
 
 from ..core import instant, name
 from ..core.instant import Action
+from .echo import likeness
 from .sound import MIC_BLOCK, MIC_RATE, Samples
 from .stt import Transcript
 from .vad import Began, Ended, Endpointer, Paused, Resumed
@@ -52,12 +54,15 @@ _MORE_THAN_A_WORD = 1.2
 # Whoever talks over JARVIS more often than this in a row does not listen to it. It may be a television.
 _INTERRUPTIONS = 4
 
-# How much of what was heard has to be the words of JARVIS to be nothing but its echo, and for how much of
-# that time JARVIS must have been talking.
+# How much of what was heard has to be the words of JARVIS to be nothing but its echo, or how much it has to
+# sound like them, and for how much of that time JARVIS must have been talking.
 _ECHO = 0.7
+_ALIKE = 0.6
 _ALL_THE_TIME = 0.8
 # For so many blocks the room still answers when JARVIS has fallen silent.
 _ROOM_ANSWERS = round(0.3 * MIC_RATE / MIC_BLOCK)
+# So many blocks are kept of what JARVIS has played: as long as an utterance can be.
+_KEPT = round(26 * MIC_RATE / MIC_BLOCK)
 
 
 class Mode(StrEnum):
@@ -110,6 +115,8 @@ class _Utterance:
         self.endless = endless
         # JARVIS was talking when it began.
         self.interrupts = interrupts
+        # It sounds like what JARVIS was saying at that time.
+        self.sounds_like_jarvis = False
         self._talk = self._over_jarvis = 0
         self._hold: AbstractContextManager[None] | None = None
 
@@ -179,6 +186,7 @@ class Listener:
         # For how many blocks nothing of JARVIS has come back to the microphone. Sound takes its time through
         # both devices, so JARVIS may have fallen silent long before its last word is heard.
         self._without_jarvis = _ROOM_ANSWERS
+        self._played: deque[Samples] = deque(maxlen=_KEPT)
         # Somebody has just called JARVIS, so what is said next is meant for it.
         self._called = False
         # How often in a row JARVIS was not left to finish what it had to say.
@@ -237,6 +245,7 @@ class Listener:
             self._reader.shutdown(wait=False, cancel_futures=True)
 
     def _hear(self, near: Samples, far: Samples) -> None:
+        self._played.append(far)
         self._without_jarvis = 0 if far.any() else self._without_jarvis + 1
         clear, voice = self._echo(near, far)
         if self._claps and self._claps.feed(clear):
@@ -287,7 +296,8 @@ class Listener:
     def _pause(self, sound: Samples) -> None:
         """The user may have finished, so what they said is read already."""
         if utterance := self._utterance:
-            utterance.draft = asyncio.create_task(self._read_ahead(utterance, self._relevant(sound)))
+            sound = self._relevant(sound)
+            utterance.draft = asyncio.create_task(self._read_ahead(utterance, sound, self._beside(sound)))
 
     def _go_on(self) -> None:
         if utterance := self._utterance:
@@ -303,7 +313,8 @@ class Listener:
             if faint:
                 utterance.drop_draft()
                 sound = sound[:0]
-            job = asyncio.create_task(self._take(utterance, self._relevant(sound), stopped))
+            sound = self._relevant(sound)
+            job = asyncio.create_task(self._take(utterance, sound, self._beside(sound), stopped))
             self._jobs.add(job)
             job.add_done_callback(self._jobs.discard)
 
@@ -311,8 +322,12 @@ class Listener:
         """In standby it does not matter what was said long before the name."""
         return sound[-round(2 * _SEARCHED * MIC_RATE) :] if self._mode is Mode.STANDBY else sound
 
-    async def _read_ahead(self, utterance: _Utterance, sound: Samples) -> str:
-        text = await self._text_of(sound)
+    def _beside(self, sound: Samples) -> Samples:
+        """What JARVIS has played during the same time."""
+        return np.concatenate(self._played)[len(self._played) * MIC_BLOCK - len(sound) :]
+
+    async def _read_ahead(self, utterance: _Utterance, sound: Samples, played: Samples) -> str:
+        text = await self._words_of(utterance, sound, played)
         if utterance is not self._utterance:
             return text
         if self._mode is Mode.STANDBY:
@@ -355,10 +370,11 @@ class Listener:
         self._wake(utterance, ago + _BEFORE_IT)
         self._endpointer.keep_behind_the_name(ago - _LAST_SOUND)
 
-    async def _take(self, utterance: _Utterance, sound: Samples, stopped: float) -> None:
+    async def _take(self, utterance: _Utterance, sound: Samples, played: Samples, stopped: float) -> None:
         """Passes on what was said, if it was said to JARVIS."""
         try:
-            text = await utterance.draft if utterance.draft else await self._text_of(sound)
+            draft = utterance.draft or self._words_of(utterance, sound, played)
+            text = await draft
             if self._mode is Mode.STANDBY and self._is_call(utterance, text):
                 self._wake(utterance, _CALL)
             if utterance.picked_out and not _is_speech(text):
@@ -406,17 +422,29 @@ class Listener:
 
     def _is_echo(self, utterance: _Utterance, text: str) -> bool:
         """Whether the microphone has heard nobody but JARVIS."""
-        saying = self._room.saying
-        if not saying or not utterance.over_jarvis:
+        if not utterance.over_jarvis:
             return False
-        same = difflib.SequenceMatcher(None, text, saying, autojunk=False).get_matching_blocks()
-        return sum(part.size for part in same if part.size > 1) >= _ECHO * max(2, len(text))
+        same = difflib.SequenceMatcher(None, text, self._room.saying, autojunk=False).get_matching_blocks()
+        by_text = sum(part.size for part in same if part.size > 1) >= _ECHO * max(2, len(text))
+        return by_text or utterance.sounds_like_jarvis
 
     def _wake(self, utterance: _Utterance, seconds: float) -> None:
         """Somebody has called JARVIS in the last seconds."""
         self._endpointer.levels.single_out(seconds)
         self._change(Mode.OPEN)
         utterance.silence(self._room)
+
+    async def _words_of(self, utterance: _Utterance, sound: Samples, played: Samples) -> str:
+        """Reads what was said, and finds out whether it was JARVIS itself.
+
+        The words alone do not tell: 「27日」 is heard as 「二十七日」. But a single word like 「止めて」 is too short
+        to be told by its sound, and too important to get lost.
+        """
+        text = await self._text_of(sound)
+        utterance.sounds_like_jarvis = (
+            utterance.over_jarvis and not instant.match(text) and likeness(sound, played) > _ALIKE
+        )
+        return text
 
     async def _text_of(self, sound: Samples) -> str:
         return (await self._read(sound)).text if len(sound) else ""
