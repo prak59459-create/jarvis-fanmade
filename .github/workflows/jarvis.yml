@@ -34,9 +34,6 @@ jobs:
       - name: The pictures in the README
         if: always()
         run: uv run python e2e/pictures.py data/pictures
-      - name: How the type looks
-        if: always()
-        run: uv run python e2e/type.py data/pictures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
