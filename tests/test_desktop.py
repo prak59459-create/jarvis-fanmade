@@ -77,7 +77,6 @@ if sys.platform == "win32":
         user = ctypes.windll.user32
         found: list[int] = []
 
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def look(window: int, _: int) -> bool:
             owner = wintypes.DWORD()
             user.GetWindowThreadProcessId(window, ctypes.byref(owner))
@@ -87,7 +86,7 @@ if sys.platform == "win32":
                 found.append(window)
             return True
 
-        user.EnumWindows(look, 0)
+        user.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(look), 0)
         (window,) = found
         user.PostMessageW(window, 0x0010, 0, 0)
 

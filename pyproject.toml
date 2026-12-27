@@ -47,7 +47,7 @@ ignore = ["RUF001", "RUF002", "RUF003", "E501", "ASYNC110"]
 [tool.mypy]
 strict = true
 files = ["src", "tests", "e2e"]
-mypy_path = ["src", "tests"]
+mypy_path = ["src", "tests", "e2e"]
 
 [[tool.mypy.overrides]]
 module = ["sherpa_onnx.*", "sounddevice.*"]
