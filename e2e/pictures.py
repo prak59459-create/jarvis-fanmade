@@ -25,7 +25,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from jarvis import config, install, system, team
 from jarvis.core.cloud import GROQ
 from jarvis.core.events import MicrophoneTurned, Talking
-from jarvis.tell import Finding, Teller
+from jarvis.tell import Teller
 from jarvis.window import desktop, look
 from jarvis.window.main import Window
 
@@ -66,11 +66,6 @@ async def set_up(config: config.Config, tell: Teller, **how: object) -> bool:
     with tell.progress("gemma4:12b-it-qat") as progress:
         progress(3_118_000_000, 7_151_000_000)
         await asyncio.sleep(1000)
-    return True
-
-
-async def check(config: config.Config, tell: Teller) -> bool:
-    tell.show([Finding("GPU", True, "NVIDIA GeForce RTX 3060 / VRAM 12288 MiB / ドライバ 591.86")])
     return True
 
 
