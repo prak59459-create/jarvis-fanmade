@@ -1408,7 +1408,29 @@ async def test_the_expert_has_no_hands_for_other_questions() -> None:
     await table.say("なぜ空は青いの")
     await table.quiet()
     assert table.expert.offered == [[]]
-    assert "はっきり頼まれたことは、もう別の担当がしています" in table.expert.asked[0][0]["content"]
+    assert "「道具を渡してください。」とだけ答えます" in table.expert.asked[0][0]["content"]
+
+
+async def test_the_expert_gets_the_hands_when_it_asks_for_them(cloud: Cloud) -> None:
+    table, hands = with_hands()
+    # Nothing in the words tells that this is about the lamp.
+    table.expert.scripts = [
+        [DELIVERED, "道具を", "渡してください。"],
+        [DELIVERED, Call("light", {"on": True})],
+        [DELIVERED, "明るくしました。"],
+    ]
+    await table.say("本を読もうと思って")
+    await table.quiet()
+    assert hands.lit and table.heard[1:] == [(Source.EXPERT, "明るくしました。")]
+    assert table.expert.offered == [[], ["light", "read"], ["light", "read"]]
+    # Nor does it matter who was asked first. What is at home is told to nobody outside.
+    ready(cloud, table, GEMINI, answer=events("道具を渡して", "ください。"))
+    table.expert.scripts = [[DELIVERED, Call("light", {"on": False})], [DELIVERED, "暗くしました。"]]
+    table.events.clear()
+    await table.say("ジェミニに聞いて、もう寝ようと思う")
+    await table.quiet()
+    assert not hands.lit and table.heard[-1] == (Source.EXPERT, "暗くしました。")
+    assert len(cloud.asked(GEMINI)) == 1
 
 
 async def test_the_expert_asks_before_it_does_something_that_takes_a_yes() -> None:

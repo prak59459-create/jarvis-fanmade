@@ -33,7 +33,7 @@ from .events import (
     UserSaid,
     WaitsForYes,
 )
-from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
+from .expert import HERE, Assignment, Expert, NeedsTheHands, NeedsTheWeb, unless_it_gives_up
 from .hands import CannotDo, Deed, Hands, Leave, NoHands
 from .instant import Action, Instant, Work
 from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
@@ -685,6 +685,10 @@ class _Job:
                 log.info("turn %d needs the web: %s", self.turn.id, error)
                 self.route = replace(self.route, job=Job.SEARCH)
                 left = self._line_up()
+            except NeedsTheHands:
+                log.info("turn %d takes the hands", self.turn.id)
+                self.route = replace(self.route, job=Job.DO)
+                left = self._line_up()
             except ModelError as error:
                 log.info("turn %d: %s could not answer: %s", self.turn.id, expert.name, error)
                 self._failures.setdefault(expert.id, error)
@@ -743,7 +747,10 @@ class _Job:
         async with self._place_of(expert, task):
             assignment = self._assignment(expert, task, replaceable)
             answer = expert.answer(assignment, self._delivered(expert, task))
-            async with aclosing(unless_it_gives_up(answer) if assignment.web else answer) as pieces:
+            hands = assignment.abilities.on_request
+            if assignment.web or hands:
+                answer = unless_it_gives_up(answer, web=assignment.web, hands=hands)
+            async with aclosing(answer) as pieces:
                 async for piece in pieces:
                     if piece:
                         await self.acknowledged.wait()
@@ -767,7 +774,8 @@ class _Job:
         # Whoever is asked by name is to answer; the others may hand over what takes the web.
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
         web = web and route.job is not Job.DO and core._pool.rest_before_search <= _WORTH_WAITING
-        abilities = prompts.Abilities(core.hands.can, core.hands.cannot)
+        on_request = bool(core.hands.can) and route.job is not Job.DO and not route.together
+        abilities = prompts.Abilities(core.hands.can, core.hands.cannot, on_request)
         wary = any(turn.looked_up or turn.outside for turn in past)
         reach = None
         if route.job is Job.DO:

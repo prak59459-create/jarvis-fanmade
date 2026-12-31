@@ -27,6 +27,10 @@ class NeedsTheWeb(ModelError):
     """The expert can't know this; somebody has to look it up."""
 
 
+class NeedsTheHands(ModelError):
+    """Something is to be done, or to be looked at, and the expert has not got the tools for it."""
+
+
 class Reach(Protocol):
     """What the expert can do for one request besides talking."""
 
@@ -268,8 +272,18 @@ async def in_time(
             yield piece
 
 
-async def unless_it_gives_up(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]:
-    """Holds the first sentence back until it is clear that it is the beginning of an answer."""
+async def unless_it_gives_up(pieces: AsyncGenerator[str], *, web: bool, hands: bool) -> AsyncGenerator[str]:
+    """Holds the first sentence back until it is clear that it is the beginning of an answer.
+
+    `web`: it may say that somebody has to look it up; `hands`: that it takes the tools.
+    """
+
+    def judge(sentence: str) -> None:
+        if hands and prompts.asks_for_hands(sentence):
+            raise NeedsTheHands(sentence)
+        if web and prompts.gives_up(sentence):
+            raise NeedsTheWeb(sentence)
+
     begun = ""
     clear = False
     async with aclosing(pieces):
@@ -279,13 +293,12 @@ async def unless_it_gives_up(pieces: AsyncGenerator[str]) -> AsyncGenerator[str]
                 continue
             begun += piece
             if (end := _FIRST_SENTENCE.match(begun)) or len(begun) > _LONGEST_START:
-                if end and prompts.gives_up(end.group()):
-                    raise NeedsTheWeb(end.group())
+                if end:
+                    judge(end.group())
                 clear = True
                 yield begun
     if not clear and begun.strip():
-        if prompts.gives_up(begun):
-            raise NeedsTheWeb(begun)
+        judge(begun)
         yield begun
 
 
