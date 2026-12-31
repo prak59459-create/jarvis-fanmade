@@ -253,10 +253,10 @@ class Work(StrEnum):
     OTHER = "other"
 
 
-# Calendars and devices come in later phases. Until then nothing here may claim to look at them or to switch
-# something on, so such requests get the neutral wording. So does what would take a search: who really looks
-# something up says so in words of its own (Work.SEARCH).
-_NOT_YET = re.compile(
+# Whether anything will be looked up or done is not known yet when these words are said, and nothing here may claim
+# it. So requests about such things get the neutral wording. Who really looks something up says so in words of its
+# own (Work.SEARCH).
+_UNCERTAIN = re.compile(
     r"予定|スケジュール|天気|気温|ニュース|検索|調べ|電気|照明|ライト|エアコン|暖房|冷房|カーテン|テレビ|音楽|動画"
     r"|アプリ|ファイル|フォルダ|ブラウザ|パソコン|部屋の|玄関|(つけ|付け|消し|開い|閉め|起動し|再生し|送っ)て"
 )
@@ -337,7 +337,7 @@ def work_for(text: str) -> Work | None:
         return Work.CHAT if asks or _ASKS.search(text) or len(text) > _LONG else None
     if work is None and not asks and _OPEN_END.search(text):
         return Work.NOD
-    return Work.OTHER if work is None or _NOT_YET.search(text) else work
+    return Work.OTHER if work is None or _UNCERTAIN.search(text) else work
 
 
 _STARTING: dict[Work, tuple[str, ...]] = {
