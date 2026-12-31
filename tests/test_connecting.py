@@ -11,7 +11,7 @@ import httpx
 import pytest
 from a_home import HomeAssistant, come_back
 
-from jarvis import config, downloads, keys
+from jarvis import config, downloads
 from jarvis.config import load
 from jarvis.home import machine, sign_in, terminal
 from jarvis.home.link import Refused, Unreachable, visit
@@ -19,17 +19,6 @@ from jarvis.home.machine import NotBuilt
 from jarvis.home.sign_in import NotConnected
 from jarvis.ipad import pairing
 from jarvis.tell import OnTerminal
-
-
-@pytest.fixture
-def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The keys that are kept, as if this was Windows."""
-    kept: dict[str, str] = {}
-    monkeypatch.delenv(sign_in.KEY.key_variable, raising=False)
-    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
-    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id))
-    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
-    return kept
 
 
 @pytest.fixture

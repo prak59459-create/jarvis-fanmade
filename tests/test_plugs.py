@@ -24,18 +24,12 @@ from jarvis.plugs.plugged import Plugged
 from jarvis.plugs.rack import Rack
 
 ASK, GIVEN, REFUSED = Leave.ASK, Leave.GIVEN, Leave.REFUSED
+# Every test begins with a stand-in for it.
+FIND = keys.find
 HERE = Plug("メモ帳", command=sys.executable, args=(str(Path(__file__).with_name("a_plug.py")),))
 
 
-@pytest.fixture(autouse=True)
-def kept(home: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The keys, as if Windows kept them."""
-    kept: dict[str, str] = {}
-    find = keys.find
-    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
-    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id) or find(lock))
-    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
-    return kept
+pytestmark = pytest.mark.usefixtures("home", "kept")
 
 
 # How they are written down
@@ -182,6 +176,7 @@ def test_a_file_that_makes_no_sense_is_no_end(home: Path, content: str) -> None:
 
 
 def test_nobody_gets_a_key_that_is_for_something_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keys, "find", FIND)
     monkeypatch.setenv("GEMINI_API_KEY", "the user's own")
     monkeypatch.setenv("JARVIS_MCP_NOTES_TOKEN", "for this")
     (plug,) = book.understand(
@@ -335,7 +330,7 @@ async def test_a_service_in_which_one_signs_in(home: Path, kept: dict[str, str])
     ("plug", "why"),
     [
         (Plug("a", command="npx-nope"), "「npx-nope」がありません。コマンドを確かめてください。"),
-        (Plug("a", command="docker", args=("run",)), "Docker Desktop"),
+        (Plug("a", command="nowhere/docker", args=("run",)), "Docker Desktop"),
         (Plug("a", "http://127.0.0.1:9/mcp"), "つながりません"),
         (Plug("a", command=sys.executable, args=("-c", "")), "動きません"),
     ],

@@ -16,8 +16,8 @@ from .book import BookError, Plug
 from .line import Line, NotThere, Status
 
 NOTHING = (
-    "足した道具はありません。足すには: jarvis.bat mcp add https://…（アドレス）"
-    " / jarvis.bat mcp add npx -y …（コマンド）"
+    "足した道具はありません。「道具を足す」で足せます"
+    "（文字の画面では jarvis.bat mcp add https://… や jarvis.bat mcp add npx -y …）。"
 )
 BEWARE = {
     True: "ここには、JARVIS が渡した言葉が送られます。信頼できるサービスか、確かめてから足してください。",

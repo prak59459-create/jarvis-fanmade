@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from a_window import Open, bubbles, is_ready, last, report, write
+from a_window import Open, bubbles, button, is_ready, last, report, write
 from conftest import Desk, StubServer
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtTest import QTest
@@ -19,9 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QToolButton,
-    QWidget,
 )
 from test_ipad import unlocked
 from test_moving import add
@@ -453,11 +451,6 @@ def settings(window: Window) -> Settings:
     return window._dialog
 
 
-def button(place: QWidget, text: str) -> QPushButton:
-    (found,) = [b for b in place.findChildren(QPushButton) if b.text() == text]
-    return found
-
-
 def test_settings_that_are_closed_at_once(desk: Desk, ollama: StubServer, open_window: Open) -> None:
     models = ollama.routes["GET /api/tags"]
 
@@ -572,12 +565,8 @@ def test_every_setting_in_the_window_can_be_written(
 
 
 @pytest.fixture
-def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The keys that are registered. At first there are none, and every service takes every key."""
-    kept: dict[str, str] = {}
-    monkeypatch.setattr(keys, "save", lambda provider, key: kept.update({provider.id: key}))
-    monkeypatch.setattr(keys, "find", lambda provider: kept.get(provider.id))
-    monkeypatch.setattr(keys, "forget", lambda provider: bool(kept.pop(provider.id, None)))
+def kept(kept: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that are registered. Every service takes every key."""
     monkeypatch.setattr(register, "check_key", lambda http, provider: asyncio.sleep(0))
     for provider in PROVIDERS.values():
         monkeypatch.delenv(provider.key_variable, raising=False)

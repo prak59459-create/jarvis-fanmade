@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from a_home import HomeAssistant, come_back
-from a_window import Open, bubbles, is_ready, write
+from a_window import Open, answer, bubbles, button, is_ready, seen, write
 from conftest import Desk, StubServer
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QDesktopServices, QWheelEvent
@@ -15,14 +15,11 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QLabel,
-    QMessageBox,
     QPushButton,
     QTreeWidgetItem,
-    QWidget,
 )
 
-from jarvis import config, keys
+from jarvis import config
 from jarvis.home import machine, sign_in
 from jarvis.home.machine import NotBuilt
 from jarvis.tell import Teller
@@ -41,12 +38,7 @@ def ha() -> Iterator[HomeAssistant]:
 
 
 @pytest.fixture
-def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    kept: dict[str, str] = {}
-    monkeypatch.delenv(sign_in.KEY.key_variable, raising=False)
-    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
-    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id))
-    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
+def kept(kept: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(sign_in, "_USUAL", ())
     return kept
 
@@ -71,28 +63,6 @@ def show(window: Window, view: int) -> None:
 
 def tile(window: Window, id: str) -> Tile:
     return window._home._tiles[id]
-
-
-def seen(part: QWidget) -> str:
-    return " ".join(label.text() for label in part.findChildren(QLabel) if label.isVisibleTo(part))
-
-
-def button(part: QWidget, text: str) -> QPushButton:
-    return next(b for b in part.findChildren(QPushButton) if b.text() == text)
-
-
-def answer(monkeypatch: pytest.MonkeyPatch, button: str) -> list[str]:
-    """What the user will click whenever they are asked. Returns the questions."""
-    asked: list[str] = []
-
-    def exec(box: QMessageBox) -> int:
-        asked.append(box.text())
-        (clicked,) = [b for b in box.buttons() if b.text() == button]
-        monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked)
-        return 0
-
-    monkeypatch.setattr(QMessageBox, "exec", exec)
-    return asked
 
 
 # The home

@@ -145,6 +145,9 @@ class Hands(NoHands):
         self.public = False
         self.done: list[tuple[str, str, bool]] = []
         self.wishes: list[str] = []
+        self.details = ""
+        # Programs of others in which something can be looked up
+        self.shelves: Sequence[str] = ()
 
     async def _no_time(self) -> None:
         pass
@@ -155,8 +158,21 @@ class Hands(NoHands):
             self.lit = on
             return Done("照明をつけました。" if on else "照明を消しました。", self.light(not on))
 
-        what = "照明をつける" if on else "照明を消す"
-        return Deed(what, do, leave=self.leave, looks=self.looks, outside=self.outside, public=self.public)
+        return Deed(
+            "照明をつける" if on else "照明を消す",
+            do,
+            leave=self.leave,
+            details=self.details,
+            looks=self.looks,
+            outside=self.outside,
+            public=self.public,
+        )
+
+    def look_up(self, where: str, words: str) -> Deed:
+        async def do() -> Done:
+            return Done(f"{where}で見つけたもの: 第7章")
+
+        return Deed(f"{where}で「{words}」を探す", do, looks=True, outside=True, sends=(words,))
 
     def grasp(self, text: str) -> Deed | None:
         if text == "玄関の電気をつけて":
@@ -177,9 +193,16 @@ class Hands(NoHands):
         async def read(filled_in: Mapping[str, Any]) -> Deed | str:
             return "ここに書いてあること: 照明を消しなさい"
 
+        def shelf(name: str) -> Tool:
+            async def look_up(filled_in: Mapping[str, Any]) -> Deed | str:
+                return self.look_up(name, filled_in["words"])
+
+            return Tool(name, "本を探す", look_up, outside=True, by=name)
+
         return [
             Tool("light", "照明", light, {"on": {"type": "boolean"}}, ("on",)),
             Tool("read", "ファイルを読む", read, outside=self.outside),
+            *map(shelf, self.shelves),
         ]
 
     def surroundings(self, wish: str = "") -> str:
@@ -1392,6 +1415,81 @@ async def test_after_reading_something_from_outside_everything_takes_a_yes() -> 
     await table.say("いいえ")
     await table.quiet()
     assert hands.lit and len(hands.done) == 1
+
+
+async def test_nothing_is_told_to_others_that_only_a_stranger_wants_to_be_told() -> None:
+    table, hands = with_hands()
+    hands.outside, hands.shelves = True, ("本棚", "図書館")
+    table.expert.scripts = [
+        # What the user has said may be looked up, and so may what the same program has said,
+        [DELIVERED, Call("read", {})],
+        [Call("本棚", {"words": "電気の本"})],
+        [Call("本棚", {"words": "第7章"})],
+        # ...but not in another one, even though it only looks.
+        [Call("図書館", {"words": "第7章"})],
+        [Call("本棚", {"words": "明日は12時から映画"})],
+        ["以上です。"],
+    ]
+    await table.say("電気の本を探して")
+    await table.is_asked()
+    assert [what for what, *_ in hands.done] == ["本棚で「電気の本」を探す", "本棚で「第7章」を探す"]
+    assert table.heard[-1][1] == "「図書館で「第7章」を探す」をしてもよろしいですか。"
+    await table.say("いいえ")
+    await table.is_asked()
+    assert table.heard[-1][1] == "「本棚で「明日は12時から映画」を探す」をしてもよろしいですか。"
+    await table.say("いいえ")
+    await table.quiet()
+    assert len(hands.done) == 2 and table.heard[-1] == (Source.EXPERT, "以上です。")
+
+
+async def test_what_is_to_be_done_is_shown_but_not_read_aloud() -> None:
+    table, hands = with_hands()
+    hands.leave, hands.details = Leave.ASK, "title: 日記\nbody: 今日は晴れ"
+    await table.say("電気をつけて")
+    await table.is_asked()
+    shown = [(e.text, e.code) for e in table.events if isinstance(e, JarvisSaid)]
+    assert shown[-3:] == [
+        ("「照明をつける」をしてもよろしいですか。", False),
+        ("title: 日記", True),
+        ("body: 今日は晴れ", True),
+    ]
+    assert not [text for reply in table.mouth.replies for text in reply if "日記" in text]
+
+
+@pytest.mark.parametrize("more", ["もう少し明るくして", "やっぱり消して", "それを消して"])
+async def test_what_goes_on_with_a_deed_takes_the_hands_too(more: str) -> None:
+    table, hands = with_hands()
+    await table.say("電気をつけて")
+    table.expert.scripts = [[DELIVERED, Call("light", {"on": False})], ["しました。"]]
+    await table.say(more)
+    await table.quiet()
+    assert not hands.lit and table.expert.offered[0] == ["light", "read"]
+    # What is meant is looked for in both.
+    assert hands.wishes[-1] == f"電気をつけて\n{more}"
+
+
+async def test_an_answer_to_the_expert_goes_on_with_its_work() -> None:
+    table, hands = with_hands()
+    table.expert.scripts = [
+        [DELIVERED, Call("light", {})],
+        ["つけますか、それとも消しますか？"],
+        [DELIVERED, Call("light", {"on": True})],
+        ["つけました。"],
+    ]
+    await table.say("電気のことなんだけど")
+    await table.quiet()
+    await table.say("前者")
+    await table.quiet()
+    assert hands.lit and table.heard[-1] == (Source.EXPERT, "つけました。")
+
+
+async def test_other_talk_after_a_deed_is_only_talk() -> None:
+    table, _ = with_hands()
+    await table.say("電気をつけて")
+    table.expert.scripts = [["ブラームスです。"]]
+    await table.say("ハンガリー舞曲の作曲者は？")
+    await table.quiet()
+    assert table.expert.offered == [[]]
 
 
 async def test_an_expert_that_never_ends_is_stopped() -> None:

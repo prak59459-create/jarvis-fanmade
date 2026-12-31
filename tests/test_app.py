@@ -373,6 +373,7 @@ async def test_the_home_can_be_typed_too(
     app = App(load(), voice=False)
     running = asyncio.create_task(app.run())
     await say("/home", "まだつながっていません")
+    await say("/mcp", "足した道具はありません")
     assert "/undo [番号]" in await say("/help", "/quit")
     monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
     async with HomeAssistant().running() as ha:

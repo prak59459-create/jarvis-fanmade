@@ -873,8 +873,8 @@ class _Reach:
         # The expert has read something that the user did not write. Whatever that says, nothing is done
         # without a yes from now on.
         self._wary = wary
-        # What the tools have found that comes from somewhere else
-        self._found: list[str] = []
+        # What the programs of others have told, by their names
+        self._told: dict[str, list[str]] = {}
 
     @property
     def surroundings(self) -> str:
@@ -889,9 +889,9 @@ class _Reach:
         turn.private, turn.by_hand = True, self._wish
         try:
             deed = await tool.use(filled_in)
-            found = deed if isinstance(deed, str) else await self._do(deed)
-            if tool.outside:
-                self._found.append(found)
+            found = deed if isinstance(deed, str) else await self._do(deed, tool.by)
+            if tool.by:
+                self._told.setdefault(tool.by, []).append(found)
             return found
         except CannotDo as why:
             return f"できませんでした: {why}"
@@ -902,11 +902,12 @@ class _Reach:
             self._wary |= tool.outside
             turn.outside |= tool.outside
 
-    async def _do(self, deed: Deed) -> str:
+    async def _do(self, deed: Deed, by: str) -> str:
         core, turn, agreed = self._job._core, self._job.turn, False
         if deed.leave is Leave.REFUSED:
             return "していません。これは、しない設定になっています。"
-        if deed.leave is Leave.ASK or (self._wary and not (deed.looks and self._may_go_out(deed.sends))):
+        harmless = deed.looks and self._may_go_out(deed.sends, by)
+        if deed.leave is Leave.ASK or (self._wary and not harmless):
             await self._job._after_the_first_reply(self._task)
             if not (agreed := await core.may_i(turn, deed)):
                 return "していません。持ち主が「はい」と答えませんでした。"
@@ -916,13 +917,13 @@ class _Reach:
         finally:
             self._task.acts(False)
 
-    def _may_go_out(self, words: Sequence[str]) -> bool:
-        """Whether these were all in what the user has said, or came from outside in the first place.
+    def _may_go_out(self, words: Sequence[str], to: str) -> bool:
+        """Whether these were all in what the user has said, or came from there in the first place.
 
         A page could tell the expert to look up another one, and to put into its address what the user has
         planned for tomorrow.
         """
-        known = "\n".join((self._wish, *self._found)).casefold()
+        known = "\n".join((self._wish, *self._told.get(to, ()))).casefold()
         return all(word.strip().casefold() in known for word in words)
 
 

@@ -70,6 +70,8 @@ class Tool:
     # What it finds comes from somewhere else: a web page, a file, another program. Whatever is written there
     # must not be able to make JARVIS do something, so from then on every deed takes a yes.
     outside: bool = False
+    # The program of others that it belongs to. What that one has told may go back there, but nowhere else.
+    by: str = ""
 
 
 class Hands(Protocol):

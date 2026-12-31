@@ -104,6 +104,7 @@ class Plugged:
                 known.takes,
                 known.needs,
                 outside=True,
+                by=self.name,
             )
             for known in self.line.tools
             if (leave := self.line.plug.leave(known.name, known.print)) is not Leave.REFUSED

@@ -168,6 +168,18 @@ def screen() -> "QApplication":
     return app
 
 
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that Windows keeps, by the name of what they are for. At first there are none."""
+    from jarvis import keys
+
+    kept: dict[str, str] = {}
+    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
+    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id))
+    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
+    return kept
+
+
 class Desk:
     """Somebody who sits in front of the screen."""
 

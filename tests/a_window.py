@@ -3,10 +3,11 @@
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QMessageBox, QPushButton, QWidget
 
 from jarvis.window.chat import Words
 from jarvis.window.main import Window
@@ -65,3 +66,25 @@ def write(window: Window, text: str) -> None:
 
 def is_ready(window: Window) -> Callable[[], bool]:
     return lambda: window._side._ready
+
+
+def seen(part: QWidget) -> str:
+    return " ".join(label.text() for label in part.findChildren(QLabel) if label.isVisibleTo(part))
+
+
+def button(part: QWidget, text: str) -> QPushButton:
+    return next(b for b in part.findChildren(QPushButton) if b.text() == text)
+
+
+def answer(monkeypatch: pytest.MonkeyPatch, button: str) -> list[str]:
+    """What the user will click whenever they are asked. Returns the questions."""
+    asked: list[str] = []
+
+    def exec(box: QMessageBox) -> int:
+        asked.append(box.text())
+        (clicked,) = [b for b in box.buttons() if b.text() == button]
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: clicked)
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", exec)
+    return asked

@@ -100,7 +100,8 @@ class Plugging(QDialog):
         column.addWidget(self._pages, 1)
         column.addLayout(row)
         self._read()
-        if not self._plugs:
+        # If the file makes no sense, that is what the user has to know first.
+        if not self._plugs and not self._said.text():
             self._go_and_add()
         timer = QTimer(self)
         timer.timeout.connect(self._look)
@@ -131,7 +132,8 @@ class Plugging(QDialog):
         left.addWidget(add)
         self._details = Details()
         self._details.decided.connect(self._write)
-        self._details.given.connect(self._keep_keys)
+        # Not at once: the fields for the keys are made anew, and the one that was typed into is still at it.
+        self._details.given.connect(self._keep_keys, Qt.ConnectionType.QueuedConnection)
         self._details.wants_sign_in.connect(self._sign_in)
         self._details.wants_again.connect(lambda: self.changed.emit(self._details.plug.name))
         self._details.wants_out.connect(self._remove)
@@ -185,12 +187,14 @@ class Plugging(QDialog):
                     item.setForeground(0, QColor(TEXT if colour == GREEN else colour))
                     self._list.blockSignals(False)
         if (plug := self._details.plug).name in self._plugs:
-            self._details.show_line((lines or {}).get(plug.name), *_state(plug, lines))
+            line = (lines or {}).get(plug.name) if plug.on else None
+            self._details.show_line(line, *_state(plug, lines))
 
     def _ticked(self, item: QTreeWidgetItem, _: int) -> None:
         plug = self._plugs[item.text(0)]
         if (on := item.checkState(0) is Qt.CheckState.Checked) != plug.on:
-            self._write(replace(plug, on=on))
+            # The list is not done with it yet, and can't be filled anew.
+            QTimer.singleShot(0, self, lambda: self._write(replace(plug, on=on)))
 
     def _write(self, plug: Plug) -> None:
         if self._tried(lambda: book.write(plug)):
