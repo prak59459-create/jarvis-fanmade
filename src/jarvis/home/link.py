@@ -19,6 +19,7 @@ from typing import Any
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
 
+from ..ending import end
 from .deeds import HomeError
 from .things import House, build
 
@@ -191,11 +192,7 @@ class Link:
             await reading
         finally:
             self._line = None
-            for task in (reading, watching):
-                if task:
-                    task.cancel()
-                    with suppress(asyncio.CancelledError, OSError, WebSocketException):
-                        await task
+            await end(reading, watching)
 
     async def _read(self, line: ClientConnection) -> None:
         try:
@@ -345,9 +342,7 @@ async def visit(url: str, token: str, patience: float = 20.0) -> AsyncIterator[L
             raise Unreachable("Home Assistant が動いているか確認してください。")
         yield link
     finally:
-        running.cancel()
-        with suppress(asyncio.CancelledError):
-            await running
+        await end(running)
 
 
 def _telling(about: Mapping[str, Any]) -> tuple[Any, ...]:

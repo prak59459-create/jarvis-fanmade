@@ -13,7 +13,7 @@ from typing import Any, Protocol
 import httpx
 import numpy as np
 
-from . import commands, downloads, keys, places, services, system, team, weather
+from . import agenda, commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
 from .config import AllowConfig, Config, HomeConfig, IpadConfig, VoiceConfig
 from .console import Console
@@ -110,6 +110,7 @@ class App:
         self._open_door: asyncio.Task[None] | None = None
         self._allow = config.allow
         self._sky = weather.Sky()
+        self._agenda = agenda.Agenda()
         self._home: Home | None = None
         self._at_home: asyncio.Task[None] | None = None
         self._home_news: asyncio.TimerHandle | None = None
@@ -147,7 +148,7 @@ class App:
             cannot=("パソコンの操作",),
             noted=lambda: self._bus.publish(Recorded()),
         )
-        self._gateway.parts.append(self._sky)
+        self._gateway.parts += [self._sky, self._agenda]
         http = await at_end.enter_async_context(client(config.ollama_url))
         server = services.ollama(http, config)
         at_end.callback(server.close)
@@ -397,6 +398,10 @@ class App:
                 self._bus.publish(Panel("weather", now.shown()))
                 await asyncio.sleep(_NEXT_FORECAST)
 
+    def plan(self, plans: list[Any] | None) -> None:
+        """The iPad has told what the user has planned."""
+        self._agenda.now = None if plans is None else agenda.read(plans)
+
     # The home
 
     def connect_home(self, config: HomeConfig) -> None:
@@ -434,7 +439,7 @@ class App:
             self._home_news.cancel()
             self._home_news = None
         home = self._home
-        self._bus.publish(Panel("home", view.shown(home.link, home.room) if home else None))
+        self._bus.publish(Panel("home", view.shown(home.link, home.room) if home else view.NOTHING))
         if home and home.link.status is Status.REFUSED:
             self._tell(REFUSED)
 

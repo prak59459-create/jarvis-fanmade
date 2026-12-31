@@ -327,8 +327,12 @@ class Core:
                 text=before.user,
                 job=Job.SEARCH if route.job is Job.SEARCH else router.job_for(before.user),
             )
-        if before.looked_up and route.job is Job.TALK and router.leans_on_the_rest(route.text):
-            return replace(route, job=Job.SEARCH)
+        if router.leans_on_the_rest(route.text):
+            if before.private and not route.ask:
+                # Nobody outside would know what is meant.
+                return replace(route, ask=(HERE,))
+            if before.looked_up and route.job is Job.TALK:
+                return replace(route, job=Job.SEARCH)
         return route
 
     async def _delegate(self, turn: Turn, routes: list[Route], work: Work, *, agreed: bool = False) -> None:
@@ -491,6 +495,7 @@ class Core:
             try:
                 done = await self.hands.perform(deed, wish=turn.user, agreed=agreed)
                 self._switched = self._switched and done.undo is None
+                turn.private, turn.outside = not deed.public, deed.outside
                 self._tell(turn, done.said)
             except CannotDo as why:
                 self._tell(turn, str(why))
@@ -732,6 +737,7 @@ class _Job:
         core, route = self._core, self.route
         past = core.conversation.before(self.turn)
         if expert.id != HERE:
+            past = [turn for turn in past if not turn.private]
             if route.job is Job.SEARCH:
                 # What is only looked up goes out without what was said before, except what it is about
                 # and what this service has seen anyway.
@@ -742,7 +748,8 @@ class _Job:
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
         web = web and route.job is not Job.DO and core._pool.rest_before_search <= _WORTH_WAITING
         abilities = prompts.Abilities(core.hands.can, core.hands.cannot)
-        reach = _Reach(self, task, wary=any(t.looked_up for t in past)) if route.job is Job.DO else None
+        wary = any(turn.looked_up or turn.outside for turn in past)
+        reach = _Reach(self, task, wary=wary) if route.job is Job.DO else None
         return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, reach)
 
     def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
@@ -850,9 +857,10 @@ class _Reach:
     async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
         """Does what the expert asks for. What comes back is for the expert to read."""
         log.info("turn %d: the expert wants %s %s", self._job.turn.id, name, dict(filled_in))
-        tool = self.tools.get(name)
+        tool, turn = self.tools.get(name), self._job.turn
         if tool is None:
             return f"「{name}」という道具はありません。"
+        turn.private = True
         try:
             deed = await tool.use(filled_in)
             return deed if isinstance(deed, str) else await self._do(deed)
@@ -863,6 +871,7 @@ class _Reach:
             return f"失敗しました: {error}"
         finally:
             self._wary |= tool.outside
+            turn.outside |= tool.outside
 
     async def _do(self, deed: Deed) -> str:
         core, turn, agreed = self._job._core, self._job.turn, False

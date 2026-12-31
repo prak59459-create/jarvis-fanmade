@@ -29,6 +29,10 @@ class Turn:
     # Which AI services have seen it, and whether it was about something on the web.
     shared: set[str] = field(default_factory=set)
     looked_up: bool = False
+    # It tells about the home, the computer or the plans of the user: nobody outside gets to read it.
+    private: bool = False
+    # It holds words that neither the user nor JARVIS has written.
+    outside: bool = False
 
     def finish(self, reply: str, source: Source) -> None:
         self.reply, self.source, self.replied = reply, source, time.monotonic()

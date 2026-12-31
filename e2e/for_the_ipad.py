@@ -23,11 +23,12 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
 
+from a_home import HomeAssistant
 from conftest import Cloud, StubServer, events
 
 from jarvis import config, system, team, weather
 from jarvis.app import App
-from jarvis.config import IpadConfig, WeatherConfig
+from jarvis.config import HomeConfig, IpadConfig, WeatherConfig
 from jarvis.core.cloud import GROQ
 from jarvis.core.events import EventBus, MicrophoneTurned, Talking
 from jarvis.places import Place
@@ -48,7 +49,6 @@ with open("data.csv", encoding="utf-8") as file:
 ```
 1 行目を見出しとして使います。"""
 _ANSWERS = {
-    "富士山": "富士山の高さは **3776 メートル**です。\n- 日本でいちばん高い山です。\n- 静岡県と山梨県にまたがっています。",
     "コード": _CODE,
     "17": "391です。",
 }
@@ -74,9 +74,9 @@ def outside(request: dict[str, Any]) -> list[Any]:
     """What the AI service on the internet knows."""
     if "天気" not in request["messages"][-1]["content"]:
         return events("太陽の光のうち、青い光がいちばん散らばりやすいからです。")
-    page = {"url_citation": {"url": "https://example.com/tokyo", "title": "東京の天気"}}
+    page = {"url_citation": {"url": "https://example.com/osaka", "title": "大阪の天気"}}
     pages = {"choices": [{"delta": {"annotations": [page]}}]}
-    return events(pages, "今日の東京は晴れで、最高気温は 12 度の予想です。")
+    return events(pages, "今日の大阪は晴れで、最高気温は 12 度の予想です。")
 
 
 class Screen:
@@ -157,6 +157,7 @@ async def main() -> None:
     home = Path(tempfile.mkdtemp())
     os.environ["JARVIS_HOME"] = str(home)
     os.environ["JARVIS_IPAD_CODE"] = CODE
+    os.environ["HOME_ASSISTANT_TOKEN"] = HomeAssistant.KEY
     stub = StubServer()
     stub.routes |= {
         "GET /api/version": lambda query: {"version": "0.40.26"},
@@ -189,7 +190,8 @@ async def main() -> None:
     app = App(settings, voice=False, screen=Screen)
     app.levels = levels  # type: ignore[method-assign]
     app._stt = Reader()
-    async with asyncio.TaskGroup() as group:
+    async with HomeAssistant().running() as house, asyncio.TaskGroup() as group:
+        app._config = replace(settings, home=HomeConfig(house.url, "リビング"))
         group.create_task(app.run())
         group.create_task(serve(app, settings))
 

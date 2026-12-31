@@ -13,6 +13,7 @@ final class Board {
     private(set) var entries: [Entry] = []
     private(set) var computer: Computer?
     private(set) var weather: Weather?
+    private(set) var home: Home?
     @ObservationIgnored let voices = Voices()
 
     func take(_ news: News) {
@@ -24,6 +25,7 @@ final class Board {
         if let more = news.more, let at = entries.lastIndex(where: { $0.id == more.id }) { entries[at].add(more) }
         if let now = news.computer, now != computer { computer = now }
         if let now = news.weather, now != weather { weather = now }
+        if let now = news.home, now != home { home = now }
         if let levels = news.levels, levels.count == 2 {
             voices.take(heard: levels[0], said: levels[1], talking: state.talking)
         }

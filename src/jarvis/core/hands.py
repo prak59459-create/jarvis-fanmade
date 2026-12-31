@@ -45,6 +45,10 @@ class Deed:
     question: str = ""
     # It only looks, and changes nothing.
     looks: bool = False
+    # What comes of it holds words that neither the user nor JARVIS has written (see Tool.outside).
+    outside: bool = False
+    # Everybody may know. Otherwise no AI on the internet gets to read what was said about it.
+    public: bool = False
 
 
 @dataclass(frozen=True)

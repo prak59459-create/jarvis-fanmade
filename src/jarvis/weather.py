@@ -202,7 +202,7 @@ def _look(said: str) -> Deed:
     async def do() -> Done:
         return Done(said)
 
-    return Deed("天気を見る", do, looks=True)
+    return Deed("天気を見る", do, looks=True, public=True)
 
 
 def _day(asked: str) -> str:

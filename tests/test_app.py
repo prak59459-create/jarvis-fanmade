@@ -8,6 +8,7 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -429,6 +430,12 @@ async def test_the_home(ollama: StubServer, home: Path, monkeypatch: pytest.Monk
         running = asyncio.create_task(app.run())
         await until(lambda: panel() and panel()["status"] == "online")
         assert panel()["name"] == "うち"
+        assert app._gateway.can == ["家電の操作"]
+        tomorrow = datetime.now().replace(hour=12, minute=0) + timedelta(days=1)
+        app.plan([{"title": "映画", "begins": str(tomorrow), "ends": str(tomorrow), "whole_day": False}])
+        assert app._gateway.can == ["家電の操作", "予定の確認"]
+        app.say("明日の予定は？")
+        await until(lambda: "明日の予定は、12時から映画です。" in said())
         assert {"id": "scene.movie", "name": "映画モード", "action": "run_scene"} in panel()["scenes"]
         assert (lamp()["on"], lamp()["text"], lamp()["tap"]) == (False, "オフ", "on")
 

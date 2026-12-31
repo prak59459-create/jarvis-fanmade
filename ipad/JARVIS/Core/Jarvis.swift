@@ -36,6 +36,10 @@ final class Jarvis {
     @ObservationIgnored private var keeping: Task<Void, Never>?
     @ObservationIgnored private var talking: Task<Void, Never>?
 
+    init() {
+        agenda.changed = { [weak self] in self?.tellPlans() }
+    }
+
     // The connection
 
     /// While nobody sees the app, there is no need for a connection.
@@ -100,6 +104,7 @@ final class Jarvis {
             invitation = now
             Safe.keep(now)
         }
+        tellPlans()
     }
 
     // What JARVIS can be asked to do
@@ -117,8 +122,19 @@ final class Jarvis {
     /// Chooses who answers first: "local", "cloud" or the id of a service.
     func prefer(_ who: String) { wish(["prefer": who]) }
 
-    private func wish(_ what: [String: String]) {
-        guard let json = try? JSONEncoder().encode(what) else { return }
+    /// Has something done at home.
+    func touch(_ touch: Touch) { wish(["home": touch]) }
+
+    /// Lets the PC know what is planned, or that it is not to know any more.
+    func tellPlans() {
+        guard contact == .there else { return }
+        wish(["agenda": UserDefaults.standard.sharesPlans ? agenda.plans : nil])
+    }
+
+    private func wish(_ what: [String: some Encodable]) {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        guard let json = try? encoder.encode(what) else { return }
         line.send(String(decoding: json, as: UTF8.self))
     }
 
@@ -176,6 +192,13 @@ final class Jarvis {
     }
 }
 
+extension UserDefaults {
+    static let sharesPlans = "sharesPlans"
+
+    /// Whether the PC may know what is in the calendars. The user has been told so when they were asked for them.
+    var sharesPlans: Bool { object(forKey: Self.sharesPlans) as? Bool ?? true }
+}
+
 #if DEBUG
     extension Jarvis {
         /// For the previews: a PC that has just been talked to.
@@ -202,7 +225,26 @@ final class Jarvis {
              "weather": {"place": "東京都 千代田区", "code": 2, "temperature": 8.4, "words": "晴れ時々くもり",
                          "source": "Open-Meteo",
                          "today": {"code": 2, "high": 11, "low": 3, "rain": 10, "words": "晴れ時々くもり"},
-                         "tomorrow": {"code": 61, "high": 9, "low": 4, "rain": 80, "words": "雨"}}}
+                         "tomorrow": {"code": 61, "high": 9, "low": 4, "rain": 80, "words": "雨"}},
+             "home": {"status": "online", "name": "うち", "room": "リビング",
+                "rooms": [
+                   {"name": "リビング", "about": "21.4°  38%", "things": [
+                      {"id": "light.ceiling", "name": "シーリングライト", "kind": "light", "on": true, "text": "60%",
+                       "tap": "off", "asks": false,
+                       "level": {"name": "明るさ", "action": "set_brightness", "value": 60, "low": 1, "high": 100,
+                                 "step": 1, "unit": "%"}},
+                      {"id": "climate.living", "name": "エアコン", "kind": "climate", "on": true, "text": "暖房 22°",
+                       "tap": "off", "asks": false,
+                       "level": {"name": "温度", "action": "set_temperature", "value": 22, "low": 16, "high": 30,
+                                 "step": 0.5, "unit": "°"},
+                       "modes": {"action": "set_mode", "value": "暖房", "choices": ["冷房", "暖房", "除湿", "自動"]}},
+                      {"id": "cover.living", "name": "カーテン", "kind": "curtain", "on": false, "text": "閉",
+                       "tap": "open", "asks": false}]},
+                   {"name": "玄関", "about": "", "things": [
+                      {"id": "lock.entrance", "name": "スマートロック", "kind": "lock", "on": false, "text": "施錠",
+                       "tap": "unlock", "asks": true}]}],
+                "scenes": [{"id": "scene.movie", "name": "映画モード", "action": "run_scene"},
+                           {"id": "script.bed", "name": "寝る準備", "action": "run_scene"}]}}
             """
     }
 #endif

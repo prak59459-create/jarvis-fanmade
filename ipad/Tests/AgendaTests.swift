@@ -41,9 +41,22 @@ struct AgendaTests {
         }
 
         let agenda = Agenda()
+        var told = 0
+        agenda.changed = { told += 1 }
+        agenda.look(at: noon)
         agenda.look(at: noon)
         #expect(agenda.today.map(\.title) == ["ごみの日", "打ち合わせ", "歯医者"])
         #expect(agenda.today.map(\.wholeDay) == [true, false, false])
         #expect(agenda.tomorrow.map(\.title) == ["映画"])
+
+        // The PC hears of all that is to come, once, and with the time that the clock on the wall shows.
+        #expect(told == 1)
+        let plans = try #require(agenda.plans)
+        #expect(Set(plans.map(\.title)).isSuperset(of: made.map(\.title)))
+        let film = try #require(plans.first { $0.title == "映画" })
+        #expect(film.begins.hasSuffix("T12:00:00"))
+        #expect(film.ends.hasSuffix("T14:00:00"))
+        #expect(film.begins.count == "2026-12-31T12:00:00".count)
+        #expect(plans.filter(\.wholeDay).map(\.title) == ["ごみの日"])
     }
 }

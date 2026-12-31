@@ -158,6 +158,9 @@ class Host:
     def touch(self, id: str, action: str, value: object, agreed: bool) -> None:
         self.done.append(("touch", id, action, value, agreed))
 
+    def plan(self, plans: list[Any] | None) -> None:
+        self.done.append(("plan", plans))
+
     def levels(self) -> tuple[float, float]:
         return -41.6, -120.0
 
@@ -256,6 +259,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         await ipad.wants(prefer="gemini")
         await ipad.wants(home={"id": "light.bed", "action": "set_brightness", "value": 40})
         await ipad.wants(home={"id": "lock.entrance", "action": "unlock", "agreed": True})
+        await ipad.wants(agenda=[{"title": "映画"}])
+        await ipad.wants(agenda=None)
         # A model of any name would be loaded, and so on.
         for unknown in ("nonsense", "[1]", '{"prefer": "llama3"}', '{"microphone": "loud"}', '{"say": " "}'):
             await ipad.link.send(unknown)
@@ -269,6 +274,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         ("choose", "gemini"),
         ("touch", "light.bed", "set_brightness", 40, False),
         ("touch", "lock.entrance", "unlock", None, True),
+        ("plan", [{"title": "映画"}]),
+        ("plan", None),
         "おわり",
     ]
 

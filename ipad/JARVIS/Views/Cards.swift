@@ -15,6 +15,7 @@ struct Cards: View {
         TimeOfDay()
         Forecast()
         Plans()
+        AtHome()
         Work()
         Load()
     }
@@ -149,10 +150,13 @@ private struct Plans: View {
                 .task { await agenda.keepLooking() }
                 .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in agenda.look() }
             case .notDetermined, .writeOnly:
-                Button("この iPad の予定を出す", systemImage: "calendar.badge.plus") {
-                    Task { await agenda.ask() }
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("この iPad の予定を使う", systemImage: "calendar.badge.plus") {
+                        Task { await agenda.ask() }
+                    }
+                    .buttonStyle(.bordered)
+                    Text("ここに出し、「明日の予定は？」と聞かれたときに答えます。").font(.caption).foregroundStyle(.dim)
                 }
-                .buttonStyle(.bordered)
             default:
                 Text("「設定」の「JARVIS」で、カレンダーの「フルアクセス」を許可すると出せます。").foregroundStyle(.dim)
             }

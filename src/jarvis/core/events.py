@@ -123,10 +123,10 @@ class IpadsConnected:
 
 @dataclass(frozen=True)
 class Panel:
-    """What is to be shown beside the conversation, such as "weather" or "home"; None if there is nothing."""
+    """What is to be shown beside the conversation, such as "weather" or "home"."""
 
     name: str
-    content: Mapping[str, Any] | None
+    content: Mapping[str, Any]
 
 
 @dataclass(frozen=True)

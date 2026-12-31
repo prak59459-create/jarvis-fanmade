@@ -34,6 +34,9 @@ _LEVELS: dict[str, tuple[Of, str, str]] = {
     "humidifier": (Of.HUMIDITY, "set_humidity", "%"),
 }
 
+# As long as there is no Home Assistant
+NOTHING: dict[str, Any] = {"status": "none", "name": "", "room": "", "rooms": [], "scenes": []}
+
 
 def shown(link: Link, room: str = "") -> dict[str, Any]:
     """All of it as plain data."""

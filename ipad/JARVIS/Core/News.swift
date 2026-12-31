@@ -20,6 +20,7 @@ nonisolated struct News: Decodable {
     var levels: [Double]?
     var computer: Computer?
     var weather: Weather?
+    var home: Home?
 
     init(_ json: Data) throws {
         let decoder = JSONDecoder()

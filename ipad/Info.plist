@@ -18,7 +18,7 @@
 		</dict>
 	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>今日と明日の予定を画面に出します。</string>
+	<string>予定を画面に出し、「明日の予定は？」と聞かれたときに答えます。予定は、つないだパソコンの JARVIS にだけ伝えます。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>同じ Wi-Fi にあるパソコンの JARVIS とつなぎます。</string>
 	<key>NSMicrophoneUsageDescription</key>

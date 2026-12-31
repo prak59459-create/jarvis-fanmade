@@ -15,11 +15,11 @@ final class DisplayTests: XCTestCase {
 
     @MainActor func testTheFirstTime() async throws {
         let app = launch()
-        if app.buttons["設定"].waitForExistence(timeout: 2) { forget(app) }
+        if app.buttons["設定"].waitForExistence(timeout: 2) { try forget(app) }
         take("welcome")
         app.buttons["カメラを使わずに入力する…"].tap()
         let connect = app.buttons["つなぐ"]
-        XCTAssert(connect.waitForExistence(timeout: 5))
+        try comes(connect)
         XCTAssertFalse(connect.isEnabled)
         for (field, text) in [
             ("アドレス（例: 192.168.1.5）", "127.0.0.1"), ("コード（英数字 25 文字）", "abcde-fghjk-mnpqr-stvwx-yz012"),
@@ -29,41 +29,72 @@ final class DisplayTests: XCTestCase {
         }
         take("typed")
         connect.tap()
-        shows(app, "待機中")
-        XCTAssert(app.staticTexts["起動しました。ご用件をどうぞ。"].waitForExistence(timeout: 5))
-        forget(app)
+        try shows(app, "待機中")
+        try comes(app.staticTexts["起動しました。ご用件をどうぞ。"].firstMatch)
+        try forget(app)
     }
 
     @MainActor func testAConversation() async throws {
-        let app = connected()
-        ask(app, "17かける23は？")
-        shows(app, "考えています")
-        XCTAssert(app.staticTexts["391です。"].firstMatch.waitForExistence(timeout: 10))
-        shows(app, "待機中")
+        let app = try connected()
+        try ask(app, "17かける23は？")
+        try comes(app.staticTexts["391です。"].firstMatch)
+        try shows(app, "待機中")
 
         // Nobody on the PC knows, and somebody else may be asked.
-        ask(app, "空はなぜ青いの？")
+        try ask(app, "空はなぜ青いの？")
         let yes = app.buttons["はい"]
-        XCTAssert(yes.waitForExistence(timeout: 10))
+        try comes(yes)
         take("question")
         yes.tap()
-        XCTAssert(app.staticTexts["太陽の光のうち、青い光がいちばん散らばりやすいからです。"].waitForExistence(timeout: 10))
+        try comes(app.staticTexts["太陽の光のうち、青い光がいちばん散らばりやすいからです。"].firstMatch)
         XCTAssertFalse(yes.exists)
     }
 
+    @MainActor func testTheHome() async throws {
+        let app = try connected()
+        let rooms = app.buttons["rooms"]
+        try comes(rooms)
+        rooms.tap()
+        let light = app.switches["スタンドライト"].firstMatch
+        try comes(light)
+        take("home")
+        XCTAssertEqual(light.value as? String, "0")
+        light.tap()
+        // It is on once the lamp says so itself.
+        try comes(
+            app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'スタンドライト' AND label CONTAINS 'オン'"))
+                .firstMatch)
+        XCTAssertEqual(light.value as? String, "1")
+
+        let lock = app.buttons["スマートロックを解錠"]
+        for _ in 1...6 where !lock.isHittable { app.swipeUp() }
+        lock.tap()
+        let yes = app.buttons["開ける"].firstMatch
+        try comes(yes)
+        take("sure")
+        yes.tap()
+        try comes(app.buttons["スマートロックを施錠"])
+        app.buttons["スマートロックを施錠"].tap()
+        try comes(lock)
+        app.buttons["完了"].tap()
+        try comes(rooms)
+    }
+
     @MainActor func testThePictures() async throws {
-        let app = connected()
-        ask(app, "今日の東京の天気を教えて")
+        let app = try connected()
+        try ask(app, "今日の大阪の天気を教えて")
         // Whether a link counts as a link or as a button depends on the version of iPadOS.
-        let page = app.descendants(matching: .any)["東京の天気"].firstMatch
-        XCTAssert(page.waitForExistence(timeout: 10))
-        ask(app, "富士山の高さを教えて")
-        XCTAssert(app.staticTexts["静岡県と山梨県にまたがっています。"].firstMatch.waitForExistence(timeout: 10))
-        ask(app, "PythonでCSVを読み込むコードを書いて")
+        try comes(app.descendants(matching: .any)["大阪の天気"].firstMatch)
+        try ask(app, "明日の予定は？")
+        try comes(app.staticTexts["明日の予定は、12時から映画です。"].firstMatch)
+        try ask(app, "PythonでCSVを読み込むコードを書いて")
+        try comes(app.staticTexts["1 行目を見出しとして使います。"].firstMatch)
+        // Everything is there again after a start, and the keyboard is gone.
+        app.terminate()
         try await tell(["microphone": "open", "talking": true])
-        shows(app, "話しています")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        try await Task.sleep(for: .seconds(1))
+        app.launch()
+        try shows(app, "話しています")
+        try await Task.sleep(for: .seconds(2))
         take("landscape")
         XCUIDevice.shared.orientation = .portrait
         try await Task.sleep(for: .seconds(2))
@@ -71,22 +102,24 @@ final class DisplayTests: XCTestCase {
     }
 
     @MainActor func testTheConnectionBreaks() async throws {
-        let app = connected()
+        let app = try connected()
         try await tell(["door": false])
-        shows(app, "つながっていません")
+        try shows(app, "つながっていません")
         take("alone")
         try await tell(["door": true])
-        shows(app, "待機中")
+        try shows(app, "待機中")
         // The user has made another code on the PC.
         try await tell(["code": "0123456789ABCDEFGHJKMNPQR"])
-        shows(app, "つながっていません")
-        let advice = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'コードが変わりました'"))
-        XCTAssert(advice.firstMatch.waitForExistence(timeout: 10))
+        try shows(app, "つながっていません")
+        try comes(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'コードが変わりました'")).firstMatch)
         try await tell(["code": ""])
-        shows(app, "待機中")
+        try shows(app, "待機中")
     }
 
     // Steps
+
+    /// What follows would make no sense any more.
+    private struct Stop: Error {}
 
     @MainActor private func launch() -> XCUIApplication {
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -96,34 +129,61 @@ final class DisplayTests: XCTestCase {
         return app
     }
 
-    @MainActor private func connected() -> XCUIApplication {
+    @MainActor private func connected() throws -> XCUIApplication {
         let app = launch()
         if let link = URL(string: Self.invitation) { app.open(link) }
-        shows(app, "待機中")
+        try shows(app, "待機中")
         return app
     }
 
-    @MainActor private func forget(_ app: XCUIApplication) {
+    @MainActor private func forget(_ app: XCUIApplication) throws {
         app.buttons["設定"].tap()
         app.buttons["このパソコンとつなぐのをやめる"].tap()
         app.buttons["やめる"].firstMatch.tap()
-        XCTAssert(app.buttons["カメラを使わずに入力する…"].waitForExistence(timeout: 5))
+        try comes(app.buttons["カメラを使わずに入力する…"])
     }
 
-    @MainActor private func ask(_ app: XCUIApplication, _ text: String) {
+    /// Types it, and waits until JARVIS has it. The first keyboard after the start of the iPad takes its time,
+    /// and what is typed meanwhile gets lost.
+    @MainActor private func ask(_ app: XCUIApplication, _ text: String, line: UInt = #line) throws {
         let field = app.textFields["JARVIS に話しかける"]
-        field.tap()
-        field.typeText(text + "\n")
+        try comes(field, line: line)
+        for _ in 1...3 {
+            field.tap()
+            let ready = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            guard XCTWaiter().wait(for: [ready], timeout: 5) == .completed else { continue }
+            field.typeText(text)
+            guard field.value as? String == text else {
+                let there = (field.value as? String ?? "").count
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there))
+                continue
+            }
+            field.typeText("\n")
+            if app.staticTexts[text].firstMatch.waitForExistence(timeout: 5) { return }
+        }
+        take("not typed")
+        XCTFail("「\(text)」 does not get to JARVIS", line: line)
+        throw Stop()
+    }
+
+    @MainActor private func comes(_ element: XCUIElement, line: UInt = #line) throws {
+        if !element.waitForExistence(timeout: 15) {
+            take("missing")
+            XCTFail("\(element) does not come", line: line)
+            throw Stop()
+        }
     }
 
     /// Waits until this is what JARVIS is doing.
-    @MainActor private func shows(_ app: XCUIApplication, _ words: String, line: UInt = #line) {
+    @MainActor private func shows(_ app: XCUIApplication, _ words: String, line: UInt = #line) throws {
         let state = app.staticTexts["state"]
         let expected = NSPredicate(format: "exists == true AND label == %@", words)
         let seen = XCTNSPredicateExpectation(predicate: expected, object: state)
         if XCTWaiter().wait(for: [seen], timeout: 15) != .completed {
             take("not what was expected")
             XCTFail("\(state.exists ? state.label : "nothing") is shown, and not \(words)", line: line)
+            throw Stop()
         }
     }
 

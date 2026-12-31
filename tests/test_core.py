@@ -142,6 +142,7 @@ class Hands(NoHands):
         self.takes: Callable[[], Awaitable[None]] = self._no_time
         self.looks = False
         self.outside = False
+        self.public = False
         self.done: list[tuple[str, str, bool]] = []
 
     async def _no_time(self) -> None:
@@ -154,7 +155,7 @@ class Hands(NoHands):
             return Done("照明をつけました。" if on else "照明を消しました。", self.light(not on))
 
         what = "照明をつける" if on else "照明を消す"
-        return Deed(what, do, leave=self.leave, looks=self.looks)
+        return Deed(what, do, leave=self.leave, looks=self.looks, outside=self.outside, public=self.public)
 
     def grasp(self, text: str) -> Deed | None:
         if text == "玄関の電気をつけて":
@@ -1421,6 +1422,45 @@ async def test_no_service_outside_gets_the_hands(cloud: Cloud) -> None:
     await table.quiet()
     assert all(not cloud.asked(service) for service in (GROQ, GEMINI))
     assert table.expert.offered == [["light", "read"]]
+
+
+@pytest.mark.parametrize("public", [False, True])
+async def test_what_is_done_at_home_stays_at_home(cloud: Cloud, public: bool) -> None:
+    hands = Hands()
+    hands.public = public
+    table = Table(hands=hands)
+    ready(cloud, table, GEMINI)
+    await table.say("電気をつけて")
+    await table.say("ジェミニに聞いて、空はなぜ青いの")
+    await table.quiet()
+    (request,) = cloud.asked(GEMINI)
+    told = [m["content"] for m in request["messages"][1:]]
+    assert told == [*(("電気をつけて", "照明をつけました。") if public else ()), "空はなぜ青いの"]
+
+
+async def test_nobody_outside_knows_what_is_meant_by_that(cloud: Cloud) -> None:
+    table = Table(hands=Hands(), consent=Consent.GIVEN)
+    ready(cloud, table)
+    table.core.first = GROQ.id
+    table.expert.scripts = [[DELIVERED, "はい、照明のことです。"]]
+    await table.say("電気をつけて")
+    await table.say("それはどういう意味ですか")
+    await table.quiet()
+    assert not cloud.asked(GROQ)
+    assert "照明をつけました。" in str(table.expert.asked[0])
+
+
+async def test_what_others_have_written_is_read_out_and_nothing_else() -> None:
+    table, hands = with_hands()
+    hands.outside = True
+    await table.say("電気をつけて")
+    # It is part of the conversation now, so the expert reads it as well.
+    table.expert.scripts = [[DELIVERED, Call("light", {"on": False})], ["やめておきます。"]]
+    await table.say("やっぱり電気はいらないかな")
+    await table.is_asked()
+    await table.say("いいえ")
+    await table.quiet()
+    assert hands.lit
 
 
 async def test_a_greeting_that_is_a_scene_too() -> None:

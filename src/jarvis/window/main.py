@@ -55,6 +55,7 @@ from ..core.events import (
 from ..core.expert import HERE
 from ..doctor import doctor
 from ..hearing import try_out
+from ..home.view import NOTHING
 from ..voice.listener import Mode
 from . import desktop, markup
 from .chat import Conversation, Entry
@@ -251,7 +252,7 @@ class Window(QMainWindow):
         self._side.rest("")
         self._who.setEnabled(False)
         self._yes_or_no.hide()
-        self._home.show_home(None)
+        self._home.show_home(NOTHING)
         self._show_ipads(0)
         if not self._go_on():
             if not job.error:

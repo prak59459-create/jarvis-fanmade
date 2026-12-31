@@ -11,7 +11,7 @@ import logging
 import socket
 import ssl
 from importlib.metadata import version
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 from websockets.asyncio.server import ServerConnection, broadcast, serve
@@ -66,6 +66,9 @@ class Host(Protocol):
 
     def touch(self, id: str, action: str, value: object, agreed: bool) -> None:
         """The user has tapped something at home."""
+
+    def plan(self, plans: list[Any] | None) -> None:
+        """What the user has planned; None if that is nobody's business any more."""
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker, in dB."""
@@ -183,6 +186,8 @@ class Door:
                 self._host.turn_microphone(mode)
             case {"home": {"id": str(id), "action": str(action), **more}}:
                 self._host.touch(id, action, more.get("value"), more.get("agreed") is True)
+            case {"agenda": list() | None as plans}:
+                self._host.plan(plans)
             case {"prefer": str(who)} if who in (HERE, "cloud", *PROVIDERS):
                 self._host.choose(who)
             case _:

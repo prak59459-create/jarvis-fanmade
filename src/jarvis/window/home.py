@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..home.view import NOTHING
 from .column import Column
 
 # What a click will do, in one word
@@ -46,15 +47,15 @@ _TILE = 218
 # What comes in while somebody is at a slider would pull it out of their hand.
 _HANDS_OFF = 2.0
 _MISSING = {
+    "none": (
+        "家電は、まだつながっていません。\n\n"
+        "Home Assistant（家電をまとめる無料のソフト）とつなぐと、照明・エアコン・カーテン・テレビ・鍵などを、"
+        "声でもここからでも操作できます。"
+    ),
     "connecting": "Home Assistant とつないでいます…",
     "unreachable": "Home Assistant につながりません。動いているか確認してください。つながるまで、何度でも試します。",
     "refused": "Home Assistant に入れません。もう一度つないでください。",
 }
-_NOT_YET = (
-    "家電は、まだつながっていません。\n\n"
-    "Home Assistant（家電をまとめる無料のソフト）とつなぐと、照明・エアコン・カーテン・テレビ・鍵などを、"
-    "声でもここからでも操作できます。"
-)
 _EMPTY = "JARVIS に使わせる家電が、まだ選ばれていません。"
 
 
@@ -66,7 +67,6 @@ class HomePage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self._told: Mapping[str, Any] | None = None
         self._built: object = None
         self._tiles: dict[str, Tile] = {}
         self._rooms: list[Room] = []
@@ -83,19 +83,17 @@ class HomePage(QWidget):
         column.addWidget(self._words)
         column.addWidget(self._begin, 0, Qt.AlignmentFlag.AlignLeft)
         column.addWidget(self._list, 1)
-        self.show_home(None)
+        self.show_home(NOTHING)
 
-    def show_home(self, told: Mapping[str, Any] | None) -> None:
-        self._told = told
-        status = told["status"] if told else ""
-        things = bool(told and (told["rooms"] or told["scenes"]))
-        words = _NOT_YET if not told else _MISSING.get(status, "" if things else _EMPTY)
+    def show_home(self, told: Mapping[str, Any]) -> None:
+        status, things = told["status"], bool(told["rooms"] or told["scenes"])
+        words = _MISSING.get(status, "" if things else _EMPTY)
         self._words.setText(words)
         self._words.setVisible(bool(words))
-        self._begin.setText("使う家電を選ぶ…" if told and status == "online" else "家電をつなぐ…")
+        self._begin.setText("使う家電を選ぶ…" if status == "online" else "家電をつなぐ…")
         self._begin.setVisible(bool(words) and status not in ("connecting", "unreachable"))
         self._list.setVisible(things and status == "online")
-        if told and things:
+        if things:
             self._show_things(told)
 
     def _show_things(self, told: Mapping[str, Any]) -> None:

@@ -221,8 +221,8 @@ def test_what_is_said_is_seen_there_too(desk: Desk, window: Window) -> None:
 
 
 def test_home_assistant_goes_away_and_comes_back(desk: Desk, window: Window, ha: HomeAssistant) -> None:
-    told = window._home._told
-    assert told
+    assert window._app
+    told = window._app._door._board.everything()["home"]
     window._home.show_home({**told, "status": "unreachable"})
     assert "つながりません" in seen(window._home)
     assert not window._home._list.isVisible()
