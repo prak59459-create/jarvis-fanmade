@@ -41,11 +41,13 @@ struct Root: View {
 
 /// Everything at a glance. How it is arranged depends on how much room there is.
 struct Display: View {
+    @State private var isUpright = false
+
     var body: some View {
         GeometryReader { room in
             if room.size.width < 700 {
                 Narrow()
-            } else if room.size.width < 1000 || room.size.height > room.size.width {
+            } else if room.size.width < 1000 || isUpright {
                 HStack(spacing: 16) {
                     Cards().frame(width: 290)
                     VStack(spacing: 16) {
@@ -62,6 +64,17 @@ struct Display: View {
                 }
                 .padding(16)
             }
+        }
+        // The keyboard takes room away, but it does not turn the iPad. If everything were arranged anew then,
+        // it would be gone again before the first letter.
+        .background {
+            Color.clear
+                .onGeometryChange(for: Bool.self) {
+                    $0.size.height > $0.size.width
+                } action: {
+                    isUpright = $0
+                }
+                .ignoresSafeArea(.keyboard)
         }
     }
 }

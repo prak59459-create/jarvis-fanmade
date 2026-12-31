@@ -24,10 +24,9 @@ struct Talk: View {
             } else {
                 Conversation(entries: board.entries)
             }
-            if jarvis.contact == .there {
-                if board.state.asks { YesOrNo() }
-                Typing()
-            }
+            if board.state.asks, jarvis.contact == .there { YesOrNo() }
+            // It stays while the connection is gone, or what somebody is just typing would be lost.
+            Typing()
         }
         .padding(16)
         .background(.panel.opacity(0.5), in: .rect(cornerRadius: 18))
@@ -274,14 +273,17 @@ private struct Typing: View {
                 .labelStyle(.iconOnly)
                 .font(.largeTitle)
                 .frame(minWidth: 44, minHeight: 44)
-                .disabled(isEmpty)
+                .foregroundStyle(canSend ? .glow : .line)
+                .disabled(!canSend)
         }
     }
 
-    private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool {
+        jarvis.contact == .there && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private func send() {
-        guard !isEmpty else { return }
+        guard canSend else { return }
         jarvis.say(text)
         text = ""
         // The keyboard on the screen would cover what JARVIS shows now.

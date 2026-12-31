@@ -146,19 +146,18 @@ final class DisplayTests: XCTestCase {
     /// Types it, and waits until JARVIS has it. The first keyboard after the start of the iPad takes its time,
     /// and what is typed meanwhile gets lost.
     @MainActor private func ask(_ app: XCUIApplication, _ text: String, line: UInt = #line) throws {
-        let field = app.textFields["JARVIS に話しかける"]
+        let name = "JARVIS に話しかける"
+        let field = app.textFields[name]
         try comes(field, line: line)
-        for _ in 1...3 {
+        for _ in 1...5 {
             field.tap()
-            let ready = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
-            guard XCTWaiter().wait(for: [ready], timeout: 5) == .completed else { continue }
-            field.typeText(text)
-            guard field.value as? String == text else {
-                let there = (field.value as? String ?? "").count
-                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there))
-                continue
+            guard isReady(field) else { continue }
+            // As long as nothing is typed, the name of the field stands there.
+            if let rest = field.value as? String, rest != name, !rest.isEmpty {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: rest.count))
             }
+            field.typeText(text)
+            guard field.value as? String == text, isReady(field) else { continue }
             field.typeText("\n")
             if app.staticTexts[text].firstMatch.waitForExistence(timeout: 5) { return }
         }
@@ -185,6 +184,16 @@ final class DisplayTests: XCTestCase {
             XCTFail("\(state.exists ? state.label : "nothing") is shown, and not \(words)", line: line)
             throw Stop()
         }
+    }
+
+    /// Whether the keyboard writes there, and goes on to do so: the one for the last question may be just leaving.
+    @MainActor private func isReady(_ field: XCUIElement) -> Bool {
+        func comes(_ focus: Bool, within seconds: TimeInterval) -> Bool {
+            let so = NSPredicate(format: "hasKeyboardFocus == %@", NSNumber(value: focus))
+            let seen = XCTNSPredicateExpectation(predicate: so, object: field)
+            return XCTWaiter().wait(for: [seen], timeout: seconds) == .completed
+        }
+        return comes(true, within: 10) && !comes(false, within: 2)
     }
 
     @MainActor private func take(_ name: String) {
