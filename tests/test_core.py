@@ -144,6 +144,7 @@ class Hands(NoHands):
         self.outside = False
         self.public = False
         self.done: list[tuple[str, str, bool]] = []
+        self.wishes: list[str] = []
 
     async def _no_time(self) -> None:
         pass
@@ -167,7 +168,9 @@ class Hands(NoHands):
     def concerns(self, text: str) -> bool:
         return "電気" in text or "暗い" in text
 
-    def tools(self) -> Sequence[Tool]:
+    def tools(self, wish: str = "") -> Sequence[Tool]:
+        self.wishes.append(wish)
+
         async def light(filled_in: Mapping[str, Any]) -> Deed | str:
             return self.light(bool(filled_in["on"]))
 
@@ -179,7 +182,7 @@ class Hands(NoHands):
             Tool("read", "ファイルを読む", read, outside=self.outside),
         ]
 
-    def surroundings(self) -> str:
+    def surroundings(self, wish: str = "") -> str:
         return "照明: " + ("オン" if self.lit else "オフ")
 
     async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:

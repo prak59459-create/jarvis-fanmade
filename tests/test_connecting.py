@@ -264,6 +264,9 @@ class VirtualBox:
                 self.running.add(name)
             case "controlvm", name, "acpipowerbutton" if self.deaf:
                 pass
+            case "controlvm", name, "nic1" | "natpf1" as part, how:
+                assert name in self.running
+                self.machines[name][part] = how
             case "controlvm", name, _:
                 self.running.discard(name)
             case "showvminfo", name, _:
@@ -335,10 +338,12 @@ async def test_the_home_network_does_not_let_it_in(
     assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
     assert box.machines[machine.NAME]["nic1"] == "nat"
     assert box.machines[machine.NAME]["natpf1"] == "jarvis,tcp,127.0.0.1,8123,,8123"
+    # It was not switched off for that.
+    assert [what[0] for what in box.told].count("startvm") == 1 and box.running
     # Without a card of the home network it is behind this PC from the start.
     other = VirtualBox(monkeypatch, card="169.254.1.1")
     assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
-    assert ("controlvm", machine.NAME, "poweroff") not in other.told
+    assert not [what for what in other.told if what[0] == "controlvm"]
 
 
 async def test_half_a_machine_is_taken_away(image: list[Path], monkeypatch: pytest.MonkeyPatch) -> None:

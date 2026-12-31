@@ -30,6 +30,8 @@ class Route:
     ask: tuple[str, ...] = ()
     # Several AIs answer the same question, and their answers are put together.
     together: bool = False
+    # What was said before, if it goes on with that.
+    after: str = ""
 
 
 class Switch(StrEnum):
@@ -242,6 +244,12 @@ def switch(text: str) -> tuple[Switch | str, ...]:
     return ()
 
 
+def goes_on(text: str) -> bool:
+    """Whether it goes on with what was just being done: 「もう一つ足して」, 「やっぱり3時にして」, 「それを消して」"""
+    text = unicodedata.normalize("NFKC", text).strip().rstrip("。、.!！?？")
+    return leans_on_the_rest(text) or bool(_GOES_ON.search(text))
+
+
 def leaves_open_what(text: str) -> bool:
     """「元に戻して」 may mean who answers, and it may mean the lamp."""
     return bool(_JUST_BACK.match(unicodedata.normalize("NFKC", text).strip()))
@@ -254,6 +262,10 @@ def _who(text: str) -> tuple[str, ...]:
 # 「今日の天気を調べて、あと俳句を一句」
 _AND_ALSO = re.compile(
     r"[、。,\s]*(?:あと(?:は)?(?!で|に|の|から|\d)|それと|それから|ついでに|あわせて|合わせて|もう一つ|もうひとつ)[、,\s]*"
+)
+_GOES_ON = re.compile(
+    r"^(?:もう(?:一|1|ひと|少し|ちょっと)|あと|やっぱり?|ついでに|追加|続けて|ほかに|他に|次|今度は|今のを?|さっきの)"
+    r"|(?:し|入れ|消し|変え|書い|足し|直し|戻し|移し|開い|閉じ|見せ|読ん|送っ)[てで](?:おいて|みて)?(?:ください|くれる|ほしい|ね|よ)*$"
 )
 _LEANS_ON_THE_REST = re.compile(
     r"^(?:それ|その|これ|この|あれ|あの|そこ|ここ|同じ|結果|さっき|もっと|じゃあ|では|ほかに|他に|続き|いつ|いくら|どこ|誰|なんで|どうして)"

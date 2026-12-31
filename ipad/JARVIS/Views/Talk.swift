@@ -52,27 +52,37 @@ private struct Conversation: View {
         }
         .scrollPosition($place)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        // The questions of JARVIS and the keyboard take away room. The end stays where it can be read.
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: Bool.self) { scroll in
-            scroll.visibleRect.maxY >= scroll.contentSize.height - 60
-        } action: { _, atEnd in
-            follows = atEnd
+        // Only the hand of the user decides that. The end also gets out of sight when something takes away room.
+        .onScrollPhaseChange { before, now, scroll in
+            if now == .interacting {
+                follows = false
+            } else if now == .idle, before == .interacting || before == .decelerating {
+                let end = scroll.geometry.contentSize.height + scroll.geometry.contentInsets.bottom
+                follows = scroll.geometry.visibleRect.maxY >= end - 60
+            }
         }
-        .onChange(of: entries) {
-            if follows { withAnimation { place.scrollTo(edge: .bottom) } }
+        // There is more to read, or less room for it, as with the keyboard or a question of JARVIS.
+        .onScrollGeometryChange(for: CGSize.self) { scroll in
+            CGSize(width: scroll.contentSize.height, height: scroll.containerSize.height)
+        } action: { _, _ in
+            if follows { goToEnd() }
         }
         .overlay(alignment: .bottomTrailing) {
             if !follows {
-                Button("最後まで進む", systemImage: "arrow.down") { withAnimation { place.scrollTo(edge: .bottom) } }
+                Button("最後まで進む", systemImage: "arrow.down", action: goToEnd)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.circle)
                     .foregroundStyle(.ink)
             }
         }
+    }
+
+    private func goToEnd() {
+        follows = true
+        withAnimation { place.scrollTo(edge: .bottom) }
     }
 }
 

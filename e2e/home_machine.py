@@ -1,6 +1,7 @@
 """JARVIS sets up Home Assistant on a fresh Windows, and then talks to it. See home.yml."""
 
 import asyncio
+import contextlib
 import os
 import sys
 import time
@@ -31,13 +32,37 @@ async def user_signs_up(url: str) -> str:
         return str(key.json()["access_token"])
 
 
-async def main() -> bool:
-    folder = Path(os.environ["RUNNER_TEMP"]) / "家 の"
+async def watch(folder: Path) -> None:
+    """What stands on the screen of the machine, and what it answers. Nobody else sees that."""
+    began = time.monotonic()
+    said = ""
+    while True:
+        await asyncio.sleep(20)
+        now = f"{time.monotonic() - began:04.0f}"
+        with contextlib.suppress(machine.NotBuilt):
+            if await machine.is_running():
+                await machine._manage("controlvm", machine.NAME, "screenshotpng", str(folder / f"{now}.png"))
+        try:
+            async with httpx.AsyncClient(timeout=5, trust_env=False) as http:
+                answer = await http.get("http://127.0.0.1:8123/manifest.json")
+            says = f"{answer.status_code} {answer.text[:80]!r}"
+        except httpx.HTTPError as error:
+            says = type(error).__name__
+        if says != said:
+            print(f"    after {now} s: {says}", flush=True)
+            said = says
+
+
+async def main(folder: Path, screens: Path) -> bool:
     if why := machine.trouble(folder):
         print(why)
         return False
     began = time.monotonic()
-    url = await machine.build(folder, OnTerminal(), first_sign=60)
+    watching = asyncio.create_task(watch(screens))
+    try:
+        url = await machine.build(folder, OnTerminal(), first_sign=60)
+    finally:
+        watching.cancel()
     print(f"{url} answers after {time.monotonic() - began:.0f} s")
     link = Link(url, await sign_in._long_lived(url, await user_signs_up(url)))
     running = asyncio.create_task(link.run())
@@ -60,4 +85,6 @@ async def main() -> bool:
 
 
 if __name__ == "__main__":
-    sys.exit(0 if asyncio.run(main()) else 1)
+    here = Path(os.environ["RUNNER_TEMP"])
+    (here / "screens").mkdir()
+    sys.exit(0 if asyncio.run(main(here / "家 の", here / "screens")) else 1)

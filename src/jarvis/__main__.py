@@ -47,6 +47,10 @@ def main() -> None:
                 from .home import terminal as at_home
 
                 done = asyncio.run(at_home.choose(args.wish, args.what, token=args.token))
+            case "mcp":
+                from .plugs import terminal as plugs
+
+                done = asyncio.run(plugs.choose(args.wish, args.what, name=args.name))
             case "bench":
                 from .bench import bench
 
@@ -134,6 +138,21 @@ def _arguments() -> argparse.Namespace:
     home.add_argument(
         "--token", action="store_true", help="ブラウザの代わりに、Home Assistant で作ったトークンでつなぐ"
     )
+    mcp = commands.add_parser("mcp", help="ほかのサービスやプログラムの道具（MCP）を足す・見る・消す")
+    mcp.add_argument(
+        "wish",
+        nargs="?",
+        choices=("add", "key", "signin", "allow", "words", "on", "off", "remove"),
+        metavar="add/key/signin/allow/words/on/off/remove",
+        help="足す・キーを入れる・サインインする・確認のしかた・呼び方・使う・使わない・消す。省くと一覧を表示",
+    )
+    mcp.add_argument(
+        "what",
+        nargs=argparse.REMAINDER,
+        metavar="値",
+        help="アドレスかコマンドか JSON のファイル（add）、名前と、その後に決めること（ほか）",
+    )
+    mcp.add_argument("--name", default="", metavar="名前", help="足すときに付ける名前（add の前に書く）")
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(
         "--soak", type=float, default=0, metavar="分", help="続けて動かしてメモリの増え方も測る"

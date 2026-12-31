@@ -63,6 +63,7 @@ from .connect import Connecting
 from .home import HomePage
 from .ipad import Pairing
 from .options import Settings
+from .plugs import Plugging
 from .prepare import Preparation
 from .record import RecordPage
 from .report import Telling
@@ -130,6 +131,7 @@ class Window(QMainWindow):
         self._dialog: Settings | None = None
         self._pairing: Pairing | None = None
         self._connecting: Connecting | None = None
+        self._plugging: Plugging | None = None
         self._ipads = 0
         self._experts = Experts(config.expert.model, ())
         self._first = config.cloud.first
@@ -461,6 +463,15 @@ class Window(QMainWindow):
         dialog.setModal(True)
         dialog.show()
 
+    def open_plugs(self) -> None:
+        self._plugging = dialog = Plugging(
+            self._worker, lambda: self._app.plugged if self._app else None, self
+        )
+        dialog.changed.connect(lambda name: self._to_app(lambda app: app.plug_in(name)))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
     def _home_changed(self, config: Config) -> None:
         self._config = config
         self._to_app(lambda app: app.connect_home(config.home))
@@ -498,6 +509,8 @@ class Window(QMainWindow):
             self._prepare()
         elif link == markup.HOME:
             self.open_home()
+        elif link == markup.PLUGS:
+            self.open_plugs()
         elif link.startswith(markup.SETTINGS):
             self.open_settings(link.removeprefix(markup.SETTINGS))
         elif link.startswith(("https://", "http://")):
@@ -550,6 +563,7 @@ class Window(QMainWindow):
         menu.addAction("設定…", self.open_settings)
         menu.addAction("iPad をつなぐ…", self.open_pairing)
         menu.addAction("家電をつなぐ…", self.open_home)
+        menu.addAction("道具を足す…", self.open_plugs)
         menu.addAction("準備と点検…", self._prepare)
         menu.addAction("聞こえ方を確かめる…", lambda: self._go_elsewhere("hear"))
         menu.addSeparator()

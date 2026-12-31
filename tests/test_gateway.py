@@ -20,6 +20,7 @@ class Lamp:
 
     can: Sequence[str] = ("照明の操作",)
     cannot: Sequence[str] = ()
+    own = True
 
     def __init__(self) -> None:
         self.on = False

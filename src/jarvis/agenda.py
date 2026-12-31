@@ -64,6 +64,8 @@ def read(plans: Sequence[Any]) -> tuple[Appointment, ...]:
 class Agenda:
     """Tells at once what is planned, and lets the expert look at it."""
 
+    own = True
+
     def __init__(self) -> None:
         self._now: tuple[Appointment, ...] | None = None
         self._since = 0.0

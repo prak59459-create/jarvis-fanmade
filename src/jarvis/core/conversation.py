@@ -33,6 +33,8 @@ class Turn:
     private: bool = False
     # It holds words that neither the user nor JARVIS has written.
     outside: bool = False
+    # If it took the hands of JARVIS: the words that tell what it was about.
+    by_hand: str = ""
 
     def finish(self, reply: str, source: Source) -> None:
         self.reply, self.source, self.replied = reply, source, time.monotonic()

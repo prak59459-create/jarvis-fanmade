@@ -25,6 +25,7 @@ from ..config import Config, ConfigError
 from ..home import machine, sign_in
 from ..home.link import visit
 from . import markup
+from .parts import page, words
 from .report import Report, Telling
 from .worker import Job, Worker
 
@@ -62,11 +63,10 @@ class Connecting(QDialog):
         # What was ticked or not a moment ago, and Home Assistant has not heard of yet
         self._ticked: dict[str, bool] = {}
 
-        self._said = _words("")
-        self._said.setProperty("kind", "dim")
+        self._said = words(dim=True)
         self._pages = QStackedWidget()
-        for page in (self._first_page(), self._machine_page(), self._things_page()):
-            self._pages.addWidget(page)
+        for content in (self._first_page(), self._machine_page(), self._things_page()):
+            self._pages.addWidget(content)
         close = QPushButton("閉じる")
         close.clicked.connect(self.reject)
         row = QHBoxLayout()
@@ -91,8 +91,8 @@ class Connecting(QDialog):
     # The pages
 
     def _first_page(self) -> QWidget:
-        page, column = _page("家電をつなぐ")
-        column.addWidget(_words(_ABOUT))
+        content, column = page("家電をつなぐ")
+        column.addWidget(words(_ABOUT))
         self._where = QComboBox()
         self._where.setEditable(True)
         self._where.setLineEdit(typed := QLineEdit())
@@ -106,10 +106,9 @@ class Connecting(QDialog):
         row.addWidget(self._where, 1)
         row.addWidget(self._again)
         column.addLayout(row)
-        self._found = _words("")
-        self._found.setProperty("kind", "dim")
+        self._found = words(dim=True)
         column.addWidget(self._found)
-        column.addWidget(_words(_FIRST))
+        column.addWidget(words(_FIRST))
         self._begin = QPushButton("つなぐ")
         self._begin.setProperty("kind", "main")
         self._begin.clicked.connect(lambda: self._sign_in())
@@ -130,27 +129,25 @@ class Connecting(QDialog):
         self._token.returnPressed.connect(self._sign_in)
         column.addWidget(self._token)
         column.addStretch()
-        make = _words(_MAKE, plain=False)
-        make.setOpenExternalLinks(True)
-        column.addWidget(make)
+        column.addWidget(words(_MAKE, plain=False))
         self._make = QPushButton("このパソコンに作る…")
         self._make.clicked.connect(self._build)
         column.addWidget(self._make, 0, Qt.AlignmentFlag.AlignLeft)
-        return page
+        return content
 
     def _machine_page(self) -> QWidget:
-        page, column = _page("Home Assistant を作る")
+        content, column = page("Home Assistant を作る")
         self._report = Report()
         self._report.followed.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
         column.addWidget(self._report, 1)
         self._stop = QPushButton("中止")
         self._stop.clicked.connect(self._stop_building)
         column.addWidget(self._stop, 0, Qt.AlignmentFlag.AlignLeft)
-        return page
+        return content
 
     def _things_page(self) -> QWidget:
-        page, column = _page("家電")
-        self._state = _words("")
+        content, column = page("家電")
+        self._state = words()
         column.addWidget(self._state)
         self._room = QComboBox()
         self._room.setAccessibleName("JARVIS がいる部屋")
@@ -160,9 +157,9 @@ class Connecting(QDialog):
         row.addWidget(self._room)
         row.addStretch()
         column.addLayout(row)
-        room = _words("部屋を言わずに「電気をつけて」と言うと、この部屋の照明をつけます。")
-        room.setProperty("kind", "dim")
-        column.addWidget(room)
+        column.addWidget(
+            words("部屋を言わずに「電気をつけて」と言うと、この部屋の照明をつけます。", dim=True)
+        )
         column.addWidget(QLabel("JARVIS に使わせる家電"))
         self._things = QTreeWidget()
         self._things.setHeaderHidden(True)
@@ -182,7 +179,7 @@ class Connecting(QDialog):
             buttons.addWidget(button)
         buttons.addStretch()
         column.addLayout(buttons)
-        return page
+        return content
 
     # Finding it, and getting in
 
@@ -393,21 +390,3 @@ class Connecting(QDialog):
         job = Job(self._worker, work, lambda job: None if self._gone else then(job))
         self._jobs = [before for before in self._jobs if before.running] + [job]
         return job
-
-
-def _page(title: str) -> tuple[QWidget, QVBoxLayout]:
-    page = QWidget()
-    column = QVBoxLayout(page)
-    column.setContentsMargins(0, 0, 0, 0)
-    column.setSpacing(10)
-    head = QLabel(title)
-    head.setProperty("kind", "title")
-    column.addWidget(head)
-    return page, column
-
-
-def _words(text: str, *, plain: bool = True) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setTextFormat(Qt.TextFormat.PlainText if plain else Qt.TextFormat.RichText)
-    return label

@@ -45,6 +45,7 @@ _MOST_MEMORY_LEFT = 3e9
 _VIRTUALBOX = "https://www.virtualbox.org/wiki/Downloads"
 # In the home network it goes by its own name. Behind the PC only the PC gets at it.
 _OPEN, _BEHIND = f"http://homeassistant.local:{PORT}", f"http://127.0.0.1:{PORT}"
+_WAY_IN = f"jarvis,tcp,127.0.0.1,{PORT},,{PORT}"
 # The machine is up long before Home Assistant is, and says that it is getting ready.
 _FIRST_SIGN = 300.0
 _FIRST_START = 2400.0
@@ -214,7 +215,7 @@ def _network(adapter: str) -> Sequence[str]:
     """In the home network it finds the things at home by itself. If that can't be, it is behind this PC."""
     if adapter:
         return ("--nic1", "bridged", "--bridgeadapter1", adapter)
-    return ("--nic1", "nat", "--natpf1", f"jarvis,tcp,127.0.0.1,{PORT},,{PORT}")
+    return ("--nic1", "nat", "--natpf1", _WAY_IN)
 
 
 async def _adapter() -> str:
@@ -239,10 +240,9 @@ async def _wait(tell: Teller, first_sign: float) -> str:
     if url == _OPEN and not await _until_answer(url, first_sign):
         # Some networks take only one computer at each plug.
         tell.say("  家のネットワークからは見つからないので、このパソコンを通してつなぎます…")
-        await _manage("controlvm", NAME, "poweroff")
-        await _until_off()
-        await _manage("modifyvm", NAME, *_network(""))
-        await start()
+        # It goes on running meanwhile: to switch it off now would break what it is just unpacking.
+        await _manage("controlvm", NAME, "nic1", "nat")
+        await _manage("controlvm", NAME, "natpf1", _WAY_IN)
         url = _BEHIND
     loop = asyncio.get_running_loop()
     end = loop.time() + _FIRST_START
@@ -273,15 +273,6 @@ async def _until_answer(url: str, patience: float) -> bool:
         except (OSError, TimeoutError):
             await asyncio.sleep(2)
     return False
-
-
-async def _until_off() -> None:
-    for _ in range(60):
-        if not await is_running():
-            # It says so a moment before it lets go of the machine.
-            await asyncio.sleep(2)
-            return
-        await asyncio.sleep(1)
 
 
 def _why_not_started(said: str) -> str:

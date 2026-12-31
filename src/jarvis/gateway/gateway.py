@@ -6,6 +6,7 @@ mind for as long as it can be taken back.
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -23,6 +24,9 @@ log = logging.getLogger(__name__)
 # How many of the last deeds can be taken back, and for how long the user can do that with a word.
 _UNDOABLE = 50
 _JUST_NOW = 600.0
+# The expert has read all its tools before it begins, and there is only so much that it can keep in mind.
+_MOST_TOOLS = 24
+_MOST_LETTERS = 12_000
 
 _UNDO = re.compile(
     r"((今|いま|さっき|先ほど|直前|最後)の?(操作|やつ|変更)?(を|は)?[、\s]*)?"
@@ -42,6 +46,10 @@ class Part(Protocol):
     def cannot(self) -> Sequence[str]: ...
 
     def grasp(self, text: str) -> Deed | None: ...
+
+    # Whether it is one of our own, which are at hand even if the words don't tell what they are about.
+    @property
+    def own(self) -> bool: ...
 
     def concerns(self, text: str) -> bool: ...
 
@@ -88,11 +96,25 @@ class Gateway:
     def concerns(self, text: str) -> bool:
         return any(part.concerns(text) for part in self.parts)
 
-    def tools(self) -> Sequence[Tool]:
-        return [replace(tool, use=self._watched(tool)) for part in self.parts for tool in part.tools()]
+    def tools(self, wish: str = "") -> Sequence[Tool]:
+        tools = [tool for part in self._fitting(wish) for tool in part.tools()]
+        room = _MOST_LETTERS
+        for count, tool in enumerate(tools):
+            room -= len(tool.about) + len(json.dumps(tool.takes, ensure_ascii=False))
+            if count == _MOST_TOOLS or (room < 0 and count):
+                log.warning("too many tools at once: %d of %d are offered", count, len(tools))
+                tools = tools[:count]
+                break
+        return [replace(tool, use=self._watched(tool)) for tool in tools]
 
-    def surroundings(self) -> str:
-        return "\n\n".join(text for part in self.parts if (text := part.surroundings()))
+    def surroundings(self, wish: str = "") -> str:
+        return "\n\n".join(text for part in self._fitting(wish) if (text := part.surroundings()))
+
+    def _fitting(self, wish: str) -> list[Part]:
+        """The parts that a wish is about. If it does not say, any of our own."""
+        meant = {id(part) for part in self.parts if wish and part.concerns(wish)}
+        # What has no tools only tells how things are, and that in a few words.
+        return [p for p in self.parts if id(p) in meant or (p.own and (not meant or not p.tools()))]
 
     async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
         """Does it, if it may be done, and writes it down."""
@@ -116,7 +138,7 @@ class Gateway:
             said = str(why)
             raise
         finally:
-            if not deed.looks:
+            if not deed.looks or deed.sends:
                 number = self.record.add(deed.what, deed.sort, wish, agreed, outcome, said)
                 self._remember(number, done)
                 self._noted()

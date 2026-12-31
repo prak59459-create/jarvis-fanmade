@@ -153,6 +153,7 @@ class Sky:
     """Tells at once what the weather is like where the user lives. For any other place the web is asked."""
 
     cannot: Sequence[str] = ()
+    own = True
 
     def __init__(self) -> None:
         self._now: Weather | None = None

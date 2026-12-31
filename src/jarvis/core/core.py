@@ -8,7 +8,7 @@ meanwhile: the router says what a request takes, and the pool who can do it.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, aclosing, nullcontext
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -55,6 +55,8 @@ _LATE_ANSWER_LIMIT = 10.0
 _WORTH_WAITING = 30.0
 # How much of the conversation an AI service gets to read. The free ones allow only so many words per minute.
 _MOST_LETTERS = 3000
+# So much of the words that a request goes on with still tells what it is about.
+_LONGEST_WISH = 400
 # A question that JARVIS asked longer ago than this is no longer waiting for an answer.
 _QUESTION_LIMIT = 60.0
 # What is done within this time needs no announcement: the user hears at once that it is done.
@@ -316,6 +318,8 @@ class Core:
         may_do = route.ask in ((), (HERE,)) and bool(self.hands.tools())
         if route.job is Job.DO and not may_do:
             route = replace(route, job=Job.TALK)
+        elif may_do and self._goes_on(turn, route):
+            return replace(route, job=Job.DO, after=past[-1].by_hand)
         elif may_do and self.hands.concerns(route.text):
             return replace(route, job=Job.DO)
         if not past:
@@ -334,6 +338,14 @@ class Core:
             if before.looked_up and route.job is Job.TALK:
                 return replace(route, job=Job.SEARCH)
         return route
+
+    def _goes_on(self, turn: Turn, route: Route) -> bool:
+        """「もう一つ足して」 after something that took the hands takes them as well, and so does the answer
+        to what JARVIS wants to know about it."""
+        past = self.conversation.before(turn)
+        if not past or not past[-1].by_hand or route.job not in (Job.TALK, Job.DO):
+            return False
+        return router.goes_on(route.text) or self.conversation.answers_a_question(turn)
 
     async def _delegate(self, turn: Turn, routes: list[Route], work: Work, *, agreed: bool = False) -> None:
         """Hands the turn to the experts, and says so once that is true. `agreed`: it may leave the computer."""
@@ -455,7 +467,7 @@ class Core:
         if deed.leave is Leave.REFUSED:
             self._tell(turn, instant.NOT_ALLOWED)
         elif deed.leave is Leave.ASK:
-            self._say(turn, _question(deed), Source.NOTICE)
+            self._put(turn, deed)
             no = self._leaves(turn, instant.LEFT_ALONE)
             self._wait_for(_Question(turn, lambda: self._do(turn, deed, True), no))
         else:
@@ -496,6 +508,8 @@ class Core:
                 done = await self.hands.perform(deed, wish=turn.user, agreed=agreed)
                 self._switched = self._switched and done.undo is None
                 turn.private, turn.outside = not deed.public, deed.outside
+                # What everybody may know can be talked about without the hands.
+                turn.by_hand = "" if deed.public else turn.user
                 self._tell(turn, done.said)
             except CannotDo as why:
                 self._tell(turn, str(why))
@@ -514,6 +528,12 @@ class Core:
         except TimeoutError:
             self._say(turn, instant.starting(Work.OTHER), Source.INSTANT)
 
+    def _put(self, turn: Turn, deed: Deed) -> None:
+        """The question whether to do it, with what there is to see about it."""
+        self._say(turn, deed.question or f"「{deed.what}」をしてもよろしいですか。", Source.NOTICE)
+        for line in deed.details.splitlines():
+            self._bus.publish(JarvisSaid(turn.id, line, Source.NOTICE, first=False, code=True))
+
     async def may_i(self, turn: Turn, deed: Deed) -> bool:
         """Asks the user whether to do it, and waits for the answer."""
         answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -528,7 +548,7 @@ class Core:
         async def no() -> None:
             settle(False)
 
-        self._say(turn, _question(deed), Source.NOTICE)
+        self._put(turn, deed)
         self._wait_for(_Question(turn, yes, no, lambda: settle(False)))
         return await answer
 
@@ -749,7 +769,10 @@ class _Job:
         web = web and route.job is not Job.DO and core._pool.rest_before_search <= _WORTH_WAITING
         abilities = prompts.Abilities(core.hands.can, core.hands.cannot)
         wary = any(turn.looked_up or turn.outside for turn in past)
-        reach = _Reach(self, task, wary=wary) if route.job is Job.DO else None
+        reach = None
+        if route.job is Job.DO:
+            wish = f"{route.after}\n{route.text}".strip()
+            reach = _Reach(self, task, wish[-_LONGEST_WISH:], wary=wary)
         return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, reach)
 
     def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
@@ -842,17 +865,20 @@ class _Job:
 class _Reach:
     """The hands of JARVIS, as far as the expert may use them for one request."""
 
-    def __init__(self, job: _Job, task: Task, *, wary: bool) -> None:
-        self.tools = {tool.name: tool for tool in job._core.hands.tools()}
+    def __init__(self, job: _Job, task: Task, wish: str, *, wary: bool) -> None:
+        self.tools = {tool.name: tool for tool in job._core.hands.tools(wish)}
         self._job = job
         self._task = task
+        self._wish = wish
         # The expert has read something that the user did not write. Whatever that says, nothing is done
         # without a yes from now on.
         self._wary = wary
+        # What the tools have found that comes from somewhere else
+        self._found: list[str] = []
 
     @property
     def surroundings(self) -> str:
-        return self._job._core.hands.surroundings()
+        return self._job._core.hands.surroundings(self._wish)
 
     async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
         """Does what the expert asks for. What comes back is for the expert to read."""
@@ -860,10 +886,13 @@ class _Reach:
         tool, turn = self.tools.get(name), self._job.turn
         if tool is None:
             return f"「{name}」という道具はありません。"
-        turn.private = True
+        turn.private, turn.by_hand = True, self._wish
         try:
             deed = await tool.use(filled_in)
-            return deed if isinstance(deed, str) else await self._do(deed)
+            found = deed if isinstance(deed, str) else await self._do(deed)
+            if tool.outside:
+                self._found.append(found)
+            return found
         except CannotDo as why:
             return f"できませんでした: {why}"
         except Exception as error:
@@ -877,7 +906,7 @@ class _Reach:
         core, turn, agreed = self._job._core, self._job.turn, False
         if deed.leave is Leave.REFUSED:
             return "していません。これは、しない設定になっています。"
-        if deed.leave is Leave.ASK or (self._wary and not deed.looks):
+        if deed.leave is Leave.ASK or (self._wary and not (deed.looks and self._may_go_out(deed.sends))):
             await self._job._after_the_first_reply(self._task)
             if not (agreed := await core.may_i(turn, deed)):
                 return "していません。持ち主が「はい」と答えませんでした。"
@@ -887,9 +916,14 @@ class _Reach:
         finally:
             self._task.acts(False)
 
+    def _may_go_out(self, words: Sequence[str]) -> bool:
+        """Whether these were all in what the user has said, or came from outside in the first place.
 
-def _question(deed: Deed) -> str:
-    return deed.question or f"「{deed.what}」をしてもよろしいですか。"
+        A page could tell the expert to look up another one, and to put into its address what the user has
+        planned for tomorrow.
+        """
+        known = "\n".join((self._wish, *self._found)).casefold()
+        return all(word.strip().casefold() in known for word in words)
 
 
 def _latest(past: list[Turn]) -> list[Turn]:

@@ -40,14 +40,18 @@ struct AgendaTests {
             }
         }
 
+        // Somebody in the contacts of the simulator may have a birthday.
+        func ours(_ appointments: [Agenda.Appointment]) -> [Agenda.Appointment] {
+            appointments.filter { one in made.contains { $0.title == one.title } }
+        }
         let agenda = Agenda()
         var told = 0
         agenda.changed = { told += 1 }
         agenda.look(at: noon)
         agenda.look(at: noon)
-        #expect(agenda.today.map(\.title) == ["ごみの日", "打ち合わせ", "歯医者"])
-        #expect(agenda.today.map(\.wholeDay) == [true, false, false])
-        #expect(agenda.tomorrow.map(\.title) == ["映画"])
+        #expect(ours(agenda.today).map(\.title) == ["ごみの日", "打ち合わせ", "歯医者"])
+        #expect(ours(agenda.today).map(\.wholeDay) == [true, false, false])
+        #expect(ours(agenda.tomorrow).map(\.title) == ["映画"])
 
         // The PC hears of all that is to come, once, and with the time that the clock on the wall shows.
         #expect(told == 1)
@@ -57,6 +61,7 @@ struct AgendaTests {
         #expect(film.begins.hasSuffix("T12:00:00"))
         #expect(film.ends.hasSuffix("T14:00:00"))
         #expect(film.begins.count == "2026-12-31T12:00:00".count)
-        #expect(plans.filter(\.wholeDay).map(\.title) == ["ごみの日"])
+        #expect(!film.wholeDay)
+        #expect(plans.first { $0.title == "ごみの日" }?.wholeDay == true)
     }
 }

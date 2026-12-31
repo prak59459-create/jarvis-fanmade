@@ -5,7 +5,7 @@ import logging
 import math
 import ssl
 import time
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, aclosing, suppress
 from dataclasses import asdict
 from typing import Any, Protocol
@@ -45,6 +45,8 @@ from .home.things import House
 from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
+from .plugs.line import Line
+from .plugs.rack import Rack
 from .services import Server
 from .store import open_store
 from .voice.listener import Listener, Mode, SpeechToText
@@ -123,6 +125,7 @@ class App:
         self._mouth: Speaker | Silence = Silence()
         self._core: Core
         self._gateway: Gateway
+        self._rack: Rack | None = None
         self._pool: Pool
         self._expert_model: OllamaModel
 
@@ -187,6 +190,8 @@ class App:
         if place := places.find(self._config.weather.place):
             self._spawn(self._watch_the_weather(place), "天気")
         self.connect_home(self._config.home)
+        self._rack = Rack(self._spawn, self._gateway.parts, self._tell)
+        self._rack.plug_in()
         self.let_ipad_in(self._config.ipad)
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
@@ -486,6 +491,16 @@ class App:
     def house(self) -> House | None:
         """The things at home, if they are connected."""
         return self._home.link.house if self._home else None
+
+    def plug_in(self, again: str = "") -> None:
+        """Takes the tools of others as they stand in mcp.json now. `again`: this one begins anew."""
+        if self._rack:
+            self._rack.plug_in(again)
+
+    @property
+    def plugged(self) -> Mapping[str, Line]:
+        """The programs with tools that are to be there, by name. Any thread may look."""
+        return self._rack.lines if self._rack else {}
 
     @property
     def allowed(self) -> AllowConfig:

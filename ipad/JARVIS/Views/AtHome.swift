@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The home at a glance: the scenes, how warm it is, and what is on or open. A touch shows the rest.
 struct AtHome: View {
-    /// What is on or open shows itself with so many signs at most.
-    private static let most = 6
+    /// What is on or open shows itself with as many signs as there is room for, but not with more than that.
+    private static let counts = [6, 4, 3, 2, 1, 0]
 
     @Environment(Jarvis.self) private var jarvis
     @State private var showsAll = false
@@ -27,7 +27,17 @@ struct AtHome: View {
                     }
                 }
             } label: {
-                Label("家電", systemImage: "house.fill")
+                if home.status == .online, !home.rooms.isEmpty {
+                    HStack {
+                        Label("家電", systemImage: "house.fill")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.dim)
+                    }
+                    .contentShape(.rect)
+                    .onTapGesture { showsAll = true }
+                } else {
+                    Label("家電", systemImage: "house.fill")
+                }
             }
             .groupBoxStyle(.panel)
             .font(.subheadline)
@@ -39,11 +49,8 @@ struct AtHome: View {
         Button {
             showsAll = true
         } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(home.rooms) { row($0) }
-                }
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.dim)
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(home.rooms) { row($0) }
             }
             .contentShape(.rect)
         }
@@ -58,15 +65,11 @@ struct AtHome: View {
             Text(room.name).lineLimit(1).layoutPriority(1)
             if !room.about.isEmpty {
                 Text(room.about).font(.caption).monospacedDigit().foregroundStyle(.dim).lineLimit(1)
+                    .layoutPriority(1)
             }
-            Spacer(minLength: 4)
-            HStack(spacing: 6) {
-                ForEach(on.prefix(Self.most)) { thing in
-                    Image(systemName: thing.symbol).foregroundStyle(thing.color)
-                }
-                if on.count > Self.most {
-                    Text("+\(on.count - Self.most)").font(.caption).foregroundStyle(.dim)
-                }
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                ForEach(Self.counts, id: \.self) { signs(on, most: $0) }
             }
         }
         .frame(minHeight: 22)
@@ -74,6 +77,17 @@ struct AtHome: View {
         .accessibilityLabel(
             ([room.name, room.about] + on.map { "\($0.name) \($0.text)" }).filter { !$0.isEmpty }
                 .joined(separator: "、"))
+    }
+
+    private func signs(_ things: [Home.Thing], most: Int) -> some View {
+        HStack(spacing: 6) {
+            ForEach(things.prefix(most)) { thing in
+                Image(systemName: thing.symbol).foregroundStyle(thing.color)
+            }
+            if things.count > most {
+                Text("+\(things.count - most)").font(.caption).foregroundStyle(.dim)
+            }
+        }
     }
 }
 

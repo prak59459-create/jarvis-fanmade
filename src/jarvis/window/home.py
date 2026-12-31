@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..home.view import NOTHING
 from .column import Column
+from .parts import Choice
 
 # What a click will do, in one word
 _VERBS = {
@@ -212,7 +213,7 @@ class Tile(QFrame):
         self._level: Slider | Steps | None = None
         self._modes: QComboBox | None = None
         if "modes" in thing:
-            self._modes = _Modes()
+            self._modes = Choice()
             self._modes.setAccessibleName(f"{thing['name']}の運転")
             self._modes.addItems(thing["modes"]["choices"])
             self._modes.activated.connect(self._mode_chosen)
@@ -263,13 +264,6 @@ class Tile(QFrame):
         if self._modes:
             mode = self._modes.itemText(index)
             self.touched.emit(self._thing["id"], self._thing["modes"]["action"], mode, False)
-
-
-class _Modes(QComboBox):
-    """It is the page that moves when the wheel is turned here."""
-
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        event.ignore()
 
 
 class _Bar(QSlider):

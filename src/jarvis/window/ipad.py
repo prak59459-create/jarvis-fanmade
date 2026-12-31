@@ -24,6 +24,7 @@ from ..ipad import pairing
 from ..keys import KeyStoreError
 from . import markup
 from .look import AMBER, GREEN
+from .parts import page, words
 from .worker import Job
 
 GUIDE = "https://github.com/prak59459-create/jarvis-fanmade#ipad-の画面"
@@ -67,20 +68,20 @@ class Pairing(QDialog):
         self._begin = QPushButton("つなげるようにする")
         self._begin.setProperty("kind", "main")
         self._begin.clicked.connect(self._switch_on)
-        self._said = _words("")
+        self._said = words()
         self._picture = Picture()
         # What to type without a camera. In one piece, however narrow it is here.
         self._typed = QLabel()
         self._typed.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._there = QLabel()
         self._there.setProperty("kind", "state")
-        self._hint = _words(_IF_NOT)
+        self._hint = words(_IF_NOT)
         self._allow = QPushButton("ファイアウォールで許可する…")
         self._allow.clicked.connect(lambda: self._open_firewall())
 
         self._pages = QStackedWidget()
-        for page in (self._first_page(), self._code_page()):
-            self._pages.addWidget(page)
+        for content in (self._first_page(), self._code_page()):
+            self._pages.addWidget(content)
         column = QVBoxLayout(self)
         column.setContentsMargins(20, 18, 20, 16)
         column.addWidget(self._pages, 1)
@@ -102,28 +103,23 @@ class Pairing(QDialog):
     # The two pages
 
     def _first_page(self) -> QWidget:
-        page, column = _page()
-        title = QLabel("iPad をつなぐ")
-        title.setProperty("kind", "title")
-        column.addWidget(title)
-        column.addWidget(_words(_ABOUT))
-        column.addWidget(_words(_FIRST))
+        content, column = page("iPad をつなぐ")
+        column.addWidget(words(_ABOUT))
+        column.addWidget(words(_FIRST))
         column.addStretch()
         column.addLayout(self._row(self._begin))
-        return page
+        return content
 
     def _code_page(self) -> QWidget:
-        page, column = _page()
-        steps = _words("<br>".join(_STEPS), plain=False)
-        steps.setOpenExternalLinks(True)
+        content, column = page()
         column.addWidget(self._there)
-        column.addWidget(steps)
+        column.addWidget(words("<br>".join(_STEPS), plain=False))
         beside = QHBoxLayout()
         beside.setSpacing(18)
         beside.addWidget(self._picture)
         right = QVBoxLayout()
         right.setSpacing(10)
-        right.addWidget(_words("カメラを使えないときは、アプリに次の 2 つを入力します。"))
+        right.addWidget(words("カメラを使えないときは、アプリに次の 2 つを入力します。"))
         right.addWidget(self._typed)
         right.addStretch()
         right.addWidget(self._hint)
@@ -136,7 +132,7 @@ class Pairing(QDialog):
         again.clicked.connect(self._change_code)
         off.clicked.connect(self._switch_off)
         column.addLayout(self._row(again, off))
-        return page
+        return content
 
     def _row(self, *buttons: QPushButton) -> QHBoxLayout:
         close = QPushButton("閉じる")
@@ -247,18 +243,3 @@ class Picture(QWidget):
             for x, dark in enumerate(row):
                 if dark:
                     painter.fillRect(QRectF(begin + x * size, begin + y * size, size, size), QColor("black"))
-
-
-def _page() -> tuple[QWidget, QVBoxLayout]:
-    page = QWidget()
-    column = QVBoxLayout(page)
-    column.setContentsMargins(0, 0, 0, 0)
-    column.setSpacing(12)
-    return page, column
-
-
-def _words(text: str, *, plain: bool = True) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setTextFormat(Qt.TextFormat.PlainText if plain else Qt.TextFormat.RichText)
-    return label

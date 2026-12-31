@@ -43,12 +43,16 @@ class Deed:
     leave: Leave = Leave.GIVEN
     # 「玄関の鍵を開けてもよろしいですか。」
     question: str = ""
+    # What the user should have seen before they say yes, line by line. It is not read aloud.
+    details: str = ""
     # It only looks, and changes nothing.
     looks: bool = False
     # What comes of it holds words that neither the user nor JARVIS has written (see Tool.outside).
     outside: bool = False
     # Everybody may know. Otherwise no AI on the internet gets to read what was said about it.
     public: bool = False
+    # Words that somebody else gets to read when it is done. It is written down even if it only looks.
+    sends: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -84,11 +88,11 @@ class Hands(Protocol):
     def concerns(self, text: str) -> bool:
         """Whether it takes the hands to do this, or a look at what they can reach."""
 
-    def tools(self) -> Sequence[Tool]:
-        """What the expert can ask for."""
+    def tools(self, wish: str = "") -> Sequence[Tool]:
+        """What the expert can ask for to fulfil a wish."""
 
-    def surroundings(self) -> str:
-        """How everything is just now that the tools can reach, for the expert to read."""
+    def surroundings(self, wish: str = "") -> str:
+        """How everything is just now that these tools can reach, for the expert to read."""
 
     async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
         """Does it and writes it down. `wish`: what the user has said; `agreed`: they were asked and said yes."""
@@ -106,10 +110,10 @@ class NoHands:
     def concerns(self, text: str) -> bool:
         return False
 
-    def tools(self) -> Sequence[Tool]:
+    def tools(self, wish: str = "") -> Sequence[Tool]:
         return ()
 
-    def surroundings(self) -> str:
+    def surroundings(self, wish: str = "") -> str:
         return ""
 
     async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:

@@ -24,6 +24,8 @@ _MOST_LETTERS = 3000
 class Home:
     """Understands what is said about the home, and turns it into deeds."""
 
+    own = True
+
     def __init__(self, link: Link, room: str = "") -> None:
         self.link = link
         self._reader = Reader(lambda: link.house, room)

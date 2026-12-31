@@ -11,6 +11,7 @@ from .core.hands import Leave
 from .gateway.permissions import PERMISSIONS, WORDS
 from .gateway.record import Outcome
 from .home import talk
+from .plugs import book, terminal
 from .voice.listener import Mode
 
 if TYPE_CHECKING:
@@ -91,12 +92,22 @@ async def _allow(app: "App", wish: str) -> str:
     return "\n".join([*lines, "変えるには: /allow home ask"])
 
 
+async def _mcp(app: "App", _: str) -> str:
+    try:
+        plugs = book.read().values()
+    except book.BookError as error:
+        return str(error)
+    lines = [line for plug in plugs for line in terminal.about(plug, app.plugged.get(plug.name))]
+    return "\n".join(lines) or terminal.NOTHING
+
+
 COMMANDS = (
     Command("/mute", "", "マイクを完全に切る・入れる", _mute),
     Command("/stop", "", "話も作業も止める（「ストップ」でも同じ）", _stop),
     Command("/model", "[名前]", "答える AI を見る・切り替える（例: /model gemini、/model local）", _model),
     Command("/usage", "", "クラウドの AI を使った回数を見る", _usage),
     Command("/home", "", "家電が今どうなっているかを見る", _home),
+    Command("/mcp", "", "足した道具（MCP）を見る", _mcp),
     Command("/record", "", "JARVIS が操作したことの記録を見る", _record),
     Command("/undo", "[番号]", "操作を元に戻す（「元に戻して」でも同じ）", _undo),
     Command("/allow", "[種類 値]", "操作の許可を見る・変える（例: /allow home ask）", _allow),
