@@ -1,6 +1,7 @@
 """The experts: whoever does the real thinking, on the GPU here or on the internet."""
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -9,13 +10,15 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from . import prompts
+from . import claims, prompts
 from .cloud import WebPage
 from .conversation import Turn
 from .hands import Tool
 from .model import Message, Model, ModelError, ModelTooSlow
 from .router import Job
 from .text import BracketFilter
+
+log = logging.getLogger(__name__)
 
 HERE = "local"
 
@@ -33,6 +36,11 @@ class Reach(Protocol):
     @property
     def surroundings(self) -> str:
         """How everything is just now that the tools can reach."""
+        ...
+
+    @property
+    def acted(self) -> bool:
+        """Whether anything was done so far. To look at something does not count; to be told not to does."""
         ...
 
     async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
@@ -136,7 +144,7 @@ class LocalExpert:
             surroundings=task.reach.surroundings if task.reach else None,
         )
         if task.reach:
-            pieces = self._with_hands(messages, task.reach, on_delivered)
+            pieces = self._with_hands(messages, task.turn.user, task.reach, on_delivered)
         else:
             pieces = self.model.stream(
                 messages,
@@ -156,11 +164,14 @@ class LocalExpert:
             yield rest
 
     async def _with_hands(
-        self, messages: list[Message], reach: Reach, on_delivered: Callable[[], None]
+        self, messages: list[Message], wish: str, reach: Reach, on_delivered: Callable[[], None]
     ) -> AsyncGenerator[str]:
         """Lets the model ask for tools until it has nothing left to do but to answer."""
+        reminded = False
         for left in reversed(range(_MOST_STEPS)):
             said = ""
+            # Until something was really done, nobody hears that it was.
+            doubt = None if reach.acted or not claims.wants_a_deed(wish) else claims.Doubt()
             pieces = self.model.stream(
                 messages,
                 max_tokens=self._max_tokens,
@@ -171,8 +182,26 @@ class LocalExpert:
             async with aclosing(pieces):
                 async for piece in pieces:
                     said += piece
-                    yield piece
-            if not (calls := self.model.calls):
+                    yield doubt.through(piece) if doubt else piece
+            if doubt:
+                yield doubt.rest()
+            calls = self.model.calls
+            if doubt and doubt.claims:
+                if calls:
+                    yield doubt.announced()
+                elif reminded or not left:
+                    yield NOTHING_DONE
+                    return
+                else:
+                    log.info("the expert only says so: %s", said)
+                    reminded = True
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": said},
+                        {"role": "user", "content": prompts.NOTHING_DONE_YET},
+                    ]
+                    continue
+            if not calls:
                 return
             asked = [{"function": {"name": call.name, "arguments": dict(call.filled_in)}} for call in calls]
             messages = [*messages, {"role": "assistant", "content": said, "tool_calls": asked}]
@@ -189,6 +218,7 @@ class LocalExpert:
 
 
 _THOUGHTS = 2000
+NOTHING_DONE = "すみません。うまく操作できませんでした。何をどうするか、もう一度言ってください。"
 # How often the model may go on after it has read what its tools have found.
 _MOST_STEPS = 6
 

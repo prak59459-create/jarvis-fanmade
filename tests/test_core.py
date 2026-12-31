@@ -27,7 +27,7 @@ from jarvis.core.events import (
     StateChanged,
     WaitsForYes,
 )
-from jarvis.core.expert import LocalExpert
+from jarvis.core.expert import NOTHING_DONE, LocalExpert
 from jarvis.core.hands import CannotDo, Deed, Done, Leave, NoHands, Tool
 from jarvis.core.model import Call, Message, ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.pool import Pool
@@ -1370,6 +1370,38 @@ async def test_the_expert_uses_the_hands() -> None:
     assert table.expert.offered == [["light", "read"], ["light", "read"]]
 
 
+async def test_nobody_hears_that_something_was_done_if_it_was_not() -> None:
+    table, hands = with_hands()
+    # It only says so. Told that nothing has happened, it asks for the tool.
+    table.expert.scripts = [
+        [DELIVERED, "少し暗いですね。", "照明を", "つけました。"],
+        [DELIVERED, "つけますね。", Call("light", {"on": True})],
+        [DELIVERED, "明るくしました。"],
+    ]
+    await table.say("ちょっと暗いんだけど")
+    await table.quiet()
+    assert hands.lit
+    assert [text for _, text in table.heard][1:] == ["少し暗いですね。", "つけますね。", "明るくしました。"]
+    *_, said, reminder = table.expert.asked[1]
+    assert said == {"role": "assistant", "content": "少し暗いですね。照明をつけました。"}
+    assert reminder["role"] == "user" and "実際には何も変わっていません" in reminder["content"]
+    # If it does so again, that is all there is to tell.
+    table.expert.scripts = [[DELIVERED, "照明を消しました。"], [DELIVERED, "はい、消しました。"]]
+    table.events.clear()
+    await table.say("電気が明るすぎるんだけど")
+    await table.quiet()
+    assert hands.lit and "".join(text for _, text in table.heard[1:]) == NOTHING_DONE
+
+
+async def test_what_a_question_is_answered_with_is_not_doubted() -> None:
+    table, _ = with_hands()
+    table.expert.scripts = [[DELIVERED, "はい、さっき消しました。"]]
+    await table.say("電気はもう消した？")
+    await table.quiet()
+    assert table.heard[-1] == (Source.EXPERT, "はい、さっき消しました。")
+    assert len(table.expert.asked) == 1
+
+
 async def test_the_expert_has_no_hands_for_other_questions() -> None:
     table, _ = with_hands()
     table.expert.scripts = [["はい。"]]
@@ -1518,11 +1550,11 @@ async def test_no_service_outside_gets_the_hands(cloud: Cloud) -> None:
     hands = Hands()
     table = Table(hands=hands, consent=Consent.GIVEN)
     table.connect(cloud)
-    table.expert.scripts = [["明るくしました。"]]
+    table.expert.scripts = [[Call("light", {"on": True})], ["明るくしました。"]]
     await table.say("ちょっと暗いんだけど")
     await table.quiet()
     assert all(not cloud.asked(service) for service in (GROQ, GEMINI))
-    assert table.expert.offered == [["light", "read"]]
+    assert table.expert.offered == [["light", "read"], ["light", "read"]]
 
 
 @pytest.mark.parametrize("public", [False, True])

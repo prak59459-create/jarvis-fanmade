@@ -66,6 +66,8 @@ async def installed(http: httpx.AsyncClient) -> list[str]:
 
 # These could think, but take hundreds of words for every sum, most of them about how to put the answer.
 _LONG_THINKERS = ("gemma4",)
+# With tools at hand there is something to get right, and nothing to be original about.
+_SOBER = 0.2
 
 
 class OllamaModel:
@@ -156,15 +158,18 @@ class OllamaModel:
             if name == "http11.send_request_body.complete" and on_delivered:
                 on_delivered()
 
-        body = self._body(
-            {
-                "messages": list(messages),
-                "stream": True,
-                "think": think,
-                "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
-                **({"tools": [_described(tool) for tool in tools]} if tools else {}),
-            }
-        )
+        options = {**self._options, "num_predict": max_tokens, "stop": list(stop)}
+        asked: dict[str, Any] = {
+            "messages": list(messages),
+            "stream": True,
+            "think": think,
+            "options": options,
+        }
+        if tools:
+            asked["tools"] = [_described(tool) for tool in tools]
+            # Of all the options this one does not make Ollama load the model again.
+            options["temperature"] = min(options.get("temperature", 1), _SOBER)
+        body = self._body(asked)
         self.cut_short, self.calls = False, []
         try:
             async with self.http.stream(

@@ -875,6 +875,7 @@ class _Reach:
         self._wary = wary
         # What the programs of others have told, by their names
         self._told: dict[str, list[str]] = {}
+        self.acted = False
 
     @property
     def surroundings(self) -> str:
@@ -905,17 +906,21 @@ class _Reach:
     async def _do(self, deed: Deed, by: str) -> str:
         core, turn, agreed = self._job._core, self._job.turn, False
         if deed.leave is Leave.REFUSED:
+            self.acted = True
             return "していません。これは、しない設定になっています。"
         harmless = deed.looks and self._may_go_out(deed.sends, by)
         if deed.leave is Leave.ASK or (self._wary and not harmless):
             await self._job._after_the_first_reply(self._task)
             if not (agreed := await core.may_i(turn, deed)):
+                self.acted = True
                 return "していません。持ち主が「はい」と答えませんでした。"
         self._task.acts(not deed.looks)
         try:
-            return (await core.hands.perform(deed, wish=turn.user, agreed=agreed)).said
+            done = await core.hands.perform(deed, wish=turn.user, agreed=agreed)
         finally:
             self._task.acts(False)
+        self.acted |= not deed.looks
+        return done.said
 
     def _may_go_out(self, words: Sequence[str], to: str) -> bool:
         """Whether these were all in what the user has said, or came from there in the first place.
