@@ -65,11 +65,12 @@ jobs:
           pipx install uv
           uv sync --locked
           nohup uv run python e2e/for_the_ipad.py > jarvis.log 2>&1 &
+      # The simulated iPad takes a while to start. It is not needed yet.
       - name: Build
         run: |
           set -o pipefail
           xcodebuild build-for-testing -project JARVIS.xcodeproj -scheme JARVIS -derivedDataPath build \
-            -destination "platform=iOS Simulator,name=$IPAD" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+            -destination "generic/platform=iOS Simulator" ARCHS=arm64 SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
             | xcbeautify --renderer github-actions
       - name: What the user would allow
         run: |
