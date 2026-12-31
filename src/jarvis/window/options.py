@@ -34,13 +34,14 @@ from ..config import Config, ConfigError, VoiceConfig, value_of
 from ..core.cloud import PROVIDERS, Provider
 from ..core.model import ModelError
 from ..core.ollama import client, installed
+from ..gateway.permissions import PERMISSIONS, WORDS
 from ..voice.sound import AudioError
 from ..voice.tts import VoiceError, voices
 from . import desktop, markup
 from .prepare import fill_models
 from .worker import Job
 
-TABS = ("全般", "声", "マイク", "AI", "クラウド")
+TABS = ("全般", "声", "マイク", "AI", "クラウド", "許可")
 
 _USUAL = "Windows の既定の機器"
 _OTHER = "ほかの Ollama のモデル…"
@@ -118,7 +119,9 @@ class Settings(QDialog):
 
         self._tabs = QTabWidget()
         for name, page in zip(
-            TABS, (self._general(), self._voice(), self._mic(), self._ai(), self._cloud()), strict=True
+            TABS,
+            (self._general(), self._voice(), self._mic(), self._ai(), self._cloud(), self._allow()),
+            strict=True,
         ):
             area = QScrollArea()
             area.setWidgetResizable(True)
@@ -293,6 +296,23 @@ class Settings(QDialog):
         form.addRow("1 か月の料金の上限", self._decimal("cloud.monthly_dollars", 0, 1000, 1, " ドル"))
         form.addRow("", _small("0 なら、OpenRouter の無料のモデルだけを使います。"))
         form.addRow("", _small(team.usage(self._config).summary()))
+        return page
+
+    def _allow(self) -> QWidget:
+        page, form = _page()
+        form.addRow(
+            _small(
+                "JARVIS が確認せずにしてよいことを決めます。「毎回確認する」では、実行する前に「はい」か「いいえ」を聞きます。"
+                "元に戻せないことや、家に入れてしまうことは、確認なしにはできません。"
+            )
+        )
+        for one in PERMISSIONS:
+            box = QComboBox()
+            for choice in one.choices:
+                box.addItem(WORDS[choice], choice.value)
+            self._fields[f"allow.{one.id}"] = box.currentData, partial(_choose_data, box)
+            form.addRow(one.name, box)
+            form.addRow("", _small(one.about))
         return page
 
     def _key_changed(self) -> None:

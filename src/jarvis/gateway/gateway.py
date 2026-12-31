@@ -1,0 +1,165 @@
+"""Joins all that JARVIS has its hands on, and lets nothing through that the user has not allowed.
+
+Whatever is done passes `perform`: from the words of the user, from the expert's
+tools, or from a tap on a screen. There it is checked, written down, and kept in
+mind for as long as it can be taken back.
+"""
+
+import asyncio
+import logging
+import re
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from typing import Any, Protocol
+
+from ..core import instant
+from ..core.hands import CannotDo, Deed, Done, Leave, Tool
+from .record import Entry, Outcome, Record
+
+log = logging.getLogger(__name__)
+
+# How many of the last deeds can be taken back, and for how long the user can do that with a word.
+_UNDOABLE = 50
+_JUST_NOW = 600.0
+
+_UNDO = re.compile(
+    r"((今|いま|さっき|先ほど|直前|最後)の?(操作|やつ|変更)?(を|は)?[、\s]*)?"
+    r"((元|もと)に戻し|元通りにし|(取り|とり)消し|取消し|なしにし|(なかった|無かった)ことにし)"
+    r"(て|といて)(ください|下さい|くれる|くれますか|もらえる|もらえますか|ほしい|欲しい|ね|よ)*"
+    r"|(やっぱり?|今の|さっきの)(は|、)?(なし|無し|ナシ)(で|に|にして)?(ね|よ)?(お願い(します)?)?"
+)
+
+
+class Part(Protocol):
+    """One field of what JARVIS can do: the home, this computer …"""
+
+    @property
+    def can(self) -> Sequence[str]: ...
+
+    @property
+    def cannot(self) -> Sequence[str]: ...
+
+    def grasp(self, text: str) -> Deed | None: ...
+
+    def concerns(self, text: str) -> bool: ...
+
+    def tools(self) -> Sequence[Tool]: ...
+
+    def surroundings(self) -> str: ...
+
+
+class Gateway:
+    """The hands of JARVIS (see `core.hands.Hands`)."""
+
+    def __init__(
+        self,
+        record: Record,
+        allow: Callable[[], Mapping[str, Leave]],
+        *,
+        cannot: Sequence[str] = (),
+        noted: Callable[[], None] = lambda: None,
+    ) -> None:
+        self.parts: list[Part] = []
+        self.record = record
+        self._allow = allow
+        # What nothing here can do at all.
+        self._cannot = cannot
+        self._noted = noted
+        self._undo: OrderedDict[int, tuple[Deed, float]] = OrderedDict()
+
+    @property
+    def can(self) -> Sequence[str]:
+        return [what for part in self.parts for what in part.can]
+
+    @property
+    def cannot(self) -> Sequence[str]:
+        return [*(what for part in self.parts for what in part.cannot), *self._cannot]
+
+    def grasp(self, text: str) -> Deed | None:
+        if _UNDO.fullmatch(text.strip("。、.,!！ ")):
+            return self._last_undo()
+        for part in self.parts:
+            if deed := part.grasp(text):
+                return self.guarded(deed)
+        return None
+
+    def concerns(self, text: str) -> bool:
+        return any(part.concerns(text) for part in self.parts)
+
+    def tools(self) -> Sequence[Tool]:
+        return [replace(tool, use=self._watched(tool)) for part in self.parts for tool in part.tools()]
+
+    def surroundings(self) -> str:
+        return "\n\n".join(text for part in self.parts if (text := part.surroundings()))
+
+    async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
+        """Does it, if it may be done, and writes it down."""
+        deed = self.guarded(deed)
+        if deed.leave is Leave.REFUSED:
+            raise CannotDo(instant.NOT_ALLOWED)
+        if deed.leave is Leave.ASK and not agreed:
+            # Whoever comes here has forgotten to ask.
+            log.error("nobody has asked whether to do this: %s", deed.what)
+            raise CannotDo("確認が取れていないので、していません。")
+        outcome, said = Outcome.FAILED, ""
+        done: Done | None = None
+        try:
+            done = await deed.do()
+            outcome, said = Outcome.DONE, done.said
+            return done
+        except asyncio.CancelledError:
+            outcome = Outcome.STOPPED
+            raise
+        except Exception as why:
+            said = str(why)
+            raise
+        finally:
+            if not deed.looks:
+                number = self.record.add(deed.what, deed.sort, wish, agreed, outcome, said)
+                self._remember(number, done)
+                self._noted()
+
+    def guarded(self, deed: Deed) -> Deed:
+        """The same deed with what the user has decided about its kind."""
+        if deed.looks or not deed.sort:
+            return deed
+        # What nobody has decided about takes a yes.
+        return replace(deed, leave=self._allow().get(deed.sort, Leave.ASK))
+
+    def undo_of(self, number: int) -> Deed | None:
+        """What takes back a deed in the record, as long as that is possible."""
+        return self._undo[number][0] if number in self._undo else None
+
+    def latest(self, count: int = 200) -> list[tuple[Entry, bool]]:
+        """What was done, the newest first, and whether it can be taken back."""
+        return [(entry, entry.id in self._undo) for entry in self.record.latest(count)]
+
+    def _remember(self, number: int, done: Done | None) -> None:
+        if done is None or done.undo is None:
+            return
+
+        async def do(undo: Deed = done.undo) -> Done:
+            try:
+                return await undo.do()
+            finally:
+                self._undo.pop(number, None)
+
+        self._undo[number] = (self.guarded(replace(done.undo, do=do)), time.monotonic())
+        while len(self._undo) > _UNDOABLE:
+            self._undo.popitem(last=False)
+
+    def _last_undo(self) -> Deed:
+        for deed, at in reversed(self._undo.values()):
+            if time.monotonic() - at < _JUST_NOW:
+                return deed
+            break
+        raise CannotDo("元に戻せる操作がありません。")
+
+    def _watched(self, tool: Tool) -> Callable[[Mapping[str, Any]], Any]:
+        async def use(filled_in: Mapping[str, Any]) -> Deed | str:
+            found = await tool.use(filled_in)
+            return found if isinstance(found, str) else self.guarded(found)
+
+        return use

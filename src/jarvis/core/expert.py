@@ -4,14 +4,15 @@ import asyncio
 import math
 import re
 import time
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 from . import prompts
 from .cloud import WebPage
 from .conversation import Turn
+from .hands import Tool
 from .model import Message, Model, ModelError, ModelTooSlow
 from .router import Job
 from .text import BracketFilter
@@ -21,6 +22,22 @@ HERE = "local"
 
 class NeedsTheWeb(ModelError):
     """The expert can't know this; somebody has to look it up."""
+
+
+class Reach(Protocol):
+    """What the expert can do for one request besides talking."""
+
+    @property
+    def tools(self) -> Mapping[str, Tool]: ...
+
+    @property
+    def surroundings(self) -> str:
+        """How everything is just now that the tools can reach."""
+        ...
+
+    async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
+        """Has it done; what comes back is what the expert gets to read."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -35,6 +52,9 @@ class Assignment:
     web: bool = False
     # Whether somebody else can take over if it takes too long.
     replaceable: bool = False
+    abilities: prompts.Abilities = field(default_factory=prompts.Abilities)
+    # The hands of JARVIS, if it takes them.
+    reach: Reach | None = None
 
 
 class Expert(Protocol):
@@ -107,13 +127,24 @@ class LocalExpert:
         # Answered at once, sums go wrong: either it thinks first, or it notes down how it gets there.
         think = task.job is Job.REASON and await self.model.thinks()
         notes = task.job is Job.REASON and not think
-        pieces = self.model.stream(
-            prompts.for_expert_here(task.turn, task.past, web=task.web, notes=notes),
-            # Thoughts count as part of the answer.
-            max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
-            think=think,
-            on_delivered=on_delivered,
+        messages = prompts.for_expert_here(
+            task.turn,
+            task.past,
+            web=task.web,
+            notes=notes,
+            abilities=task.abilities,
+            surroundings=task.reach.surroundings if task.reach else None,
         )
+        if task.reach:
+            pieces = self._with_hands(messages, task.reach, on_delivered)
+        else:
+            pieces = self.model.stream(
+                messages,
+                # Thoughts count as part of the answer.
+                max_tokens=longest(task.job, self._max_tokens) + (_THOUGHTS if think else 0),
+                think=think,
+                on_delivered=on_delivered,
+            )
         if notes:
             pieces = _after_the_notes(pieces)
         start = self._patience if task.replaceable else math.inf
@@ -124,6 +155,32 @@ class LocalExpert:
         if rest := clock.rest():
             yield rest
 
+    async def _with_hands(
+        self, messages: list[Message], reach: Reach, on_delivered: Callable[[], None]
+    ) -> AsyncGenerator[str]:
+        """Lets the model ask for tools until it has nothing left to do but to answer."""
+        for left in reversed(range(_MOST_STEPS)):
+            said = ""
+            pieces = self.model.stream(
+                messages,
+                max_tokens=self._max_tokens,
+                # In the last step there is nothing to do but to say how far it has got.
+                tools=list(reach.tools.values()) if left else (),
+                on_delivered=on_delivered,
+            )
+            async with aclosing(pieces):
+                async for piece in pieces:
+                    said += piece
+                    yield piece
+            if not (calls := self.model.calls):
+                return
+            asked = [{"function": {"name": call.name, "arguments": dict(call.filled_in)}} for call in calls]
+            messages = [*messages, {"role": "assistant", "content": said, "tool_calls": asked}]
+            for call in calls:
+                found = await reach.use(call.name, call.filled_in)
+                messages.append({"role": "tool", "tool_name": call.name, "content": found})
+                yield ""
+
     async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
         pieces = self.model.stream(messages, max_tokens=self._max_tokens)
         async with aclosing(in_time(pieces, self._timeout)) as timed:
@@ -132,6 +189,8 @@ class LocalExpert:
 
 
 _THOUGHTS = 2000
+# How often the model may go on after it has read what its tools have found.
+_MOST_STEPS = 6
 
 
 def longest(job: Job, usual: int) -> int:

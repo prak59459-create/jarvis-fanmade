@@ -1,10 +1,10 @@
 """Lets the iPad through the firewall of Windows, which keeps everybody out who is not expected."""
 
-import base64
-import ctypes
 import re
 import subprocess
 import sys
+
+from . import elevated
 
 # As it is listed in the settings of the firewall.
 _RULE = "JARVIS (iPad)"
@@ -37,40 +37,6 @@ def script(program: str, port: int, rule: str = _RULE) -> str:
 
 
 if sys.platform == "win32":
-    from ctypes import wintypes
-
-    _HIDDEN = 0
-    _KEEP_THE_PROCESS = 0x40
-    _REFUSED = 1223
-    _OVER = 0
-
-    class _Start(ctypes.Structure):
-        _fields_ = (
-            ("cbSize", wintypes.DWORD),
-            ("fMask", ctypes.c_ulong),
-            ("hwnd", wintypes.HWND),
-            ("lpVerb", wintypes.LPCWSTR),
-            ("lpFile", wintypes.LPCWSTR),
-            ("lpParameters", wintypes.LPCWSTR),
-            ("lpDirectory", wintypes.LPCWSTR),
-            ("nShow", ctypes.c_int),
-            ("hInstApp", wintypes.HINSTANCE),
-            ("lpIDList", ctypes.c_void_p),
-            ("lpClass", wintypes.LPCWSTR),
-            ("hkeyClass", wintypes.HKEY),
-            ("dwHotKey", wintypes.DWORD),
-            ("hIconOrMonitor", wintypes.HANDLE),
-            ("hProcess", wintypes.HANDLE),
-        )
-
-    _shell = ctypes.WinDLL("shell32", use_last_error=True)
-    _shell.ShellExecuteExW.argtypes = (ctypes.POINTER(_Start),)
-    _shell.ShellExecuteExW.restype = wintypes.BOOL
-    _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    _kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    _kernel.WaitForSingleObject.restype = wintypes.DWORD
-    _kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-    _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
 
     def is_open(port: int, rule: str = _RULE) -> bool:
         """Whether JARVIS has been let through at this port."""
@@ -90,30 +56,14 @@ if sys.platform == "win32":
         """Windows asks the user whether that is all right. Raises NotOpened if it is not."""
         # What listens is not the program in .venv, which only starts the real one.
         program = str(getattr(sys, "_base_executable", sys.executable))
-        text = script(program, port, rule).encode("utf-16-le")
-        start = _Start(
-            cbSize=ctypes.sizeof(_Start),
-            fMask=_KEEP_THE_PROCESS,
-            lpVerb="runas",
-            lpFile="powershell.exe",
-            lpParameters="-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "
-            + base64.b64encode(text).decode(),
-            nShow=_HIDDEN,
-        )
-        if not _shell.ShellExecuteExW(ctypes.byref(start)):
-            error = ctypes.get_last_error()
-            if error == _REFUSED:
-                raise NotOpened("Windows の確認で「いいえ」が選ばれたので、許可していません。")
-            raise NotOpened(f"ファイアウォールの設定を始められません: {ctypes.FormatError(error)}")
         try:
-            if _kernel.WaitForSingleObject(start.hProcess, round(_LIMIT * 1000)) != _OVER:
-                raise NotOpened("ファイアウォールの設定が終わりません。")
-            code = wintypes.DWORD()
-            _kernel.GetExitCodeProcess(start.hProcess, ctypes.byref(code))
-        finally:
-            _kernel.CloseHandle(start.hProcess)
-        if code.value:
-            raise NotOpened(f"ファイアウォールの設定を変えられませんでした（{code.value}）。")
+            code = elevated.powershell(script(program, port, rule), _LIMIT)
+        except elevated.Refused as error:
+            raise NotOpened(f"{error}許可していません。") from error
+        except elevated.NotDone as error:
+            raise NotOpened(f"ファイアウォールの設定を変えられません: {error}") from error
+        if code:
+            raise NotOpened(f"ファイアウォールの設定を変えられませんでした（{code}）。")
 
 else:
 

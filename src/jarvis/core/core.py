@@ -8,11 +8,11 @@ meanwhile: the router says what a request takes, and the pool who can do it.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, aclosing, nullcontext
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 from . import instant, prompts, router
 from .cloud import PROVIDERS, plainly
@@ -34,6 +34,7 @@ from .events import (
     WaitsForYes,
 )
 from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
+from .hands import CannotDo, Deed, Hands, Leave, NoHands
 from .instant import Action, Instant, Work
 from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 from .pool import Pool
@@ -56,6 +57,8 @@ _WORTH_WAITING = 30.0
 _MOST_LETTERS = 3000
 # A question that JARVIS asked longer ago than this is no longer waiting for an answer.
 _QUESTION_LIMIT = 60.0
+# What is done within this time needs no announcement: the user hears at once that it is done.
+_AT_ONCE = 1.5
 
 
 class Consent(StrEnum):
@@ -96,10 +99,15 @@ class Mouth(Protocol):
 
 @dataclass(frozen=True)
 class _Question:
-    """JARVIS has asked whether it may send this out."""
+    """JARVIS has asked something that takes a yes or a no: whether it may send something out, or do it."""
 
     turn: Turn
-    route: Route
+    yes: Callable[[], Awaitable[None]]
+    no: Callable[[], Awaitable[None]]
+    # The user has said something else instead, or nothing for a long time.
+    dropped: Callable[[], None] = lambda: None
+    # It is about sending something out.
+    sends: bool = False
 
 
 class Core:
@@ -113,6 +121,7 @@ class Core:
         progress_after: float,
         consent: Consent = Consent.ASK,
         first: str = HERE,
+        hands: Hands | None = None,
         on_sleep: Callable[[], None] = lambda: None,
     ) -> None:
         self.state = State.IDLE
@@ -123,6 +132,7 @@ class Core:
         self.consent = self._usual_consent = consent
         # Whoever works on the GPU has it alone.
         self.gpu = Slots(1)
+        self.hands = hands or NoHands()
         self._quick = quick
         self._pool = pool
         self._mouth = mouth
@@ -133,6 +143,8 @@ class Core:
         self._question_expires: asyncio.TimerHandle | None = None
         self._errands: tuple[Errand, ...] = ()
         self._hinted = False
+        # Whether the last thing that was changed is who answers.
+        self._switched = False
         self._listening = False
         self._one_at_a_time = asyncio.Lock()
 
@@ -182,15 +194,30 @@ class Core:
         if await self._settle_question(turn):
             return
         if fixed and not (nods and asked):
+            also = self._goes_with(fixed, instant.tidy(turn.user))
             await self._reply_instantly(turn, fixed, interrupted)
+            if also:
+                self._do_quietly(turn, also)
             return
         text = instant.tidy(turn.user)
-        if wish := router.switch(text):
+        wish = router.switch(text)
+        if wish and (self._switched or not router.leaves_open_what(text)):
+            self._switch(turn, wish)
+            return
+        try:
+            deed = self.hands.grasp(text)
+        except CannotDo as why:
+            self._tell(turn, str(why))
+            return
+        if deed:
+            await self._go_about(turn, deed)
+            return
+        if wish:
             self._switch(turn, wish)
             return
         work = Work.NOD if nods else instant.work_for(text)
         routes = router.split(text)
-        if work is None and len(routes) == 1 and not routes[0].ask:
+        if work is None and len(routes) == 1 and not routes[0].ask and not self.hands.concerns(text):
             # It only sounds as if it told something: no reason to look anything up.
             routes = [replace(routes[0], job=Job.TALK)]
             if not asked and (reply := await self._quick.reply(text)):
@@ -218,7 +245,7 @@ class Core:
         """Falls silent and drops all work; False if there was nothing to stop."""
         speaking = self._mouth.interrupt()
         self._mouth.stop()
-        self._waits_for(None)
+        self._drop_question()
         return await self.tasks.cancel_all() > 0 or speaking
 
     async def _reply_instantly(self, turn: Turn, fixed: Instant, interrupted: bool) -> None:
@@ -243,6 +270,7 @@ class Core:
         """Changes who does the work from now on."""
         who = wish[0]
         said = instant.switched(who)
+        self._switched = who is not Switch.AUTO
         match who:
             case Switch.NEVER_OUTSIDE:
                 self.first, self.consent = HERE, Consent.REFUSED
@@ -268,7 +296,7 @@ class Core:
         """Lets HERE, "cloud" or a service answer first from now on; says why if that is not possible."""
         if missing := self.missing(who):
             return missing
-        self.first = who
+        self.first, self._switched = who, True
         if who != HERE and self.consent is Consent.REFUSED:
             self.consent = self._usual_consent
         return ""
@@ -284,6 +312,12 @@ class Core:
     def _in_context(self, turn: Turn, route: Route) -> Route:
         """「ジェミニに聞いて」 and 「調べて」 mean the last question; what follows a search is about its result."""
         past = self.conversation.before(turn)
+        # Only the expert here gets to use the hands.
+        may_do = route.ask in ((), (HERE,)) and bool(self.hands.tools())
+        if route.job is Job.DO and not may_do:
+            route = replace(route, job=Job.TALK)
+        elif may_do and self.hands.concerns(route.text):
+            return replace(route, job=Job.DO)
         if not past:
             return route if route.text else replace(route, text=turn.user)
         before = past[-1]
@@ -358,40 +392,145 @@ class Core:
         )
 
     def _ask_to_send(self, turn: Turn, route: Route, who: Expert) -> None:
-        self._say(turn, instant.may_i_ask(who.spoken), Source.NOTICE)
-        self._waits_for(_Question(turn, replace(route, ask=(who.id,))))
+        async def yes() -> None:
+            await self._delegate(turn, [replace(route, ask=(who.id,))], Work.OTHER, agreed=True)
 
-    def _waits_for(self, question: _Question | None) -> None:
-        """What the next yes or no is about; None if it is about nothing."""
+        self._say(turn, instant.may_i_ask(who.spoken), Source.NOTICE)
+        self._wait_for(_Question(turn, yes, self._leaves(turn, instant.NOT_SENT), sends=True))
+
+    def _leaves(self, turn: Turn, text: str) -> Callable[[], Awaitable[None]]:
+        """What a no comes to: something is said, and that is all."""
+
+        async def no() -> None:
+            self._say(turn, text, Source.INSTANT)
+            turn.finish(text, Source.INSTANT)
+
+        return no
+
+    def _wait_for(self, question: _Question) -> None:
+        """The next yes or no is about this."""
+        self._drop_question()
+        later = asyncio.get_running_loop().call_later
+        self._question, self._question_expires = question, later(_QUESTION_LIMIT, self._drop_question)
+        self._bus.publish(WaitsForYes(True))
+
+    def _drop_question(self) -> None:
+        """Nobody is going to answer it any more."""
+        if question := self._take_question():
+            question.dropped()
+
+    def _take_question(self) -> _Question | None:
+        question, self._question = self._question, None
         if self._question_expires:
             self._question_expires.cancel()
             self._question_expires = None
         if question:
-            later = asyncio.get_running_loop().call_later
-            self._question_expires = later(_QUESTION_LIMIT, self._waits_for, None)
-        if (question is None) is not (self._question is None):
-            self._bus.publish(WaitsForYes(question is not None))
-        self._question = question
+            self._bus.publish(WaitsForYes(False))
+        return question
 
     async def _settle_question(self, turn: Turn) -> bool:
-        """Takes the answer to whether something may be sent out; False if this turn is not one."""
-        question = self._question
-        self._waits_for(None)
+        """Takes the answer to a question of JARVIS; False if this turn is not one."""
+        question = self._take_question()
         if question is None:
             return False
         yes = instant.yes_or_no(turn.user)
-        if router.switch(instant.tidy(turn.user)) == (Switch.WITHOUT_ASKING,):
+        if question.sends and router.switch(instant.tidy(turn.user)) == (Switch.WITHOUT_ASKING,):
             self.consent, yes = Consent.GIVEN, True
         if yes is None:
+            question.dropped()
             return False
         self.conversation.forget(turn)
         question.turn.heard = turn.heard
-        if yes:
-            await self._delegate(question.turn, [question.route], Work.OTHER, agreed=True)
-        else:
-            self._say(question.turn, instant.NOT_SENT, Source.INSTANT)
-            question.turn.finish(instant.NOT_SENT, Source.INSTANT)
+        await (question.yes() if yes else question.no())
         return True
+
+    # What takes hands
+
+    async def _go_about(self, turn: Turn, deed: Deed) -> None:
+        """Does what the user wants done, unless they have to be asked first."""
+        if deed.leave is Leave.REFUSED:
+            self._tell(turn, instant.NOT_ALLOWED)
+        elif deed.leave is Leave.ASK:
+            self._say(turn, _question(deed), Source.NOTICE)
+            no = self._leaves(turn, instant.LEFT_ALONE)
+            self._wait_for(_Question(turn, lambda: self._do(turn, deed, True), no))
+        else:
+            await self._do(turn, deed, False)
+
+    def _goes_with(self, fixed: Instant, text: str) -> Deed | None:
+        """「おやすみ」 may be the name of a scene, too: then the lights go out with the reply."""
+        if fixed.action not in (Action.REPLY, Action.SLEEP):
+            return None
+        try:
+            deed = self.hands.grasp(text)
+        except CannotDo:
+            return None
+        return deed if deed and deed.leave is Leave.GIVEN and not deed.looks else None
+
+    def _do_quietly(self, turn: Turn, deed: Deed) -> None:
+        """Does it without another word, unless it fails."""
+
+        async def work(task: Task) -> None:
+            task.began()
+            task.acts(True)
+            try:
+                await self.hands.perform(deed, wish=turn.user, agreed=False)
+            except Exception as error:
+                self._bus.publish(Problem(f"「{deed.what}」ができませんでした: {error}"))
+                raise WorkFailed from error
+
+        self.tasks.submit(deed.what, work)
+
+    async def _do(self, turn: Turn, deed: Deed, agreed: bool) -> None:
+        """Does it in the background, so that it can be seen and stopped. Mostly that takes no time."""
+        over = asyncio.Event()
+
+        async def work(task: Task) -> None:
+            task.began()
+            task.acts(not deed.looks)
+            try:
+                done = await self.hands.perform(deed, wish=turn.user, agreed=agreed)
+                self._switched = self._switched and done.undo is None
+                self._tell(turn, done.said)
+            except CannotDo as why:
+                self._tell(turn, str(why))
+            except Exception as error:
+                log.exception("%s: failed", deed.what)
+                self._bus.publish(Problem(f"「{deed.what}」に失敗しました: {error}"))
+                self._tell(turn, instant.DEED_FAILED)
+                raise WorkFailed from error
+            finally:
+                over.set()
+
+        self.tasks.submit(deed.what, work)
+        try:
+            async with asyncio.timeout(_AT_ONCE):
+                await over.wait()
+        except TimeoutError:
+            self._say(turn, instant.starting(Work.OTHER), Source.INSTANT)
+
+    async def may_i(self, turn: Turn, deed: Deed) -> bool:
+        """Asks the user whether to do it, and waits for the answer."""
+        answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+
+        def settle(yes: bool) -> None:
+            if not answer.done():
+                answer.set_result(yes)
+
+        async def yes() -> None:
+            settle(True)
+
+        async def no() -> None:
+            settle(False)
+
+        self._say(turn, _question(deed), Source.NOTICE)
+        self._wait_for(_Question(turn, yes, no, lambda: settle(False)))
+        return await answer
+
+    def _tell(self, turn: Turn, text: str) -> None:
+        """What came of a deed is the reply."""
+        self._say(turn, text, Source.HANDS)
+        turn.finish(text, Source.HANDS)
 
     def _tell_failure(self, turn: Turn, error: Exception) -> None:
         expected = isinstance(error, ModelError)
@@ -446,6 +585,8 @@ _MOST_TELLING = (State.GENERATING, State.EXECUTING, State.SEARCHING, State.THINK
 def _doing(task: Task) -> State:
     if task.status not in (TaskStatus.STARTING, TaskStatus.RUNNING):
         return State.IDLE
+    if task.acting:
+        return State.EXECUTING
     if task.producing:
         return State.GENERATING
     return State.SEARCHING if task.searching else State.THINKING
@@ -548,6 +689,9 @@ class _Job:
 
     def _line_up(self) -> list[Expert]:
         core = self._core
+        if self.route.job is Job.DO:
+            # What there is at home and on this computer is nobody else's business.
+            return [core._pool.here]
         experts = core._pool.line_up(self.route, core.first)
         if self._agreed:
             return [expert for expert in experts if expert.id != HERE]
@@ -572,7 +716,7 @@ class _Job:
         self.expert = expert
         task.goes_to(expert.name)
         async with self._place_of(expert, task):
-            assignment = self._assignment(expert, replaceable)
+            assignment = self._assignment(expert, task, replaceable)
             answer = expert.answer(assignment, self._delivered(expert, task))
             async with aclosing(unless_it_gives_up(answer) if assignment.web else answer) as pieces:
                 async for piece in pieces:
@@ -584,7 +728,7 @@ class _Job:
         if not self._answer.told:
             raise ModelError("the answer was empty")
 
-    def _assignment(self, expert: Expert, replaceable: bool = False) -> Assignment:
+    def _assignment(self, expert: Expert, task: Task, replaceable: bool = False) -> Assignment:
         core, route = self._core, self.route
         past = core.conversation.before(self.turn)
         if expert.id != HERE:
@@ -596,8 +740,10 @@ class _Job:
             past = _latest(past)
         # Whoever is asked by name is to answer; the others may hand over what takes the web.
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
-        web = web and core._pool.rest_before_search <= _WORTH_WAITING
-        return Assignment(self.turn, route.job, tuple(past), web, replaceable)
+        web = web and route.job is not Job.DO and core._pool.rest_before_search <= _WORTH_WAITING
+        abilities = prompts.Abilities(core.hands.can, core.hands.cannot)
+        reach = _Reach(self, task, wary=any(t.looked_up for t in past)) if route.job is Job.DO else None
+        return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, reach)
 
     def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
         task.searches(expert.search)
@@ -624,7 +770,7 @@ class _Job:
             text = ""
             try:
                 async with self._place_of(expert, task):
-                    answer = expert.answer(self._assignment(expert), self._delivered(expert, task))
+                    answer = expert.answer(self._assignment(expert, task), self._delivered(expert, task))
                     text = await _whole(answer)
             except ModelError as error:
                 self._failures[expert.id] = error
@@ -681,8 +827,60 @@ class _Job:
 
     async def _say_still_working(self, task: Task) -> None:
         await asyncio.sleep(self._core._progress_after)
-        if not task.producing and not task.over:
+        # Nor when it is the user who takes long.
+        if not task.producing and not task.over and not self._core._question:
             self._core._say(self.turn, instant.STILL_WORKING, Source.INSTANT)
+
+
+class _Reach:
+    """The hands of JARVIS, as far as the expert may use them for one request."""
+
+    def __init__(self, job: _Job, task: Task, *, wary: bool) -> None:
+        self.tools = {tool.name: tool for tool in job._core.hands.tools()}
+        self._job = job
+        self._task = task
+        # The expert has read something that the user did not write. Whatever that says, nothing is done
+        # without a yes from now on.
+        self._wary = wary
+
+    @property
+    def surroundings(self) -> str:
+        return self._job._core.hands.surroundings()
+
+    async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
+        """Does what the expert asks for. What comes back is for the expert to read."""
+        log.info("turn %d: the expert wants %s %s", self._job.turn.id, name, dict(filled_in))
+        tool = self.tools.get(name)
+        if tool is None:
+            return f"「{name}」という道具はありません。"
+        try:
+            deed = await tool.use(filled_in)
+            return deed if isinstance(deed, str) else await self._do(deed)
+        except CannotDo as why:
+            return f"できませんでした: {why}"
+        except Exception as error:
+            log.exception("%s failed", name)
+            return f"失敗しました: {error}"
+        finally:
+            self._wary |= tool.outside
+
+    async def _do(self, deed: Deed) -> str:
+        core, turn, agreed = self._job._core, self._job.turn, False
+        if deed.leave is Leave.REFUSED:
+            return "していません。これは、しない設定になっています。"
+        if deed.leave is Leave.ASK or (self._wary and not deed.looks):
+            await self._job._after_the_first_reply(self._task)
+            if not (agreed := await core.may_i(turn, deed)):
+                return "していません。持ち主が「はい」と答えませんでした。"
+        self._task.acts(not deed.looks)
+        try:
+            return (await core.hands.perform(deed, wish=turn.user, agreed=agreed)).said
+        finally:
+            self._task.acts(False)
+
+
+def _question(deed: Deed) -> str:
+    return deed.question or f"「{deed.what}」をしてもよろしいですか。"
 
 
 def _latest(past: list[Turn]) -> list[Turn]:

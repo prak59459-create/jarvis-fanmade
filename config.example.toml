@@ -106,3 +106,19 @@
 # 天気を知りたい場所（例: "東京都 渋谷区"）。空なら天気は調べません。
 # 書くと、その場所の緯度と経度だけを Open-Meteo に送って、天気予報を受け取ります。
 # place = ""
+
+[home]
+# 家電をまとめる Home Assistant の場所（例: "http://homeassistant.local:8123"）。画面のメニューの
+# 「家電をつなぐ…」か `jarvis.bat home connect` で登録します（キーはここには書きません）。
+# url = ""
+# JARVIS がいる部屋。部屋を言わずに「電気をつけて」と言うと、この部屋の照明をつけます。
+# room = ""
+# このパソコンの中に作った Home Assistant を、JARVIS と一緒に起動するか
+# machine = false
+
+[allow]
+# JARVIS がしてよいこと。"auto": 確認しない、"ask": 毎回確認する、"never": しない
+# 家電の操作とシーン（鍵・ガレージ・門を閉めるのも、ここに入ります）
+# home = "auto"
+# 鍵・ガレージ・門を開ける（"auto" にはできません）
+# locks = "ask"

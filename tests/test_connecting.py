@@ -1,0 +1,407 @@
+"""How JARVIS gets into Home Assistant, and how it makes one: with stand-ins for both."""
+
+import asyncio
+import zipfile
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from a_home import HomeAssistant, come_back
+
+from jarvis import config, downloads, keys
+from jarvis.config import load
+from jarvis.home import machine, sign_in, terminal
+from jarvis.home.link import Refused, Unreachable, visit
+from jarvis.home.machine import NotBuilt
+from jarvis.home.sign_in import NotConnected
+from jarvis.ipad import pairing
+from jarvis.tell import OnTerminal
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that are kept, as if this was Windows."""
+    kept: dict[str, str] = {}
+    monkeypatch.delenv(sign_in.KEY.key_variable, raising=False)
+    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
+    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id))
+    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
+    return kept
+
+
+@pytest.fixture
+async def ha() -> AsyncIterator[HomeAssistant]:
+    async with HomeAssistant().with_pages() as ha:
+        yield ha
+
+
+class Browser:
+    """Somebody who signs in on the page that is opened."""
+
+    def __init__(self, **said: str) -> None:
+        self.pages: list[str] = []
+        self.shown: list[httpx.Response] = []
+        self._said = said
+        self._visits: list[asyncio.Task[None]] = []
+
+    def open(self, page: str) -> bool:
+        async def go() -> None:
+            self.shown.append(await asyncio.to_thread(come_back, page, **self._said))
+
+        self.pages.append(page)
+        if "redirect_uri" in page:
+            self._visits.append(asyncio.create_task(go()))
+        return True
+
+
+@pytest.mark.parametrize(
+    ("typed", "address"),
+    [
+        ("192.168.1.20", "http://192.168.1.20:8123"),
+        (" http://homeassistant.local:8123/ ", "http://homeassistant.local:8123"),
+        ("homeassistant.local", "http://homeassistant.local:8123"),
+        ("https://home.example.com", "https://home.example.com"),
+        ("https://home.example.com:444/lovelace", "https://home.example.com:444"),
+        ("http://[fd00::2]:8123", "http://[fd00::2]:8123"),
+    ],
+)
+def test_what_is_typed_becomes_an_address(typed: str, address: str) -> None:
+    assert sign_in.address(typed) == address
+
+
+@pytest.mark.parametrize("typed", ["", "ftp://x", "http://", "http://a b", "http://x:port"])
+def test_what_is_no_address(typed: str) -> None:
+    with pytest.raises(NotConnected, match="アドレス"):
+        sign_in.address(typed)
+
+
+@pytest.mark.parametrize(
+    ("url", "private"),
+    [
+        ("http://homeassistant.local:8123", True),
+        ("http://homeassistant:8123", True),
+        ("http://192.168.1.20:8123", True),
+        ("http://[fd00::2]:8123", True),
+        ("https://home.example.com", True),
+        ("http://home.example.com:8123", False),
+        ("http://8.8.8.8:8123", False),
+    ],
+)
+def test_a_key_does_not_go_through_the_internet_in_the_clear(url: str, private: bool) -> None:
+    assert sign_in.is_private(url) is private
+
+
+async def test_the_user_signs_in(
+    ha: HomeAssistant, kept: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sign_in, "_USUAL", ())
+    assert await sign_in.look_for([ha.url, "http://127.0.0.1:9"]) == [ha.url]
+    browser = Browser()
+    connected = await sign_in.connect(ha.url, browser.open)
+    (page,) = browser.pages
+    assert page.startswith(f"{ha.url}/auth/authorize?response_type=code&client_id=http%3A%2F%2F127.0.0.1")
+    assert connected.url == load().home.url == ha.url
+    assert kept == {"home assistant": HomeAssistant.KEY}
+    assert ha.keys == ["JARVIS"]
+    assert ha.given_back == ["the-first-key"]
+    assert "JARVIS とつながりました" in browser.shown[0].text
+    assert HomeAssistant.KEY not in (config.home() / "config.toml").read_text("utf-8")
+
+    # There is a key of that name now, so the next one gets another.
+    await sign_in.connect(ha.url, Browser().open)
+    assert ha.keys[1].startswith("JARVIS 20")
+
+    assert sign_in.disconnect().url == ""
+    assert kept == {}
+
+
+async def test_only_the_browser_that_was_sent_is_let_in(ha: HomeAssistant, kept: dict[str, str]) -> None:
+    somebody_else = Browser(state="guessed")
+    connecting = asyncio.create_task(sign_in.connect(ha.url, somebody_else.open))
+    async with asyncio.timeout(5):
+        while not somebody_else.shown:
+            await asyncio.sleep(0.01)
+    assert somebody_else.shown[0].status_code == 404
+    assert not connecting.done()
+    connecting.cancel()
+    await asyncio.gather(connecting, return_exceptions=True)
+    assert kept == {}
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [({"code": ""}, "つなぐのをやめました"), ({"code": "wrong"}, "キーをもらえませんでした")],
+)
+async def test_the_user_does_not_get_in(
+    ha: HomeAssistant, kept: dict[str, str], said: dict[str, str], why: str
+) -> None:
+    with pytest.raises(NotConnected, match=why):
+        await sign_in.connect(ha.url, Browser(**said).open)
+    assert kept == {}
+    assert load().home.url == ""
+
+
+async def test_a_home_assistant_that_nobody_has_set_up(ha: HomeAssistant, kept: dict[str, str]) -> None:
+    ha.is_set_up = False
+    browser = Browser()
+    with pytest.raises(NotConnected, match="最初の設定が、まだ終わっていません"):
+        await sign_in.connect(ha.url, browser.open)
+    assert browser.pages == [ha.url]
+
+
+async def test_nothing_is_there(kept: dict[str, str]) -> None:
+    with pytest.raises(NotConnected, match="Home Assistant が見つかりません"):
+        await sign_in.connect("http://127.0.0.1:9", Browser().open)
+
+
+async def test_a_key_that_was_made_by_hand(ha: HomeAssistant, kept: dict[str, str]) -> None:
+    browser = Browser()
+    with pytest.raises(NotConnected, match="このキーを受け付けませんでした"):
+        await sign_in.connect(ha.url, browser.open, "another")
+    await sign_in.connect(ha.url, browser.open, f" {HomeAssistant.KEY}\n")
+    assert (browser.pages, ha.keys) == ([], [])
+    assert kept == {"home assistant": HomeAssistant.KEY}
+
+
+async def test_a_visit(ha: HomeAssistant) -> None:
+    async with visit(ha.url, HomeAssistant.KEY) as there:
+        things = {thing["id"]: thing for thing in await there.everything()}
+        assert things["light.bed"] == {
+            "id": "light.bed",
+            "name": "シーリングライト",
+            "kind": "照明",
+            "room": "寝室",
+            "open": True,
+        }
+        await there.open_up(["light.bed"], False)
+    assert "light.bed" not in ha.open
+    with pytest.raises(Refused, match="もう一度つないで"):
+        async with visit(ha.url, "another"):
+            pass
+    with pytest.raises(Unreachable, match="動いているか"):
+        async with visit("http://127.0.0.1:9", HomeAssistant.KEY):
+            pass
+
+
+# Without the window
+
+
+async def test_the_home_in_the_terminal(
+    ha: HomeAssistant,
+    kept: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("webbrowser.open", Browser().open)
+    assert await terminal.choose(None, [])
+    assert "つながっていません" in capsys.readouterr().out
+    assert not await terminal.choose("use", ["light.bed"])
+    assert "まだつながっていません" in capsys.readouterr().out
+    assert await terminal.choose("connect", [ha.url])
+    shown = capsys.readouterr().out
+    assert "つながりました" in shown
+    assert "✓ light.bed                                寝室のシーリングライト（照明）" in shown
+    assert await terminal.choose("room", ["寝室"])
+    assert "JARVIS がいる部屋: 寝室" in capsys.readouterr().out
+    assert await terminal.choose("hide", ["light.bed"])
+    assert "    light.bed   " in capsys.readouterr().out
+    assert not await terminal.choose("use", ["light.nowhere"])
+    assert "ありません: light.nowhere" in capsys.readouterr().out
+    assert await terminal.choose("off", [])
+    assert (kept, load().home.url) == ({}, "")
+    assert not await terminal.choose("connect", ["http://home.example.com"])
+    assert "盗み見られる" in capsys.readouterr().out
+
+
+# A Home Assistant of one's own
+
+
+class VirtualBox:
+    """VirtualBox, as far as JARVIS uses it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, card: str = "192.168.1.5") -> None:
+        self.machines: dict[str, dict[str, str]] = {}
+        self.running: set[str] = set()
+        self.told: list[tuple[str, ...]] = []
+        # Which command fails, and with which words
+        self.broken: dict[str, str] = {}
+        # It does not react to its button.
+        self.deaf = False
+        self._card = card
+        monkeypatch.setattr(machine, "manager", lambda: "VBoxManage")
+        monkeypatch.setattr(machine, "_run", self._run)
+        monkeypatch.setattr(pairing, "addresses", lambda: ["192.168.1.5"])
+
+    async def _run(self, program: str, *what: str, limit: float) -> str:
+        assert program == "VBoxManage"
+        self.told.append(what)
+        if what[0] in self.broken:
+            raise NotBuilt(self.broken[what[0]])
+        match what:
+            case "list", "vms":
+                return "".join(f'"{name}" {{1-2-3}}\r\n' for name in self.machines)
+            case "list", "runningvms":
+                return "".join(f'"{name}" {{1-2-3}}\r\n' for name in self.running)
+            case "list", "bridgedifs":
+                return (
+                    "Name:            Some VPN\r\nIPAddress:       10.8.0.2\r\nStatus:          Up\r\n\r\n"
+                    f"Name:            Realtek 2.5GbE\r\nIPAddress:       {self._card}\r\n"
+                    "Status:          Up\r\n\r\n"
+                )
+            case "createvm", "--name", name, *_:
+                self.machines[name] = {}
+            case "modifyvm", name, *rest:
+                options = [word for word in rest if word.startswith("--")]
+                self.machines[name] |= {
+                    option.removeprefix("--"): rest[rest.index(option) + 1] for option in options
+                }
+            case "unregistervm", name, "--delete":
+                del self.machines[name]
+            case "startvm", name, *_:
+                self.running.add(name)
+            case "controlvm", name, "acpipowerbutton" if self.deaf:
+                pass
+            case "controlvm", name, _:
+                self.running.discard(name)
+            case "showvminfo", name, _:
+                return "\n".join(f'{what}="{how}"' for what, how in self.machines[name].items())
+        return ""
+
+
+@pytest.fixture
+def image(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Home Assistant OS, only a little smaller. What comes back is where it was fetched to."""
+    fetched: list[Path] = []
+
+    async def fetch(download: Any, folder: Path, progress: Any) -> None:
+        folder.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
+        with zipfile.ZipFile(folder / download.name, "w") as archive:
+            archive.writestr("haos_ova.vdi", b"a disk")
+        progress(6, 6)
+        fetched.append(folder)
+
+    monkeypatch.setattr(downloads, "fetch", fetch)
+    return fetched
+
+
+def answering(monkeypatch: pytest.MonkeyPatch, *urls: str) -> None:
+    """Where Home Assistant can be reached once it runs."""
+
+    async def is_there(url: str) -> bool:
+        return url in urls
+
+    async def until_answer(url: str, patience: float) -> bool:
+        return url in urls
+
+    monkeypatch.setattr(machine, "is_there", is_there)
+    monkeypatch.setattr(machine, "_until_answer", until_answer)
+
+
+async def test_a_machine_is_made(
+    home: Path, image: list[Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    box = VirtualBox(monkeypatch)
+    answering(monkeypatch, "http://homeassistant.local:8123")
+    folder = load().folders.home
+    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local:8123"
+    assert image == [folder] == [home / "data" / "home_assistant"]
+    assert (folder / "home-assistant.vdi").read_bytes() == b"a disk"
+    assert not (folder / machine.IMAGE.name).exists()
+    made = box.machines[machine.NAME]
+    assert (made["memory"], made["cpus"], made["firmware"]) == ("2048", "2", "efi")
+    assert (made["nic1"], made["bridgeadapter1"]) == ("bridged", "Realtek 2.5GbE")
+    assert await machine.is_running()
+    shown = capsys.readouterr().out
+    assert "[4/4] はじめての起動" in shown
+
+    # The second time there is nothing to do but to start it.
+    await machine.stop()
+    assert not await machine.is_running()
+    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local:8123"
+    assert len(image) == 1
+    assert "もうあります" in capsys.readouterr().out
+
+
+async def test_the_home_network_does_not_let_it_in(
+    image: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeping = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleeping(0))
+    box = VirtualBox(monkeypatch)
+    answering(monkeypatch, "http://127.0.0.1:8123")
+    assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
+    assert box.machines[machine.NAME]["nic1"] == "nat"
+    assert box.machines[machine.NAME]["natpf1"] == "jarvis,tcp,127.0.0.1,8123,,8123"
+    # Without a card of the home network it is behind this PC from the start.
+    other = VirtualBox(monkeypatch, card="169.254.1.1")
+    assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
+    assert ("controlvm", machine.NAME, "poweroff") not in other.told
+
+
+async def test_half_a_machine_is_taken_away(image: list[Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    box = VirtualBox(monkeypatch)
+    box.broken["storageattach"] = "VBoxManage: error: the disk is locked"
+    with pytest.raises(NotBuilt, match="the disk is locked"):
+        await machine.build(load().folders.home, OnTerminal())
+    assert box.machines == {}
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [
+        ("VBoxManage: error: VT-x is disabled in the BIOS (VERR_VMX_MSR_ALL_VMX_DISABLED)", "仮想化が切れて"),
+        ("VBoxManage: error: AMD-V is disabled in the BIOS (VERR_SVM_DISABLED)", "仮想化が切れて"),
+        (
+            "VBoxManage: error: Not enough memory\nVBoxManage: error: Details: code X",
+            "起動できません: Not enough memory",
+        ),
+    ],
+)
+async def test_the_machine_does_not_start(monkeypatch: pytest.MonkeyPatch, said: str, told: str) -> None:
+    box = VirtualBox(monkeypatch)
+    box.machines[machine.NAME] = {}
+    box.broken["startvm"] = said
+    with pytest.raises(NotBuilt, match=told):
+        await machine.start()
+
+
+async def test_a_machine_that_does_not_listen_is_put_to_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = VirtualBox(monkeypatch)
+    box.machines[machine.NAME] = {}
+    await machine.start()
+    box.deaf = True
+    await machine.stop(patience=0.05)
+    assert box.told[-1] == ("controlvm", machine.NAME, "savestate")
+
+
+async def test_without_virtualbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(machine, "manager", lambda: None)
+    assert not await machine.is_running()
+    with pytest.raises(NotBuilt, match="VirtualBox がありません"):
+        await machine.start()
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    with pytest.raises(NotBuilt, match=r"virtualbox\.org"):
+        await machine.build(load().folders.home, OnTerminal())
+
+
+def test_what_speaks_against_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.platform", "linux")
+    assert "Windows だけ" in machine.trouble(home)
+    monkeypatch.setattr("sys.platform", "win32")
+    memory = SimpleNamespace(total=4 * 2**30)
+    monkeypatch.setattr("psutil.virtual_memory", lambda: memory)
+    assert "メモリが足りません" in machine.trouble(home)
+    memory.total = 32 * 2**30
+    disk = SimpleNamespace(free=5e9)
+    monkeypatch.setattr("shutil.disk_usage", lambda folder: disk)
+    assert "ディスクの空きが足りません" in machine.trouble(home / "not" / "there" / "yet")
+    disk.free = 50e9
+    assert machine.trouble(home) == ""
+
+
+def test_it_goes_where_the_other_big_files_are(tmp_path: Path) -> None:
+    config.change({"models_path": str(tmp_path / "big")})
+    assert load().folders.home == tmp_path / "big" / "home_assistant"

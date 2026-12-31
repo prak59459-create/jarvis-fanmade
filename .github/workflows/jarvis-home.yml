@@ -1,0 +1,34 @@
+# Home Assistant in a virtual machine, set up by JARVIS on a fresh Windows. It takes a while,
+# so it only runs when something about that has changed.
+name: JARVIS (Home Assistant on Windows)
+
+on:
+  push:
+    paths:
+      - e2e/home_machine.py
+      - src/jarvis/home/machine.py
+      - .github/workflows/jarvis-home.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-home-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  machine:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pipx install uv
+          uv sync --locked
+      - run: uv run python e2e/home_machine.py
+      - name: What VirtualBox says
+        if: always()
+        run: Get-ChildItem -Path $env:RUNNER_TEMP -Recurse -Filter VBox.log | ForEach-Object { Get-Content $_.FullName -Tail 60 }

@@ -43,6 +43,10 @@ def main() -> None:
                 from .ipad import terminal
 
                 done = terminal.choose(args.wish)
+            case "home":
+                from .home import terminal as at_home
+
+                done = asyncio.run(at_home.choose(args.wish, args.what, token=args.token))
             case "bench":
                 from .bench import bench
 
@@ -112,6 +116,23 @@ def _arguments() -> argparse.Namespace:
         choices=("on", "off", "new"),
         metavar="on/off/new",
         help="new はコードを作り直す。省くと今のコードを表示",
+    )
+    home = commands.add_parser("home", help="家電（Home Assistant）をつなぐ・見る・使わせるものを選ぶ")
+    home.add_argument(
+        "wish",
+        nargs="?",
+        choices=("connect", "build", "room", "use", "hide", "off"),
+        metavar="connect/build/room/use/hide/off",
+        help="つなぐ・このパソコンに作る・いる部屋・使わせる・使わせない・つながない。省くと一覧を表示",
+    )
+    home.add_argument(
+        "what",
+        nargs="*",
+        metavar="値",
+        help="アドレス（connect）、部屋の名前（room）、家電の ID（use・hide）",
+    )
+    home.add_argument(
+        "--token", action="store_true", help="ブラウザの代わりに、Home Assistant で作ったトークンでつなぐ"
     )
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(

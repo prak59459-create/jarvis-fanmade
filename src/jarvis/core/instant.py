@@ -47,6 +47,9 @@ NO_OPINION = "（答えがありませんでした）"
 SHARED_OUT = "はい、それぞれ進めます。"
 ASKING_EVERYBODY = "はい、みんなに聞いてみます。"
 NOT_SENT = "わかりました。外には送りません。"
+LEFT_ALONE = "わかりました。やめておきます。"
+NOT_ALLOWED = "それは、しない設定になっています。"
+DEED_FAILED = "すみません。うまくいきませんでした。"
 SEARCH_FAILED = "すみません。今は Web で調べられませんでした。"
 NOBODY_ANSWERED = "すみません。クラウドの AI から、答えをもらえませんでした。"
 NOBODY_OUTSIDE = "すみません。クラウドの AI は、今は使えません。"
@@ -375,6 +378,7 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
     ]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED, TOO_LONG]
     phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
+    phrases += [LEFT_ALONE, NOT_ALLOWED, DEED_FAILED]
     phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
     phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]
     return list(dict.fromkeys(segment.text for phrase in phrases for segment in cut(phrase)))

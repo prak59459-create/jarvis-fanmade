@@ -16,6 +16,7 @@ from ..core.events import (
     LookedUp,
     MicrophoneTurned,
     Opinion,
+    Panel,
     Preferred,
     Problem,
     Source,
@@ -78,6 +79,8 @@ class Board:
         # The replies that may still go on, and the last thing that was said to each turn.
         self._replies: dict[tuple[int, Source, str], Entry] = {}
         self._answers: dict[int, Entry] = {}
+        # What there is besides the conversation, such as the weather.
+        self._panels: News = {}
 
     @property
     def lively(self) -> bool:
@@ -90,6 +93,7 @@ class Board:
             "experts": self._experts,
             "tasks": self._tasks(),
             "entries": [asdict(entry) for entry in self._entries],
+            **self._panels,
         }
 
     def take(self, event: Event) -> News:
@@ -109,6 +113,9 @@ class Board:
             case Preferred(who=who):
                 self._experts["first"] = who
                 return {"experts": self._experts}
+            case Panel(name=name, content=content):
+                self._panels[name] = content
+                return {name: content}
             case Errands(now=errands):
                 self._errands = errands
                 return {"tasks": self._tasks()}

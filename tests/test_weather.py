@@ -73,3 +73,52 @@ async def test_no_forecast(status: int, answer: Any) -> None:
 )
 def test_what_the_weather_is_called(code: int, words: str) -> None:
     assert weather.words(code) == words
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        (
+            "今日の天気は？",
+            "渋谷区の今日の天気は霧雨、最高8度、最低2度です。降水確率は98%です。",
+        ),
+        ("明日の天気を教えて", "渋谷区の明日の天気は快晴、最高14度、最低1度です。降水確率は5%です。"),
+        ("天気予報", "渋谷区の今日の天気は霧雨、最高8度、最低2度です。降水確率は98%です。"),
+        ("今の天気は", "渋谷区は今、霧雨で、7度です。"),
+        ("気温は？", "渋谷区は今7度です。今日は最高8度、最低2度です。"),
+        ("明日の最高気温は？", "渋谷区の明日の最高気温は14度です。"),
+        ("外は寒い？", "渋谷区は今7度です。今日は最高8度、最低2度です。"),
+        ("今日は雨降る？", "今日は雨が降りそうです。降水確率は98%です。"),
+        ("明日は雨？", "明日の天気は快晴で、降水確率は5%です。"),
+        ("傘いる？", "傘を持って行くとよいです。今日の降水確率は98%です。"),
+        ("明日は傘が必要ですか", "傘はいらないと思います。明日の降水確率は5%です。"),
+        ("今日の降水確率は？", "渋谷区の今日の降水確率は98%です。"),
+        ("今日は寒いね", None),
+        ("大阪の天気は？", None),
+        ("来週の天気は？", None),
+        ("昨日は雨だったね", None),
+        ("雨が降ったら教えて", None),
+        ("傘を忘れた", None),
+    ],
+)
+async def test_the_weather_is_told_at_once(text: str, said: str | None) -> None:
+    sky = weather.Sky()
+    assert sky.grasp(text) is None and sky.surroundings() == ""
+    sky.now = weather.Weather(
+        "東京都 渋谷区", 53, 6.6, weather.Day(55, 7.8, 2.3, 98), weather.Day(0, 14.2, 1.0, 5)
+    )
+    deed = sky.grasp(text)
+    if said is None:
+        assert deed is None
+    else:
+        assert deed and deed.looks and (await deed.do()).said == said
+    assert "明日は快晴、最高14度、最低1度、降水確率5%。" in sky.surroundings()
+
+
+def test_an_old_forecast_is_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    sky = weather.Sky()
+    day = weather.Day(0, 14.2, 1.0, 5)
+    sky.now = weather.Weather("東京都", 0, 6.6, day, day)
+    assert sky.grasp("天気は？")
+    monkeypatch.setattr(weather, "_FRESH", -1)
+    assert sky.grasp("天気は？") is None and sky.can == ()

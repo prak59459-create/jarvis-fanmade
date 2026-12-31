@@ -64,6 +64,9 @@ class Host(Protocol):
 
     def choose(self, wish: str) -> bool: ...
 
+    def touch(self, id: str, action: str, value: object, agreed: bool) -> None:
+        """The user has tapped something at home."""
+
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker, in dB."""
 
@@ -89,8 +92,6 @@ class Door:
         self._board = Board()
         self._visitors: set[ServerConnection] = set()
         self._voices: dict[ServerConnection, bytearray] = {}
-        # What does not come from the bus, such as the weather.
-        self._extras: News = {}
         self._somebody = asyncio.Event()
         bus.subscribe(self._happened)
 
@@ -120,11 +121,6 @@ class Door:
                 group.create_task(self._tell_levels())
                 group.create_task(self._tell_load())
 
-    def show(self, news: News) -> None:
-        """Something else that belongs on the screen of the iPad. It stays there until there is news of it."""
-        self._extras |= news
-        self._tell(news)
-
     def _happened(self, event: Event) -> None:
         if news := self._board.take(event):
             self._tell(news)
@@ -139,7 +135,7 @@ class Door:
             return
         hello = {"protocol": PROTOCOL, "version": version("jarvis"), "addresses": pairing.addresses()}
         # In one go with the next line, so that nothing gets lost in between.
-        broadcast([visitor], _written({"hello": hello, **self._board.everything(), **self._extras}))
+        broadcast([visitor], _written({"hello": hello, **self._board.everything()}))
         self._visitors.add(visitor)
         self._somebody.set()
         self._bus.publish(IpadsConnected(self.visitors))
@@ -185,6 +181,8 @@ class Door:
                 await self._host.halt()
             case {"microphone": "off" | "standby" | "open" as mode}:
                 self._host.turn_microphone(mode)
+            case {"home": {"id": str(id), "action": str(action), **more}}:
+                self._host.touch(id, action, more.get("value"), more.get("agreed") is True)
             case {"prefer": str(who)} if who in (HERE, "cloud", *PROVIDERS):
                 self._host.choose(who)
             case _:

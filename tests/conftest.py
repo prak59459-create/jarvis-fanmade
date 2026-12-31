@@ -16,6 +16,7 @@ import pytest
 from jarvis.core.cloud import Provider
 
 if TYPE_CHECKING:
+    from a_window import Open
     from PySide6.QtWidgets import QApplication
 
 
@@ -200,3 +201,49 @@ def desk(screen: "QApplication", monkeypatch: pytest.MonkeyPatch) -> Iterator[De
     yield desk
     desk.rest(0.01)
     assert not desk.errors, desk.errors
+
+
+@pytest.fixture
+def ollama(stub: StubServer, home: Path) -> StubServer:
+    """Ollama with two models that answer, and the settings for them."""
+    from a_window import chat
+
+    stub.routes |= {
+        "GET /api/version": lambda query: {"version": "0.40.26"},
+        "GET /api/ps": lambda query: {"models": []},
+        "GET /api/tags": lambda query: {"models": [{"name": n} for n in ("small", "big", "other")]},
+        "POST /api/chat": chat,
+        "POST /api/show": lambda request: {},
+    }
+    (home / "config.toml").write_text(
+        f'ollama_url = "{stub.url}"\n[quick]\nmodel = "small"\ntimeout = 10\n[expert]\nmodel = "big"\n'
+        '[voice]\nurl = "http://127.0.0.1:9"\n',
+        encoding="utf-8",
+    )
+    return stub
+
+
+@pytest.fixture
+def open_window(desk: Desk, home: Path, monkeypatch: pytest.MonkeyPatch) -> "Iterator[Open]":
+    """The window of JARVIS. Nothing is missing on this computer, unless a test says so."""
+    from jarvis import autostart, config, install, system
+    from jarvis.window import desktop
+    from jarvis.window.main import Window
+
+    windows: list[Window] = []
+    monkeypatch.setattr(install, "missing", lambda config: False)
+    monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GeForce", "1", 8192, 0))
+    monkeypatch.setattr(autostart, "current", lambda: "")
+    monkeypatch.setattr(desktop, "make_icon", lambda: None)
+
+    def begin(**how: Any) -> Window:
+        window = Window(config.load(), voice=False)
+        windows.append(window)
+        window.show()
+        window.begin(**how)
+        return window
+
+    yield begin
+    for window in windows:
+        window.close()
+        desk.wait(lambda window=window: window._gone)  # type: ignore[misc]

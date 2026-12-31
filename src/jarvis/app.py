@@ -13,23 +13,40 @@ from typing import Any, Protocol
 import httpx
 import numpy as np
 
+from . import commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
-from . import downloads, places, services, system, team, weather
-from .config import Config, IpadConfig, VoiceConfig
+from .config import AllowConfig, Config, HomeConfig, IpadConfig, VoiceConfig
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
 from .core.core import Consent, Core
-from .core.events import EventBus, Experts, MicrophoneTurned, Preferred, Problem, Talking
+from .core.events import (
+    EventBus,
+    Experts,
+    MicrophoneTurned,
+    Panel,
+    Preferred,
+    Problem,
+    Recorded,
+    Talking,
+)
 from .core.expert import HERE
+from .core.hands import CannotDo, Deed, Leave
 from .core.model import ModelError, ModelMissing
 from .core.ollama import OllamaModel, client
 from .core.pool import Pool
 from .core.quick import QuickAI
+from .gateway.gateway import Gateway
+from .gateway.record import Entry, Record
+from .home import machine, sign_in, view
+from .home.home import REFUSED, Home
+from .home.link import Link, Status
+from .home.things import House
 from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
 from .services import Server
+from .store import open_store
 from .voice.listener import Listener, Mode, SpeechToText
 from .voice.reference import Reference
 from .voice.sound import Samples, loudness
@@ -41,6 +58,8 @@ log = logging.getLogger(__name__)
 _HEARTBEAT = 60.0
 # A forecast is made every hour or so. If there is none, it is worth another try sooner.
 _NEXT_FORECAST, _NEXT_TRY = 1800.0, 300.0
+# So often at most the screens hear what has changed at home, in seconds.
+_HOME_EVERY = 0.2
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
 _COMPLAINT_PAUSE = 60.0
 
@@ -89,6 +108,11 @@ class App:
         self._elsewhere = False
         self._door = Door(self._bus, self)
         self._open_door: asyncio.Task[None] | None = None
+        self._allow = config.allow
+        self._sky = weather.Sky()
+        self._home: Home | None = None
+        self._at_home: asyncio.Task[None] | None = None
+        self._home_news: asyncio.TimerHandle | None = None
         self._gauges = system.Gauges()
         self._own_voice = Reference()
         self._heard = _NOTHING
@@ -97,6 +121,7 @@ class App:
         # Until everything has started
         self._mouth: Speaker | Silence = Silence()
         self._core: Core
+        self._gateway: Gateway
         self._pool: Pool
         self._expert_model: OllamaModel
 
@@ -114,6 +139,15 @@ class App:
 
     async def _start(self, at_end: AsyncExitStack[Any]) -> None:
         config = self._config
+        store = open_store(settings.home() / "data" / "jarvis.db")
+        at_end.callback(store.close)
+        self._gateway = Gateway(
+            Record(store),
+            lambda: {sort: Leave(leave) for sort, leave in asdict(self._allow).items()},
+            cannot=("パソコンの操作",),
+            noted=lambda: self._bus.publish(Recorded()),
+        )
+        self._gateway.parts.append(self._sky)
         http = await at_end.enter_async_context(client(config.ollama_url))
         server = services.ollama(http, config)
         at_end.callback(server.close)
@@ -131,6 +165,7 @@ class App:
             progress_after=config.expert.progress_after,
             consent=Consent(config.cloud.use),
             first=config.cloud.first,
+            hands=self._gateway,
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
@@ -150,6 +185,7 @@ class App:
             self._bus.publish(MicrophoneTurned(None))
         if place := places.find(self._config.weather.place):
             self._spawn(self._watch_the_weather(place), "天気")
+        self.connect_home(self._config.home)
         self.let_ipad_in(self._config.ipad)
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
@@ -283,25 +319,18 @@ class App:
     async def _converse(self) -> None:
         async with aclosing(self._screen.lines()) as lines:
             async for line in lines:
-                match line:
-                    case "":
-                        if not self.quiet():
-                            self._switch_microphone(Mode.STANDBY)
-                    case "/mute":
-                        self._switch_microphone(Mode.OFF)
-                    case "/quit":
-                        return
-                    case "/stop":
-                        await self.halt()
-                    case "/usage":
-                        self._screen.note(self._pool.usage.summary())
-                    case _ if line == "/model" or line.startswith("/model "):
-                        if self.choose(line.removeprefix("/model").strip()):
-                            self._show_experts()
-                    case _ if line.startswith("/"):
-                        self._screen.note(self._screen.help)
-                    case _:
-                        self.say(line)
+                if line == "/quit":
+                    return
+                if found := commands.find(line):
+                    command, rest = found
+                    if said := await command.run(self, rest):
+                        self._screen.note(said)
+                elif line.startswith("/"):
+                    self._screen.note(self._screen.help)
+                elif line:
+                    self.say(line)
+                elif not self.quiet():
+                    self.switch_microphone(Mode.STANDBY)
         if not self._screen.interactive:
             # The input was a file that has come to its end; the answers have not.
             while self._replies or self._core.tasks.active or not self._mouth.idle:
@@ -364,8 +393,102 @@ class App:
                 except weather.WeatherError:
                     await asyncio.sleep(_NEXT_TRY)
                     continue
-                self._door.show({"weather": now.shown()})
+                self._sky.now = now
+                self._bus.publish(Panel("weather", now.shown()))
                 await asyncio.sleep(_NEXT_FORECAST)
+
+    # The home
+
+    def connect_home(self, config: HomeConfig) -> None:
+        """Connects to Home Assistant as it is set, or lets go of it."""
+        if self._at_home:
+            self._at_home.cancel()
+            self._at_home = None
+        if self._home:
+            self._gateway.parts.remove(self._home)
+            self._home = None
+        if config.machine:
+            self._spawn(self._start_machine(), "Home Assistant の起動")
+        key = keys.find(sign_in.KEY) if config.url else None
+        if key:
+            link = Link(config.url, key, self._home_changed)
+            self._home = Home(link, config.room)
+            self._gateway.parts.insert(0, self._home)
+            self._at_home = self._spawn(link.run(), "家電との接続")
+        self._show_home()
+
+    async def _start_machine(self) -> None:
+        try:
+            await machine.start()
+        except machine.NotBuilt as why:
+            self._tell(f"このパソコンの Home Assistant を起動できません: {why}")
+
+    def _home_changed(self) -> None:
+        """Something is different at home. The screens hear of it, but not of every little step."""
+        if self._home_news is None:
+            later = asyncio.get_running_loop().call_later
+            self._home_news = later(_HOME_EVERY, self._show_home)
+
+    def _show_home(self) -> None:
+        if self._home_news:
+            self._home_news.cancel()
+            self._home_news = None
+        home = self._home
+        self._bus.publish(Panel("home", view.shown(home.link, home.room) if home else None))
+        if home and home.link.status is Status.REFUSED:
+            self._tell(REFUSED)
+
+    def touch(self, id: str, action: str, value: object = None, agreed: bool = False) -> None:
+        """The user has tapped something at home on a screen."""
+        self._answer(self._handle(lambda: self._need_home().touch(id, action, value), agreed))
+
+    def _need_home(self) -> Home:
+        if self._home is None:
+            raise CannotDo("家電はつながっていません。")
+        return self._home
+
+    async def _handle(self, find: Callable[[], Deed], agreed: bool) -> None:
+        """Does what was tapped. It is seen that it is done, so only what goes wrong is told."""
+        try:
+            await self._gateway.perform(find(), wish="", agreed=agreed)
+        except CannotDo as why:
+            self._tell(str(why))
+        except Exception as error:
+            log.exception("what was tapped has failed")
+            self._tell(f"うまくいきませんでした: {error}")
+
+    def look_at_home_again(self) -> None:
+        if self._home:
+            self._home.link.look_again()
+
+    async def record(self) -> list[tuple[Entry, bool]]:
+        """What JARVIS has done, the newest first, and whether it can be taken back."""
+        return self._gateway.latest()
+
+    def take_back(self, number: int) -> None:
+        self._answer(self._handle(lambda: self._need_undo(number), agreed=True))
+
+    def _need_undo(self, number: int) -> Deed:
+        if undo := self._gateway.undo_of(number):
+            return undo
+        raise CannotDo("それは、もう元に戻せません。")
+
+    def clear_record(self) -> None:
+        self._gateway.record.clear()
+        self._bus.publish(Recorded())
+
+    @property
+    def house(self) -> House | None:
+        """The things at home, if they are connected."""
+        return self._home.link.house if self._home else None
+
+    @property
+    def allowed(self) -> AllowConfig:
+        return self._allow
+
+    def allow(self, config: AllowConfig) -> None:
+        """What JARVIS may do from now on."""
+        self._allow = config
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""
@@ -409,14 +532,19 @@ class App:
         services = tuple((p.id, p.name) for p in self._pool.services)
         self._bus.publish(Experts(self._expert_model.name, services))
 
-    def _show_experts(self) -> None:
+    def who_there_is(self) -> str:
+        """Who can answer, for whoever types."""
         core, pool = self._core, self._pool
         first = PROVIDERS[core.first].name if core.first in PROVIDERS else _WHO[core.first]
         others = ["local", *(("cloud", *(p.id for p in pool.services)) if pool.services else ())]
-        self._screen.note(
+        return (
             f"最初に答えるのは: {first}\n手元のモデル: {pool.here.name}\n"
             f"切り替えるには /model と名前を入力します（{', '.join(others)}、または Ollama のモデル名）"
         )
+
+    def usage(self) -> str:
+        """How often the clouds were asked."""
+        return self._pool.usage.summary()
 
     async def _change_expert(self, name: str) -> None:
         """Puts another model on the GPU, until JARVIS ends."""
@@ -462,7 +590,7 @@ class App:
         elif self._screen.interactive:
             self._screen.note("マイクは使えません。文字で入力してください。")
 
-    def _switch_microphone(self, down: Mode) -> None:
+    def switch_microphone(self, down: Mode) -> None:
         """Down to this mode, or back to a conversation if that is where it is."""
         now = self._listener.mode if self._listener else down
         self.turn_microphone(Mode.OPEN if now in (down, Mode.OFF) else down)

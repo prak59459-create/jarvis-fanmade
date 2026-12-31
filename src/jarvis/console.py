@@ -8,6 +8,7 @@ from prompt_toolkit import PromptSession, print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.patch_stdout import patch_stdout
 
+from . import commands
 from .core.events import (
     Asking,
     Event,
@@ -35,18 +36,10 @@ _MICROPHONE = {
     "open": "マイク: オン",
 }
 
-# What App understands, wherever it is typed
-COMMANDS = """\
-/mute                    マイクを完全に切る・入れる
-/stop                    話も作業も止める（「ストップ」でも同じ）
-/model                   答える AI を見る・切り替える（例: /model gemini、/model local）
-/usage                   クラウドの AI を使った回数を見る
-/quit                    終了"""
-
 HELP = f"""\
 文字を入力して Enter      JARVIS に話しかける
 何も入力せずに Enter      話している途中なら黙る。そうでなければ会話を始める・終える
-{COMMANDS}（Ctrl+C でも同じ）"""
+{commands.listed()}（Ctrl+C でも同じ）"""
 
 
 class Console:

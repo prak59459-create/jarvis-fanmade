@@ -12,6 +12,8 @@ from enum import StrEnum
 
 class Job(StrEnum):
     TALK = "talk"
+    # It takes the hands of JARVIS, not only its words.
+    DO = "do"
     REASON = "reason"
     CODE = "code"
     WRITE = "write"
@@ -42,8 +44,8 @@ class Switch(StrEnum):
 
 _NUMBER = r"(?:\d[\d,.]*|[一二三四五六七八九十百千万億]+)"
 
-# JARVIS has no hands and no calendar yet. The expert says so; the web is of no use here.
-_NOT_FOR_THE_WEB = re.compile(
+# What takes hands or a calendar. If JARVIS can't do it, the expert says so; the web is of no use here.
+_TAKES_HANDS = re.compile(
     r"(予定|カレンダー|スケジュール|リマインダー?|アラーム|タイマー).*(確認|教え|入れ|追加|ずらし|変え|消し|セット|かけ|ある|は$|何)"
     r"|(電気|照明|ライト|エアコン|暖房|冷房|カーテン|テレビ|鍵|音量|画面|室温)(を|の|は|も)?.*(つけ|付け|消し|消え|入れ|切っ|開け|閉め|上げ|下げ|度に|明るく|暗く|オン|オフ)"
     r"|(アプリ|ブラウザ|メモ帳|エクスプローラー?|フォルダー?|ファイル|デスクトップ|ダウンロード|ゴミ箱|写真|ウィンドウ)(を|の|は|に).*(開い|開け|起動|整理し|まとめ|消し|削除し|移し|閉じ|並べ)て"
@@ -121,8 +123,8 @@ _WRITE = re.compile(
 def job_for(text: str) -> Job:
     """What kind of thinking a request takes."""
     text = unicodedata.normalize("NFKC", text).strip().rstrip("。、.!！")
-    if _NOT_FOR_THE_WEB.search(text):
-        return Job.TALK
+    if _TAKES_HANDS.search(text):
+        return Job.DO
     if _LOOK_UP.search(text) and not _CODE.search(text):
         return Job.SEARCH
     if _REWORD.search(text) and not _CODE.search(text):
@@ -200,6 +202,7 @@ _AUTO = re.compile(
     r"^(?:モデル|ai|エーアイ)?(?:を|は)?(?:自動|おまかせ|お任せ|いつも通り|元)(?:に|で)(?:切り替え|変え|戻し|選ん|し|お願い)?(?:て|で)?(?:ください|くれる|ね)?[。!?]*$",
     re.I,
 )
+_JUST_BACK = re.compile(r"^元に戻して(?:ください|くれる|ね)?[。!?]*$")
 _NEVER_OUTSIDE = re.compile(
     rf"^(?:{_FROM_NOW_ON})?(?:クラウド|外部|外)(?:の)?(?:ai|モデル|サービス)?(?:は|を|に|へ)?(?:もう)?(?:使わ|送ら|出さ|聞か)ない(?:で|でください|でね)[。!?]*$",
     re.I,
@@ -237,6 +240,11 @@ def switch(text: str) -> tuple[Switch | str, ...]:
     if found := _SWITCH.match(text):
         return _who(found["by"] or found["to"])
     return ()
+
+
+def leaves_open_what(text: str) -> bool:
+    """「元に戻して」 may mean who answers, and it may mean the lamp."""
+    return bool(_JUST_BACK.match(unicodedata.normalize("NFKC", text).strip()))
 
 
 def _who(text: str) -> tuple[str, ...]:

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import replace
 from functools import partial
 
 from PySide6.QtCore import QByteArray, QCoreApplication, QSettings, Qt, QTimer, QUrl, Signal
@@ -16,6 +17,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -30,20 +32,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import autostart, install, system
+from .. import autostart, commands, install, system
 from .. import config as settings
 from ..app import App
 from ..config import Config, ConfigError
-from ..console import COMMANDS
 from ..core.cloud import PROVIDERS
 from ..core.events import (
     Event,
     EventBus,
     Experts,
     IpadsConnected,
+    JarvisSaid,
     MicrophoneTurned,
+    Panel,
     Preferred,
     Problem,
+    Recorded,
     StateChanged,
     Talking,
     WaitsForYes,
@@ -54,9 +58,12 @@ from ..hearing import try_out
 from ..voice.listener import Mode
 from . import desktop, markup
 from .chat import Conversation, Entry
+from .connect import Connecting
+from .home import HomePage
 from .ipad import Pairing
 from .options import Settings
 from .prepare import Preparation
+from .record import RecordPage
 from .report import Telling
 from .side import Side
 from .worker import Job, Worker
@@ -65,6 +72,11 @@ log = logging.getLogger(__name__)
 
 _GUIDE = "https://github.com/prak59459-create/jarvis-fanmade#readme"
 _AGAIN = "jarvis:again"
+# What the right side can show
+_CHAT, _HOME, _RECORD = range(3)
+_VIEWS = ("会話", "家電", "記録")
+# So much of what JARVIS says is shown below the other pages.
+_LONGEST = 160
 _STOPPED = "中止しました。"
 # JARVIS gives the memory back at the end, which takes a few seconds.
 _PATIENCE = 20_000
@@ -73,7 +85,7 @@ _PATIENCE = 20_000
 class Link:
     """The window as JARVIS sees it, over in its own thread. See `jarvis.app.Screen`."""
 
-    help = f"ボタンのほかに、次のように入力しても動かせます。\n{COMMANDS}"
+    help = f"ボタンのほかに、次のように入力しても動かせます。\n{commands.listed()}"
     interactive = True
 
     def __init__(
@@ -116,6 +128,7 @@ class Window(QMainWindow):
         self._link: Link | None = None
         self._dialog: Settings | None = None
         self._pairing: Pairing | None = None
+        self._connecting: Connecting | None = None
         self._ipads = 0
         self._experts = Experts(config.expert.model, ())
         self._first = config.cloud.first
@@ -124,6 +137,8 @@ class Window(QMainWindow):
 
         self._side = Side()
         self._chat = Conversation()
+        self._home = HomePage()
+        self._record = RecordPage()
         self._entry = Entry()
         self._page = Preparation()
         self._pages = QStackedWidget()
@@ -136,6 +151,10 @@ class Window(QMainWindow):
         self._side.turned.connect(lambda mode: self._to_app(lambda app: app.turn_microphone(mode)))
         self._side.wants_levels.connect(self._measure)
         self._entry.sent.connect(self._send)
+        self._home.touched.connect(self._touch)
+        self._home.wants_setup.connect(self.open_home)
+        self._record.takes_back.connect(lambda number: self._to_app(lambda app: app.take_back(number)))
+        self._record.cleared.connect(lambda: self._to_app(lambda app: app.clear_record()))
         for place in (self._chat, self._page.report):
             place.followed.connect(self._follow)
         self._page.wanted.connect(self._want)
@@ -208,9 +227,18 @@ class Window(QMainWindow):
                 self._show_ipads(count)
             case WaitsForYes(now=now):
                 self._yes_or_no.setVisible(now)
+            case Panel(name="home", content=content):
+                self._home.show_home(content)
+            case Panel():
+                # The weather is for the iPad.
+                pass
+            case Recorded():
+                self._look_at_record()
             case _:
                 if isinstance(event, Problem):
                     self._side.tell("")
+                if isinstance(event, Problem | JarvisSaid):
+                    self._show_latest(event.text)
                 self._chat.show_event(event)
 
     def _note(self, text: str, passing: bool) -> None:
@@ -223,6 +251,7 @@ class Window(QMainWindow):
         self._side.rest("")
         self._who.setEnabled(False)
         self._yes_or_no.hide()
+        self._home.show_home(None)
         self._show_ipads(0)
         if not self._go_on():
             if not job.error:
@@ -238,6 +267,14 @@ class Window(QMainWindow):
     def _send(self, text: str) -> None:
         self._chat.go_to_end()
         self._type(text)
+
+    def _touch(self, id: str, action: str, value: object, agreed: bool) -> None:
+        self._to_app(lambda app: app.touch(id, action, value, agreed))
+
+    def _look_at_record(self) -> None:
+        """Only while it is looked at: it changes with everything that JARVIS does."""
+        if self._app and self._views.currentIndex() == _RECORD:
+            Job(self._worker, self._app.record(), lambda job: self._record.show_entries(job.result or ()))
 
     def _answer(self, text: str) -> None:
         self._yes_or_no.hide()
@@ -397,6 +434,11 @@ class Window(QMainWindow):
             self._config = settings.load()
         if self._config == before and not dialog.keys_changed:
             return
+        if replace(before, allow=self._config.allow) == self._config and not dialog.keys_changed:
+            # There is no need to start JARVIS again for that.
+            allow = self._config.allow
+            self._to_app(lambda app: app.allow(allow))
+            return
         if self._config.expert.model != before.expert.model and not dialog.has(self._config.expert.model):
             self._prepare("選んだ AI モデルを入れるには、「準備を始める」を押してください。")
         elif self._app:
@@ -409,6 +451,18 @@ class Window(QMainWindow):
         pairing.show_ipads(self._ipads)
         pairing.setModal(True)
         pairing.show()
+
+    def open_home(self) -> None:
+        self._connecting = dialog = Connecting(self._config, self._worker, self)
+        dialog.changed.connect(self._home_changed)
+        dialog.chosen.connect(lambda: self._to_app(lambda app: app.look_at_home_again()))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
+    def _home_changed(self, config: Config) -> None:
+        self._config = config
+        self._to_app(lambda app: app.connect_home(config.home))
 
     def _pairing_closed(self) -> None:
         if self._pairing:
@@ -441,6 +495,8 @@ class Window(QMainWindow):
             self.start_jarvis()
         elif link == markup.SETUP:
             self._prepare()
+        elif link == markup.HOME:
+            self.open_home()
         elif link.startswith(markup.SETTINGS):
             self.open_settings(link.removeprefix(markup.SETTINGS))
         elif link.startswith(("https://", "http://")):
@@ -492,6 +548,7 @@ class Window(QMainWindow):
         menu = QMenu(more)
         menu.addAction("設定…", self.open_settings)
         menu.addAction("iPad をつなぐ…", self.open_pairing)
+        menu.addAction("家電をつなぐ…", self.open_home)
         menu.addAction("準備と点検…", self._prepare)
         menu.addAction("聞こえ方を確かめる…", lambda: self._go_elsewhere("hear"))
         menu.addSeparator()
@@ -503,9 +560,33 @@ class Window(QMainWindow):
         self._there = QLabel("● iPad とつながっています")
         self._there.setProperty("kind", "dim")
         self._there.hide()
+        self._latest = QLabel()
+        self._latest.setProperty("kind", "latest")
+        self._latest.setWordWrap(True)
+        self._latest.setTextFormat(Qt.TextFormat.PlainText)
+        self._latest.hide()
+        self._views = QStackedWidget()
+        tabs = QHBoxLayout()
+        tabs.setSpacing(0)
+        self._tabs = QButtonGroup(self)
+        for number, (name, view) in enumerate(
+            zip(_VIEWS, (self._chat, self._home, self._record), strict=True)
+        ):
+            tab = QPushButton(name)
+            tab.setCheckable(True)
+            tab.setProperty("kind", "tab")
+            tab.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            tab.setShortcut(QKeySequence(f"Ctrl+{number + 1}"))
+            tab.setToolTip(f"{name}（Ctrl+{number + 1}）")
+            self._tabs.addButton(tab, number)
+            self._views.addWidget(view)
+            tabs.addWidget(tab)
+        self._tabs.button(_CHAT).setChecked(True)
+        self._tabs.idClicked.connect(self._go_to)
         head = QHBoxLayout()
-        head.addWidget(self._there)
+        head.addLayout(tabs)
         head.addStretch()
+        head.addWidget(self._there)
         head.addWidget(self._who)
         head.addWidget(more)
 
@@ -533,7 +614,8 @@ class Window(QMainWindow):
         right.setContentsMargins(12, 12, 14, 14)
         right.setSpacing(10)
         right.addLayout(head)
-        right.addWidget(self._chat, 1)
+        right.addWidget(self._views, 1)
+        right.addWidget(self._latest)
         right.addWidget(self._yes_or_no)
         right.addLayout(entry)
         line = QFrame()
@@ -547,6 +629,17 @@ class Window(QMainWindow):
         row.addWidget(line)
         row.addLayout(right, 1)
         return page
+
+    def _go_to(self, view: int) -> None:
+        self._views.setCurrentIndex(view)
+        self._latest.hide()
+        self._look_at_record()
+
+    def _show_latest(self, text: str) -> None:
+        """What JARVIS says is seen even while the home is looked at."""
+        if self._views.currentIndex() != _CHAT and text:
+            self._latest.setText(text if len(text) < _LONGEST else f"{text[:_LONGEST]}…（続きは「会話」に）")
+            self._latest.show()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         # Whoever begins to type wants to talk, wherever they have clicked before.

@@ -25,6 +25,7 @@ from jarvis.core.events import (
     LookedUp,
     MicrophoneTurned,
     Opinion,
+    Panel,
     Preferred,
     Problem,
     Source,
@@ -154,6 +155,9 @@ class Host:
         self.done.append(("choose", wish))
         return True
 
+    def touch(self, id: str, action: str, value: object, agreed: bool) -> None:
+        self.done.append(("touch", id, action, value, agreed))
+
     def levels(self) -> tuple[float, float]:
         return -41.6, -120.0
 
@@ -174,7 +178,7 @@ class Ipad:
                 pass
         return news[what]
 
-    async def wants(self, **wish: str) -> None:
+    async def wants(self, **wish: Any) -> None:
         await self.link.send(json.dumps(wish))
 
 
@@ -224,7 +228,7 @@ async def until(true: Any) -> None:
 
 async def test_the_ipad_sees_what_was_there_before_and_what_comes(house: House) -> None:
     house.bus.publish(UserSaid(1, "おはよう", True))
-    house.door.show({"weather": {"words": "晴れ"}})
+    house.bus.publish(Panel("weather", {"words": "晴れ"}))
     async with house.ipad() as ipad:
         everything = json.loads(await ipad.link.recv())
         assert everything["hello"]["protocol"] == 1
@@ -250,6 +254,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         await ipad.wants(do="stop")
         await ipad.wants(microphone="standby")
         await ipad.wants(prefer="gemini")
+        await ipad.wants(home={"id": "light.bed", "action": "set_brightness", "value": 40})
+        await ipad.wants(home={"id": "lock.entrance", "action": "unlock", "agreed": True})
         # A model of any name would be loaded, and so on.
         for unknown in ("nonsense", "[1]", '{"prefer": "llama3"}', '{"microphone": "loud"}', '{"say": " "}'):
             await ipad.link.send(unknown)
@@ -261,6 +267,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         "halt",
         ("microphone", "standby"),
         ("choose", "gemini"),
+        ("touch", "light.bed", "set_brightness", 40, False),
+        ("touch", "lock.entrance", "unlock", None, True),
         "おわり",
     ]
 

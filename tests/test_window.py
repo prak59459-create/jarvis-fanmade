@@ -5,14 +5,14 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from a_window import Open, bubbles, is_ready, last, report, write
 from conftest import Desk, StubServer
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,114 +27,20 @@ from test_ipad import unlocked
 from test_moving import add
 from websockets.asyncio.client import connect
 
-from jarvis import autostart, config, firewall, install, keys, register, services, system
+from jarvis import config, firewall, install, keys, register, services
 from jarvis.__main__ import main
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
 from jarvis.core.model import ModelError
 from jarvis.tell import Finding, Teller
-from jarvis.window import desktop, start
-from jarvis.window.chat import Code, Entry, Words
+from jarvis.window import start
+from jarvis.window.chat import Code, Entry
 from jarvis.window.ipad import Pairing
 from jarvis.window.main import Window
 from jarvis.window.options import Settings, Where
 from jarvis.window.worker import Job, Worker
 
-END = {"message": {"content": ""}, "done": True}
-
 KEY = "gsk_secret"
-
-type Open = Callable[..., Window]
-
-
-def said(*pieces: str) -> list[dict[str, Any]]:
-    return [*({"message": {"content": piece}, "done": False} for piece in pieces), END]
-
-
-def chat(request: dict[str, Any]) -> Any:
-    if not request["messages"]:
-        return {"done": True, "done_reason": "load"}
-    asked = request["messages"][-1]["content"]
-    if request["model"] == "small":
-        return said("@")
-    if "コード" in asked:
-        return said("こう書きます。\n```python\nfor n in range(3):\n", "    print(n)\n```\n**以上**です。")
-    return [0.3, *said("391", "です。")]
-
-
-@pytest.fixture
-def ollama(stub: StubServer, home: Path) -> StubServer:
-    stub.routes |= {
-        "GET /api/version": lambda query: {"version": "0.40.26"},
-        "GET /api/ps": lambda query: {"models": []},
-        "GET /api/tags": lambda query: {"models": [{"name": n} for n in ("small", "big", "other")]},
-        "POST /api/chat": chat,
-        "POST /api/show": lambda request: {},
-    }
-    (home / "config.toml").write_text(
-        f'ollama_url = "{stub.url}"\n[quick]\nmodel = "small"\ntimeout = 10\n[expert]\nmodel = "big"\n'
-        '[voice]\nurl = "http://127.0.0.1:9"\n',
-        encoding="utf-8",
-    )
-    return stub
-
-
-@pytest.fixture
-def open_window(desk: Desk, home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Open]:
-    """Nothing is missing on this computer, unless a test says so."""
-    windows: list[Window] = []
-    monkeypatch.setattr(install, "missing", lambda config: False)
-    monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GeForce", "1", 8192, 0))
-    monkeypatch.setattr(autostart, "current", lambda: "")
-    monkeypatch.setattr(desktop, "make_icon", lambda: None)
-
-    def begin(**how: Any) -> Window:
-        window = Window(config.load(), voice=False)
-        windows.append(window)
-        window.show()
-        window.begin(**how)
-        return window
-
-    yield begin
-    for window in windows:
-        window.close()
-        desk.wait(lambda window=window: window._gone)  # type: ignore[misc]
-
-
-def bubbles(window: Window) -> list[tuple[str, str]]:
-    """Everything in the conversation: what kind it is, and what stands in it."""
-    found = []
-    for bubble in window._chat._bubbles:
-        texts = [
-            part.toPlainText() if isinstance(part, Words) else part._text.toPlainText()
-            for part in bubble._parts
-        ]
-        found.append((str(bubble.property("kind")), "\n".join(texts)))
-    return found
-
-
-def last(window: Window) -> tuple[str, str]:
-    return (bubbles(window) or [("", "")])[-1]
-
-
-def report(window: Window) -> str:
-    lines = []
-    for label in window._page.report.findChildren(QLabel):
-        document = QTextDocument()
-        document.setHtml(label.text())
-        lines.append(document.toPlainText().replace("\\xa0", " "))
-    return "\n".join(lines)
-
-
-def write(window: Window, text: str) -> None:
-    entry = window._entry
-    entry.setFocus()
-    entry.insertPlainText(text)
-    QTest.keyClick(entry, Qt.Key.Key_Return)
-
-
-def is_ready(window: Window) -> Callable[[], bool]:
-    return lambda: window._side._ready
 
 
 # The conversation
@@ -653,6 +559,8 @@ def test_every_setting_in_the_window_can_be_written(
         "cloud.first": "cloud",
         "cloud.daily_requests": 50,
         "cloud.monthly_dollars": 1.5,
+        "allow.home": "ask",
+        "allow.locks": "never",
     }
     assert set(dialog._fields) == set(other)
     for name, value in other.items():

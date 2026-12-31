@@ -12,6 +12,7 @@ from typing import Any, get_type_hints
 
 from . import places
 from .core.cloud import PROVIDERS
+from .gateway.permissions import PERMISSIONS
 
 
 class ConfigError(Exception):
@@ -94,6 +95,25 @@ class IpadConfig:
 
 
 @dataclass(frozen=True)
+class HomeConfig:
+    """Home Assistant, which knows the things at home. The key for it is kept by Windows."""
+
+    url: str = ""
+    # In which room JARVIS is, by the name that it has there
+    room: str = ""
+    # Whether it is in a virtual machine on this PC, which JARVIS starts when it starts itself
+    machine: bool = False
+
+
+@dataclass(frozen=True)
+class AllowConfig:
+    """What JARVIS may do: "auto", "ask" or "never"."""
+
+    home: str = "auto"
+    locks: str = "ask"
+
+
+@dataclass(frozen=True)
 class WeatherConfig:
     # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
     place: str = ""
@@ -108,6 +128,8 @@ class Folders:
     # None: wherever Ollama itself puts them. Its app, if there is one, then uses the same models.
     models: Path | None = None
     ollama: Path | None = None
+    # The virtual machine for Home Assistant, if there is one
+    home: Path = Path()
 
     @property
     def usual_models(self) -> Path:
@@ -127,16 +149,21 @@ class Config:
     mic: MicConfig = field(default_factory=MicConfig)
     ipad: IpadConfig = field(default_factory=IpadConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
+    home: HomeConfig = field(default_factory=HomeConfig)
+    allow: AllowConfig = field(default_factory=AllowConfig)
 
     @property
     def folders(self) -> Folders:
         if not self.models_path:
             data = home() / "data"
-            return Folders(data / "models", data / "voicevox_engine")
+            return Folders(data / "models", data / "voicevox_engine", home=data / "home_assistant")
         place = home() / self.models_path
         # The user may have named the folder in which their Ollama has models already.
         models = place if (place / "manifests").is_dir() else place / "ollama"
-        return Folders(place / "speech", place / "voicevox_engine", models, place / "ollama_program")
+        return Folders(
+            *(place / "speech", place / "voicevox_engine", models, place / "ollama_program"),
+            home=place / "home_assistant",
+        )
 
 
 def home() -> Path:
@@ -322,10 +349,16 @@ def _check(config: Config) -> None:
         ("cloud.use", (cloud.use,), ("ask", "auto", "off")),
         ("cloud.first", (cloud.first,), ("local", "cloud", *PROVIDERS)),
         ("cloud.services", cloud.services, tuple(PROVIDERS)),
+        *((f"allow.{p.id}", (getattr(config.allow, p.id),), p.choices) for p in PERMISSIONS),
     ]
     for name, chosen, allowed in choices:
         if not set(chosen) <= set(allowed):
             raise ConfigError(f"config.toml の {name} に使えるのは {', '.join(allowed)} です")
+    if config.home.url and not re.fullmatch(r"https?://[^/\s]+(/\S*)?", config.home.url):
+        raise ConfigError(
+            f"config.toml の home.url の「{config.home.url}」は使えません。"
+            '"http://homeassistant.local:8123" のように書いてください'
+        )
     if config.weather.place and not places.find(config.weather.place):
         raise ConfigError(
             f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"

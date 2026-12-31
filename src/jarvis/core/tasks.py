@@ -30,6 +30,7 @@ class Task:
         self.title = title
         self.status = TaskStatus.STARTING
         self.searching = False
+        self.acting = False
         self.producing = False
         # Who works on it, once that is known.
         self.who = ""
@@ -70,6 +71,12 @@ class Task:
         """Called by the work when it begins or stops to look something up."""
         if self.searching is not now:
             self.searching = now
+            self._on_change()
+
+    def acts(self, now: bool) -> None:
+        """Called by the work when it begins or stops to switch, move or start something."""
+        if self.acting is not now:
+            self.acting = now
             self._on_change()
 
     def produces(self) -> None:

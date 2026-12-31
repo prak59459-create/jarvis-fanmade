@@ -1,9 +1,10 @@
 """What happens inside JARVIS, told to whoever listens: the window or the terminal, and the iPad."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,8 @@ class Source(StrEnum):
     INSTANT = "instant"
     QUICK = "quick"
     EXPERT = "expert"
+    # What came of a deed, or what a look at something has shown
+    HANDS = "hands"
     NOTICE = "notice"
 
 
@@ -119,6 +122,19 @@ class IpadsConnected:
 
 
 @dataclass(frozen=True)
+class Panel:
+    """What is to be shown beside the conversation, such as "weather" or "home"; None if there is nothing."""
+
+    name: str
+    content: Mapping[str, Any] | None
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """JARVIS has done something, or tried to. The record tells what."""
+
+
+@dataclass(frozen=True)
 class Asking:
     """An AI service has been sent a question."""
 
@@ -162,6 +178,8 @@ type Event = (
     | JarvisSaid
     | WaitsForYes
     | IpadsConnected
+    | Panel
+    | Recorded
     | Asking
     | Opinion
     | LookedUp

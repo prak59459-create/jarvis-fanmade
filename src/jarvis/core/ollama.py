@@ -8,7 +8,8 @@ from typing import Any
 
 import httpx
 
-from .model import Message, ModelError, ModelMissing, ModelUnreachable, TooLong
+from .hands import Tool
+from .model import Call, Message, ModelError, ModelMissing, ModelUnreachable, TooLong
 
 # What it says about a question that does not fit in differs from model to model.
 _TOO_LONG = re.compile(r"exceed\w* .*\bcontext\b", re.I)
@@ -79,6 +80,7 @@ class OllamaModel:
         self.http = http
         self.stats: Stats | None = None
         self.cut_short = False
+        self.calls: list[Call] = []
         # Not known before the first look.
         self._thinks: bool | None = None
         self._options = options
@@ -141,6 +143,7 @@ class OllamaModel:
         *,
         max_tokens: int,
         think: bool = False,
+        tools: Sequence[Tool] = (),
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
@@ -159,9 +162,10 @@ class OllamaModel:
                 "stream": True,
                 "think": think,
                 "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
+                **({"tools": [_described(tool) for tool in tools]} if tools else {}),
             }
         )
-        self.cut_short = False
+        self.cut_short, self.calls = False, []
         try:
             async with self.http.stream(
                 "POST", "/api/chat", json=body, extensions={"trace": trace}
@@ -175,6 +179,7 @@ class OllamaModel:
                     if "error" in part:
                         raise ModelError(part["error"])
                     said = part.get("message", {})
+                    self.calls += [_call(asked) for asked in said.get("tool_calls") or ()]
                     if (piece := said.get("content")) or said.get("thinking"):
                         yield piece or ""
                     if part.get("done"):
@@ -206,6 +211,20 @@ class OllamaModel:
         if _TOO_LONG.search(str(reason)):
             return TooLong(f"{self.name}: {reason}")
         return ModelError(f"{self.name}: {status} {reason}")
+
+
+def _described(tool: Tool) -> dict[str, Any]:
+    takes = {"type": "object", "properties": dict(tool.takes), "required": list(tool.needs)}
+    return {
+        "type": "function",
+        "function": {"name": tool.name, "description": tool.about, "parameters": takes},
+    }
+
+
+def _call(asked: dict[str, Any]) -> Call:
+    function = asked.get("function", {})
+    filled_in = function.get("arguments") or {}
+    return Call(str(function.get("name", "")), filled_in if isinstance(filled_in, dict) else {})
 
 
 def _stats(end: dict[str, Any]) -> Stats:

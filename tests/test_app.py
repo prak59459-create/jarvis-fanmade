@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,15 +14,16 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from a_home import HomeAssistant
 from conftest import Cloud, StubServer, events
 from test_ipad import Ipad, unlocked
 from websockets.asyncio.client import connect
 
 from jarvis import places, system, team, weather
 from jarvis.app import App
-from jarvis.config import Config, IpadConfig, WeatherConfig, load
+from jarvis.config import AllowConfig, Config, HomeConfig, IpadConfig, WeatherConfig, load
 from jarvis.core.cloud import GROQ, Provider
-from jarvis.core.events import EventBus
+from jarvis.core.events import Event, EventBus, JarvisSaid, Problem
 from jarvis.voice.sound import Samples
 from jarvis.voice.stt import Transcript
 
@@ -324,11 +325,11 @@ async def test_the_weather_goes_to_the_ipad(
     app = App(replace(load(), weather=WeatherConfig("札幌")), voice=False, screen=Silent)
     running = asyncio.create_task(app.run())
     async with asyncio.timeout(20):
-        while "weather" not in app._door._extras:
+        while "weather" not in app._door._board.everything():
             await asyncio.sleep(0.01)
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    shown = app._door._extras["weather"]
+    shown = app._door._board.everything()["weather"]
     assert [place.name for place in asked] == ["北海道 札幌市"] * 2
     assert (shown["place"], shown["words"], shown["temperature"]) == ("北海道 札幌市", "くもり", 7.4)
     assert shown["tomorrow"] == {"code": 61, "high": 9.5, "low": 2.0, "rain": 80, "words": "弱い雨"}
@@ -342,3 +343,120 @@ async def test_the_user_is_told_when_the_gpu_is_full(
     monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GPU", "1", 8000, 7900))
     lines = await converse(monkeypatch, capsys, cloud, "おはよう", "17かける23は？")
     assert sum("GPU のメモリが足りず" in line for line in lines) == 1
+
+
+async def test_the_home_can_be_typed_too(
+    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def nobody(at_end: Any, config: Config) -> dict[Provider, httpx.AsyncClient]:
+        return {}
+
+    async def say(line: str, answer: str) -> str:
+        """Types it, and waits for the answer. Returns all that was shown since."""
+        capsys.readouterr()
+        typed.put_nowait(line)
+        shown = ""
+        async with asyncio.timeout(10):
+            while answer not in shown:
+                await asyncio.sleep(0.01)
+                shown += capsys.readouterr().out
+        return shown
+
+    async def lines(console: Any) -> AsyncGenerator[str]:
+        while True:
+            yield await typed.get()
+
+    typed: asyncio.Queue[str] = asyncio.Queue()
+    monkeypatch.setattr(team, "connect", nobody)
+    monkeypatch.setattr("jarvis.console.Console.lines", lines)
+    app = App(load(), voice=False)
+    running = asyncio.create_task(app.run())
+    await say("/home", "まだつながっていません")
+    assert "/undo [番号]" in await say("/help", "/quit")
+    monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
+    async with HomeAssistant().running() as ha:
+        app.connect_home(HomeConfig(ha.url, "リビング"))
+        async with asyncio.timeout(10):
+            while not (app.house and app.house.things):
+                await asyncio.sleep(0.01)
+        assert "エアコン" in await say("/home", "玄関")
+        await say("/record", "まだ何もしていません。")
+        await say("/undo", "元に戻せる操作がありません。")
+        await say("寝室の電気をつけて", "寝室の電気をつけました。")
+        assert "✓ 寝室の電気をつける  /undo で戻せます" in await say("/record", "寝室の電気をつける")
+        await say("/undo x", "番号は /record で見られます")
+        typed.put_nowait("/undo")
+        async with asyncio.timeout(10):
+            while ha.states["light.bed"]["state"] == "on":
+                await asyncio.sleep(0.01)
+        await say("/undo 99", "もう元に戻せません")
+        assert "家電: 確認しない（auto）  選べる値: auto / ask / never" in await say(
+            "/allow", "/allow home ask"
+        )
+        await say("/allow locks auto", "allow.locks に使えるのは ask, never")
+        assert "家電: 毎回確認する（ask）" in await say("/allow home ask", "変えるには")
+        assert load().allow.home == "ask"
+        await say("寝室の電気をつけて", "よろしいですか")
+        await say("いいえ", "やめ")
+        assert ha.states["light.bed"]["state"] == "off"
+    typed.put_nowait("/quit")
+    await running
+
+
+async def test_the_home(ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """From the settings to the lamp, by word, by tap and back again."""
+    monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
+    async with HomeAssistant().running() as ha:
+        app = App(replace(load(), home=HomeConfig(ha.url, "リビング")), voice=False, screen=Silent)
+        happened: list[Event] = []
+        app._bus.subscribe(happened.append)
+
+        def panel() -> Any:
+            return app._door._board.everything().get("home")
+
+        def said() -> list[str]:
+            return [event.text for event in happened if isinstance(event, JarvisSaid)]
+
+        async def until(true: Callable[[], object]) -> None:
+            async with asyncio.timeout(10):
+                while not true():
+                    await asyncio.sleep(0.01)
+
+        def lamp() -> Any:
+            rooms = {room["name"]: room for room in panel()["rooms"]}
+            return next(thing for thing in rooms["寝室"]["things"] if thing["id"] == "light.bed")
+
+        running = asyncio.create_task(app.run())
+        await until(lambda: panel() and panel()["status"] == "online")
+        assert panel()["name"] == "うち"
+        assert {"id": "scene.movie", "name": "映画モード", "action": "run_scene"} in panel()["scenes"]
+        assert (lamp()["on"], lamp()["text"], lamp()["tap"]) == (False, "オフ", "on")
+
+        app.say("寝室の電気をつけて")
+        await until(lambda: "寝室の電気をつけました。" in said())
+        await until(lambda: lamp()["on"])
+        app.say("元に戻して")
+        await until(lambda: "元に戻しました。" in said())
+        await until(lambda: not lamp()["on"])
+        app.touch("light.bed", "set_brightness", 40)
+        await until(lambda: lamp()["text"] == "40%")
+
+        # A door is not opened by one tap.
+        app.touch("lock.entrance", "unlock")
+        await until(lambda: any(isinstance(event, Problem) and "確認" in event.text for event in happened))
+        assert ha.states["lock.entrance"]["state"] == "locked"
+        app.touch("lock.entrance", "unlock", agreed=True)
+        await until(lambda: ha.states["lock.entrance"]["state"] == "unlocked")
+        await until(lambda: len(app._gateway.latest()) == 4)
+        assert [entry.what for entry, _ in app._gateway.latest()] == [
+            "玄関のスマートロックを開ける",
+            "寝室のシーリングライトを明るさ40%にする",
+            "元に戻す（寝室の電気をつける）",
+            "寝室の電気をつける",
+        ]
+        # What the user forbids is no longer done, from one moment to the next.
+        app.allow(AllowConfig(home="never"))
+        app.say("寝室の電気を消して")
+        await until(lambda: "それは、しない設定になっています。" in said())
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)

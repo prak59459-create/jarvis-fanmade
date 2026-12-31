@@ -1,0 +1,63 @@
+"""JARVIS sets up Home Assistant on a fresh Windows, and then talks to it. See home.yml."""
+
+import asyncio
+import os
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+from jarvis.home import machine, sign_in
+from jarvis.home.link import Link, Status
+from jarvis.tell import OnTerminal
+
+_ME = "http://127.0.0.1:45671/"
+
+
+async def user_signs_up(url: str) -> str:
+    """What the user does in the browser the first time; returns a key like the one that JARVIS gets."""
+    async with httpx.AsyncClient(base_url=url, timeout=60, trust_env=False) as http:
+        somebody = {"client_id": _ME, "name": "User", "username": "user", "password": "a-password"}
+        made = await http.post("/api/onboarding/users", json={**somebody, "language": "ja"})
+        made.raise_for_status()
+        given = {
+            "grant_type": "authorization_code",
+            "code": made.json()["auth_code"],
+            "client_id": _ME,
+        }
+        key = await http.post("/auth/token", data=given)
+        key.raise_for_status()
+        return str(key.json()["access_token"])
+
+
+async def main() -> bool:
+    folder = Path(os.environ["RUNNER_TEMP"]) / "家 の"
+    if why := machine.trouble(folder):
+        print(why)
+        return False
+    began = time.monotonic()
+    url = await machine.build(folder, OnTerminal(), first_sign=60)
+    print(f"{url} answers after {time.monotonic() - began:.0f} s")
+    link = Link(url, await sign_in._long_lived(url, await user_signs_up(url)))
+    running = asyncio.create_task(link.run())
+    async with asyncio.timeout(60):
+        while link.status is not Status.ONLINE:
+            await asyncio.sleep(0.1)
+    print(f"connected; {len(await link.everything())} things")
+    await link.call("persistent_notification.create", {"message": "JARVIS がつながりました。"})
+    running.cancel()
+    began = time.monotonic()
+    await machine.stop()
+    print(f"closed down after {time.monotonic() - began:.0f} s")
+    began = time.monotonic()
+    await machine.start()
+    while not await sign_in.is_there(url):
+        await asyncio.sleep(1)
+        assert time.monotonic() - began < 600
+    print(f"there again after {time.monotonic() - began:.0f} s")
+    return True
+
+
+if __name__ == "__main__":
+    sys.exit(0 if asyncio.run(main()) else 1)
