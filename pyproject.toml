@@ -11,12 +11,14 @@ dependencies = [
     "nvidia-ml-py>=13",
     "prompt-toolkit>=3.0.50",
     "psutil>=7.0",
+    "pypdf>=7.4",
     "pyside6-essentials>=6.10,<7",
     "pywebrtc-audio>=0.2,<0.3",
     "segno>=1.6,<2",
     "sherpa-onnx>=2.0.4,<3",
     "sounddevice>=0.5.1",
     "websockets>=17,<18",
+    "winrt-windows-media-control>=4!10.0.28000.3231; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -54,5 +56,5 @@ files = ["src", "tests", "e2e"]
 mypy_path = ["src", "tests", "e2e"]
 
 [[tool.mypy.overrides]]
-module = ["sherpa_onnx.*", "sounddevice.*", "pynvml.*", "segno.*"]
+module = ["sherpa_onnx.*", "sounddevice.*", "pynvml.*", "segno.*", "winrt.*"]
 ignore_missing_imports = true

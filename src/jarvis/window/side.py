@@ -78,6 +78,9 @@ class Side(QWidget):
         column.addWidget(self._state)
         column.addWidget(self._hint)
         column.addStretch()
+        self._more = QVBoxLayout()
+        self._more.setSpacing(8)
+        column.addLayout(self._more)
         column.addWidget(microphone)
         column.addLayout(modes)
         column.addSpacing(4)
@@ -94,6 +97,10 @@ class Side(QWidget):
         self._mode: Mode | None = None
         self._passing = ""
         self.rest("")
+
+    def put(self, part: QWidget) -> None:
+        """Something else to be seen at a glance, or to be chosen"""
+        self._more.addWidget(part)
 
     @property
     def talking(self) -> bool:

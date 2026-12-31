@@ -238,11 +238,12 @@ def ollama(stub: StubServer, home: Path) -> StubServer:
 @pytest.fixture
 def open_window(desk: Desk, home: Path, monkeypatch: pytest.MonkeyPatch) -> "Iterator[Open]":
     """The window of JARVIS. Nothing is missing on this computer, unless a test says so."""
-    from jarvis import autostart, config, install, system
+    from jarvis import app, autostart, config, install, system
     from jarvis.window import desktop
     from jarvis.window.main import Window
 
     windows: list[Window] = []
+    monkeypatch.setattr(app, "ON_WINDOWS", False)
     monkeypatch.setattr(install, "missing", lambda config: False)
     monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GeForce", "1", 8192, 0))
     monkeypatch.setattr(autostart, "current", lambda: "")

@@ -13,6 +13,7 @@ from typing import Any, get_type_hints
 from . import places
 from .core.cloud import PROVIDERS
 from .gateway.permissions import PERMISSIONS
+from .pc.folders import KNOWN
 
 
 class ConfigError(Exception):
@@ -111,6 +112,20 @@ class AllowConfig:
 
     home: str = "auto"
     locks: str = "ask"
+    apps: str = "auto"
+    files: str = "auto"
+    delete: str = "ask"
+    settings: str = "ask"
+    power: str = "ask"
+    commands: str = "ask"
+
+
+@dataclass(frozen=True)
+class PcConfig:
+    """This computer."""
+
+    # In which folders JARVIS may read and write: those that everybody has, by name, or any other by its place
+    folders: tuple[str, ...] = tuple(KNOWN)
 
 
 @dataclass(frozen=True)
@@ -150,6 +165,7 @@ class Config:
     ipad: IpadConfig = field(default_factory=IpadConfig)
     weather: WeatherConfig = field(default_factory=WeatherConfig)
     home: HomeConfig = field(default_factory=HomeConfig)
+    pc: PcConfig = field(default_factory=PcConfig)
     allow: AllowConfig = field(default_factory=AllowConfig)
 
     @property
@@ -359,6 +375,12 @@ def _check(config: Config) -> None:
             f"config.toml の home.url の「{config.home.url}」は使えません。"
             '"http://homeassistant.local:8123" のように書いてください'
         )
+    for folder in config.pc.folders:
+        if folder not in KNOWN and not Path(folder).is_absolute():
+            raise ConfigError(
+                f"config.toml の pc.folders の「{folder}」は使えません。{', '.join(KNOWN)} か、"
+                "'D:\\仕事' のような場所を書いてください"
+            )
     if config.weather.place and not places.find(config.weather.place):
         raise ConfigError(
             f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"

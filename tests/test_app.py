@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from a_computer import APPS, Played, pc
 from a_home import HomeAssistant
 from conftest import Cloud, StubServer, events
 from test_ipad import Ipad, unlocked
@@ -22,13 +23,21 @@ from websockets.asyncio.client import connect
 
 from jarvis import places, system, team, weather
 from jarvis.app import App
-from jarvis.config import AllowConfig, Config, HomeConfig, IpadConfig, WeatherConfig, load
+from jarvis.config import AllowConfig, Config, HomeConfig, IpadConfig, PcConfig, WeatherConfig, load
 from jarvis.core.cloud import GROQ, Provider
 from jarvis.core.events import Event, EventBus, JarvisSaid, Problem
 from jarvis.voice.sound import Samples
 from jarvis.voice.stt import Transcript
 
+__all__ = ["pc"]
+
 END = {"message": {"content": ""}, "done": True}
+
+
+@pytest.fixture(autouse=True)
+def no_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is done to the one on which these tests run."""
+    monkeypatch.setattr("jarvis.app.ON_WINDOWS", False)
 
 
 def said(*pieces: str) -> list[dict[str, Any]]:
@@ -419,6 +428,59 @@ async def test_the_home_can_be_typed_too(
         assert ha.states["light.bed"]["state"] == "off"
     typed.put_nowait("/quit")
     await running
+
+
+async def test_the_computer(
+    ollama: StubServer,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    pc: Played,
+) -> None:
+    """From the settings to the apps and files, and back again."""
+    monkeypatch.setattr("jarvis.app.ON_WINDOWS", True)
+    monkeypatch.setattr("jarvis.pc.desk.programs", lambda said: ["notepad.exe"])
+    work = tmp_path_factory.mktemp("work")
+    (work / "メモ.txt").write_text("大事", encoding="utf-8")
+    app = App(load(), voice=False, screen=Silent)
+    app.computer.apps._look = lambda script: [{"Name": name, "AppID": id} for name, id in APPS.items()]
+    happened: list[Event] = []
+    app._bus.subscribe(happened.append)
+
+    async def hears(text: str) -> None:
+        async with asyncio.timeout(10):
+            while text not in [event.text for event in happened if isinstance(event, JarvisSaid)]:
+                await asyncio.sleep(0.01)
+        happened.clear()
+
+    running = asyncio.create_task(app.run())
+    await hears("起動しました。ご用件をどうぞ。")
+    while not app.computer.apps.all:
+        await asyncio.sleep(0.01)
+    assert "アプリとウィンドウの操作" in app._gateway.can and "パソコンの操作" not in app._gateway.cannot
+    app.say("メモ帳を開いて")
+    await hears("メモ帳を開きました。")
+    pc.opens("notepad", "メモ帳", "無題 - メモ帳")
+    app.say("メモ帳を強制終了して")
+    await hears("メモ帳を強制終了してもよろしいですか。保存していない内容は失われます。")
+    app.say("いいえ")
+    await hears("わかりました。やめておきます。")
+    app.say("音量を上げて")
+    await hears("音量を50%にしました。")
+    app.say("元に戻して")
+    await hears("元に戻しました。")
+    assert pc.loud.percent == 40
+
+    # What is allowed changes while it runs.
+    app.allow(AllowConfig(apps="never"))
+    app.say("音量を上げて")
+    async with asyncio.timeout(10):
+        while not any("しない設定" in getattr(event, "text", "") for event in happened):
+            await asyncio.sleep(0.01)
+    assert pc.loud.percent == 40
+    app.let_into(PcConfig((str(work),)))
+    assert app.computer.allowed.find("メモ.txt") == work / "メモ.txt"
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
 
 
 async def test_the_home(ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

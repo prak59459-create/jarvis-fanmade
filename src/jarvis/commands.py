@@ -1,5 +1,6 @@
 """What can be typed instead of being clicked: whatever the window can do, a line of text can do too."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -87,9 +88,14 @@ async def _allow(app: "App", wish: str) -> str:
     for one in PERMISSIONS:
         now = Leave(getattr(app.allowed, one.id))
         choices = " / ".join(choice.value for choice in one.choices)
-        lines.append(f"{one.id:<8}{one.name}: {WORDS[now]}（{now.value}）  選べる値: {choices}")
-        lines.append(f"        {one.about}")
+        lines.append(f"{one.id:<10}{one.name}: {WORDS[now]}（{now.value}）  選べる値: {choices}")
+        lines.append(f"{'':<10}{one.about}")
     return "\n".join([*lines, "変えるには: /allow home ask"])
+
+
+async def _pc(app: "App", _: str) -> str:
+    machine = app.computer.machine
+    return "\n\n".join(await asyncio.gather(*map(asyncio.to_thread, (machine.report, machine.busiest))))
 
 
 async def _mcp(app: "App", _: str) -> str:
@@ -107,6 +113,7 @@ COMMANDS = (
     Command("/model", "[名前]", "答える AI を見る・切り替える（例: /model gemini、/model local）", _model),
     Command("/usage", "", "クラウドの AI を使った回数を見る", _usage),
     Command("/home", "", "家電が今どうなっているかを見る", _home),
+    Command("/pc", "", "パソコンの状態と、よく使っているアプリを見る", _pc),
     Command("/mcp", "", "足した道具（MCP）を見る", _mcp),
     Command("/record", "", "JARVIS が操作したことの記録を見る", _record),
     Command("/undo", "[番号]", "操作を元に戻す（「元に戻して」でも同じ）", _undo),

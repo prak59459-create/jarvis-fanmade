@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import ssl
+import sys
 import time
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, aclosing, suppress
@@ -15,7 +16,7 @@ import numpy as np
 
 from . import agenda, commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
-from .config import AllowConfig, Config, HomeConfig, IpadConfig, VoiceConfig
+from .config import AllowConfig, Config, HomeConfig, IpadConfig, PcConfig, VoiceConfig
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
@@ -45,6 +46,8 @@ from .home.things import House
 from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
+from .pc.computer import Computer
+from .pc.machine import Snapshot
 from .plugs.line import Line
 from .plugs.rack import Rack
 from .services import Server
@@ -60,6 +63,8 @@ log = logging.getLogger(__name__)
 _HEARTBEAT = 60.0
 # A forecast is made every hour or so. If there is none, it is worth another try sooner.
 _NEXT_FORECAST, _NEXT_TRY = 1800.0, 300.0
+# What there is to do on this computer takes Windows.
+ON_WINDOWS = sys.platform == "win32"
 # So often at most the screens hear what has changed at home, in seconds.
 _HOME_EVERY = 0.2
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
@@ -117,6 +122,8 @@ class App:
         self._at_home: asyncio.Task[None] | None = None
         self._home_news: asyncio.TimerHandle | None = None
         self._gauges = system.Gauges()
+        self._reach = config.pc
+        self.computer = Computer(lambda: self._reach.folders, settings.home(), self._gauges)
         self._own_voice = Reference()
         self._heard = _NOTHING
         self._complained = -math.inf
@@ -148,9 +155,12 @@ class App:
         self._gateway = Gateway(
             Record(store),
             lambda: {sort: Leave(leave) for sort, leave in asdict(self._allow).items()},
-            cannot=("パソコンの操作",),
+            cannot=() if ON_WINDOWS else ("パソコンの操作",),
             noted=lambda: self._bus.publish(Recorded()),
         )
+        if ON_WINDOWS:
+            self._gateway.parts += self.computer.parts
+            self._spawn(self.computer.keep_up(), "アプリの一覧")
         self._gateway.parts += [self._sky, self._agenda]
         http = await at_end.enter_async_context(client(config.ollama_url))
         server = services.ollama(http, config)
@@ -471,6 +481,17 @@ class App:
         if self._home:
             self._home.link.look_again()
 
+    async def look_at_computer(self) -> Snapshot:
+        """How this computer is doing. It takes a second, but only the first time."""
+        return await asyncio.to_thread(self.computer.machine.snapshot)
+
+    async def look_at_network(self) -> str:
+        """The same for its network, in a sentence or two. It takes a few seconds."""
+        try:
+            return await asyncio.to_thread(self.computer.machine.network)
+        except CannotDo as why:
+            return str(why)
+
     async def record(self) -> list[tuple[Entry, bool]]:
         """What JARVIS has done, the newest first, and whether it can be taken back."""
         return self._gateway.latest()
@@ -509,6 +530,10 @@ class App:
     def allow(self, config: AllowConfig) -> None:
         """What JARVIS may do from now on."""
         self._allow = config
+
+    def let_into(self, config: PcConfig) -> None:
+        """In which folders JARVIS may read and write from now on."""
+        self._reach = config
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""

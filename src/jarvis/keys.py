@@ -32,8 +32,13 @@ class Lock:
     key_variable: str
 
 
+# Where in the environment a key was looked for. No command that JARVIS runs for the user gets to see these.
+VARIABLES: set[str] = set()
+
+
 def find(place: Locked) -> str | None:
     """The key for it. One in the environment comes before the one that Windows keeps."""
+    VARIABLES.add(place.key_variable)
     key = os.environ.get(place.key_variable, "").strip()
     return key or _read(_entry(place))
 

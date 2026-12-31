@@ -114,6 +114,23 @@ async def test_what_the_user_has_decided_holds(
         )
 
 
+async def test_to_look_takes_no_yes(gateway: Gateway, allowed: dict[str, Leave]) -> None:
+    """But what JARVIS is not to touch at all, it does not look at either."""
+    allowed["home"] = Leave.ASK
+    deed = gateway.grasp("ついてる？")
+    assert deed and deed.leave is Leave.GIVEN
+    allowed["home"] = Leave.REFUSED
+    deed = gateway.grasp("ついてる？")
+    assert deed and deed.leave is Leave.REFUSED
+
+
+async def test_a_deed_may_take_more_care_than_its_kind(gateway: Gateway, lamp: Lamp) -> None:
+    deed = Deed("全部消す", lamp._turn_on, "home", leave=Leave.ASK)
+    with pytest.raises(CannotDo, match="確認が取れていない"):
+        await gateway.perform(deed, wish="", agreed=False)
+    assert not lamp.on
+
+
 async def test_what_was_done_is_written_down(gateway: Gateway, lamp: Lamp) -> None:
     deed = gateway.grasp("つけて")
     assert deed

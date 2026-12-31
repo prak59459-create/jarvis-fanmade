@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 # How many of the last deeds can be taken back, and for how long the user can do that with a word.
 _UNDOABLE = 50
 _JUST_NOW = 600.0
+_STRICT = (Leave.GIVEN, Leave.ASK, Leave.REFUSED)
 # The expert has read all its tools before it begins, and there is only so much that it can keep in mind.
 _MOST_TOOLS = 24
 _MOST_LETTERS = 12_000
@@ -145,10 +146,15 @@ class Gateway:
 
     def guarded(self, deed: Deed) -> Deed:
         """The same deed with what the user has decided about its kind."""
-        if deed.looks or not deed.sort:
+        if not deed.sort:
             return deed
         # What nobody has decided about takes a yes.
-        return replace(deed, leave=self._allow().get(deed.sort, Leave.ASK))
+        decided = self._allow().get(deed.sort, Leave.ASK)
+        if deed.looks and decided is Leave.ASK:
+            # Only what is changed takes one.
+            return deed
+        # A deed may be of the kind that takes more care than usual.
+        return replace(deed, leave=max(deed.leave, decided, key=_STRICT.index))
 
     def undo_of(self, number: int) -> Deed | None:
         """What takes back a deed in the record, as long as that is possible."""

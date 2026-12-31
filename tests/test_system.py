@@ -32,12 +32,16 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     return now
 
 
-def test_how_busy_the_computer_is(driver: dict[str, int]) -> None:
+def test_how_busy_the_computer_is(driver: dict[str, int], monkeypatch: pytest.MonkeyPatch) -> None:
     gauges = Gauges()
     load = gauges.read()
     assert load.gpu == GpuLoad("GeForce RTX 3060", 37, 7000, 12288, 61)
     assert 0 <= load.cpu <= 100 and 0 < load.memory < load.memory_total
+
+    # Whoever looks right after somebody else sees the same.
     driver["percent"] = 99
+    assert gauges.read() is load
+    monkeypatch.setattr(system, "_FRESH", 0)
     assert (busy := gauges.read().gpu) and busy.percent == 99
 
 

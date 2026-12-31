@@ -554,6 +554,13 @@ def test_every_setting_in_the_window_can_be_written(
         "cloud.monthly_dollars": 1.5,
         "allow.home": "ask",
         "allow.locks": "never",
+        "allow.apps": "ask",
+        "allow.files": "never",
+        "allow.delete": "never",
+        "allow.settings": "never",
+        "allow.power": "auto",
+        "allow.commands": "never",
+        "pc.folders": ("documents", str(home / "仕事")),
     }
     assert set(dialog._fields) == set(other)
     for name, value in other.items():

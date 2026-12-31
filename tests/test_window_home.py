@@ -28,7 +28,7 @@ from jarvis.window.connect import Connecting
 from jarvis.window.home import Slider, Steps, Tile
 from jarvis.window.main import Window
 
-CHAT, HOME, RECORD = range(3)
+CHAT, HOME, COMPUTER, RECORD = range(4)
 
 
 @pytest.fixture

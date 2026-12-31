@@ -59,6 +59,7 @@ from ..home.view import NOTHING
 from ..voice.listener import Mode
 from . import desktop, markup
 from .chat import Conversation, Entry
+from .computer import ComputerPage
 from .connect import Connecting
 from .home import HomePage
 from .ipad import Pairing
@@ -75,8 +76,8 @@ log = logging.getLogger(__name__)
 _GUIDE = "https://github.com/prak59459-create/jarvis-fanmade#readme"
 _AGAIN = "jarvis:again"
 # What the right side can show
-_CHAT, _HOME, _RECORD = range(3)
-_VIEWS = ("会話", "家電", "記録")
+_CHAT, _HOME, _COMPUTER, _RECORD = range(4)
+_VIEWS = ("会話", "家電", "パソコン", "記録")
 # So much of what JARVIS says is shown below the other pages.
 _LONGEST = 160
 _STOPPED = "中止しました。"
@@ -118,7 +119,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("JARVIS")
         self.resize(1000, 680)
-        self.setMinimumSize(720, 520)
+        self.setMinimumSize(760, 560)
         self._config = config
         self._with_voice = voice
         self._standby = standby
@@ -141,6 +142,8 @@ class Window(QMainWindow):
         self._side = Side()
         self._chat = Conversation()
         self._home = HomePage()
+        self._computer = ComputerPage()
+        self._looking: Job | None = None
         self._record = RecordPage()
         self._entry = Entry()
         self._page = Preparation()
@@ -156,6 +159,8 @@ class Window(QMainWindow):
         self._entry.sent.connect(self._send)
         self._home.touched.connect(self._touch)
         self._home.wants_setup.connect(self.open_home)
+        self._computer.wants_state.connect(self._look_at_computer)
+        self._computer.wants_network.connect(self._look_at_network)
         self._record.takes_back.connect(lambda number: self._to_app(lambda app: app.take_back(number)))
         self._record.cleared.connect(lambda: self._to_app(lambda app: app.clear_record()))
         for place in (self._chat, self._page.report):
@@ -255,6 +260,7 @@ class Window(QMainWindow):
         self._who.setEnabled(False)
         self._yes_or_no.hide()
         self._home.show_home(NOTHING)
+        self._computer.show_state(None)
         self._show_ipads(0)
         if not self._go_on():
             if not job.error:
@@ -273,6 +279,17 @@ class Window(QMainWindow):
 
     def _touch(self, id: str, action: str, value: object, agreed: bool) -> None:
         self._to_app(lambda app: app.touch(id, action, value, agreed))
+
+    def _look_at_computer(self) -> None:
+        if self._app and not (self._looking and self._looking.running):
+            self._looking = Job(
+                self._worker, self._app.look_at_computer(), lambda job: self._computer.show_state(job.result)
+            )
+
+    def _look_at_network(self) -> None:
+        if self._app:
+            network = self._app.look_at_network()
+            Job(self._worker, network, lambda job: self._computer.show_network(job.result or str(job.error)))
 
     def _look_at_record(self) -> None:
         """Only while it is looked at: it changes with everything that JARVIS does."""
@@ -437,10 +454,11 @@ class Window(QMainWindow):
             self._config = settings.load()
         if self._config == before and not dialog.keys_changed:
             return
-        if replace(before, allow=self._config.allow) == self._config and not dialog.keys_changed:
+        now = self._config
+        if replace(before, allow=now.allow, pc=now.pc) == now and not dialog.keys_changed:
             # There is no need to start JARVIS again for that.
-            allow = self._config.allow
-            self._to_app(lambda app: app.allow(allow))
+            self._to_app(lambda app: app.allow(now.allow))
+            self._to_app(lambda app: app.let_into(now.pc))
             return
         if self._config.expert.model != before.expert.model and not dialog.has(self._config.expert.model):
             self._prepare("選んだ AI モデルを入れるには、「準備を始める」を押してください。")
@@ -585,7 +603,7 @@ class Window(QMainWindow):
         tabs.setSpacing(0)
         self._tabs = QButtonGroup(self)
         for number, (name, view) in enumerate(
-            zip(_VIEWS, (self._chat, self._home, self._record), strict=True)
+            zip(_VIEWS, (self._chat, self._home, self._computer, self._record), strict=True)
         ):
             tab = QPushButton(name)
             tab.setCheckable(True)
@@ -601,9 +619,9 @@ class Window(QMainWindow):
         head = QHBoxLayout()
         head.addLayout(tabs)
         head.addStretch()
-        head.addWidget(self._there)
-        head.addWidget(self._who)
         head.addWidget(more)
+        for part in (self._there, self._who):
+            self._side.put(part)
 
         # There as long as JARVIS waits for it. It can also be said or typed.
         self._yes_or_no = QWidget()
