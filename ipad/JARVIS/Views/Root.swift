@@ -1,0 +1,90 @@
+import SwiftUI
+
+/// The display, or how to connect it if there is no PC yet.
+struct Root: View {
+    @Environment(Jarvis.self) private var jarvis
+    @AppStorage(Options.staysOn) private var staysOn = true
+
+    var body: some View {
+        @Bindable var jarvis = jarvis
+        Group {
+            if jarvis.invitation == nil {
+                Welcome()
+            } else {
+                Display()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ground)
+        .foregroundStyle(.bright)
+        .onChange(of: staysOn && jarvis.contact == .there, initial: true) { _, on in
+            UIApplication.shared.isIdleTimerDisabled = on
+        }
+        .confirmationDialog(
+            "「\(jarvis.another?.name ?? "")」につなぎ替えますか？",
+            isPresented: Binding(get: { jarvis.another != nil }, set: { if !$0 { jarvis.another = nil } }),
+            titleVisibility: .visible, presenting: jarvis.another
+        ) { other in
+            Button("つなぎ替える") { jarvis.connect(to: other) }
+            Button("やめる", role: .cancel) {}
+        } message: { _ in
+            Text("今は「\(jarvis.invitation?.name ?? "")」につなぐことになっています。自分で QR コードを読み取ったときだけ、つなぎ替えてください。")
+        }
+        .alert(
+            jarvis.problem ?? "",
+            isPresented: Binding(get: { jarvis.problem != nil }, set: { if !$0 { jarvis.problem = nil } })
+        ) {
+            Button("OK") {}
+        }
+    }
+}
+
+/// Everything at a glance. How it is arranged depends on how much room there is.
+struct Display: View {
+    var body: some View {
+        GeometryReader { room in
+            if room.size.width < 700 {
+                Narrow()
+            } else if room.size.width < 1000 || room.size.height > room.size.width {
+                HStack(spacing: 16) {
+                    Cards().frame(width: 290)
+                    VStack(spacing: 16) {
+                        Centre().frame(height: min(520, room.size.height * 0.46))
+                        Talk()
+                    }
+                }
+                .padding(16)
+            } else {
+                HStack(spacing: 16) {
+                    Cards().frame(width: max(290, room.size.width * 0.25))
+                    Centre()
+                    Talk().frame(width: max(370, room.size.width * 0.34))
+                }
+                .padding(16)
+            }
+        }
+    }
+}
+
+/// For a part of the screen, next to another app.
+private struct Narrow: View {
+    var body: some View {
+        TabView {
+            Tab("状況", systemImage: "circle.hexagongrid") {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        Centre().frame(height: 520)
+                        Cards.all
+                    }
+                    .padding(16)
+                }
+                .background(.ground)
+            }
+            Tab("会話", systemImage: "bubble.left.and.bubble.right") {
+                Talk()
+                    .padding(16)
+                    .background(.ground)
+            }
+        }
+    }
+}

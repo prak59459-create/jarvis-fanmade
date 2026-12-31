@@ -30,7 +30,9 @@ PROTOCOL = 1
 _WHO = "jarvis"
 # The first one keeps what was said secret even from somebody who finds out the code later.
 _CIPHERS = "ECDHE-PSK-CHACHA20-POLY1305:PSK-AES256-GCM-SHA384:PSK-AES128-GCM-SHA256"
+# So many iPads, and what the next one is told instead of a welcome.
 _MOST = 4
+_FULL = 4000
 _BIGGEST = 256 * 1024
 # How often the iPad hears how loud it is, in seconds: enough for a smooth picture.
 _LEVELS_EVERY = 0.04
@@ -131,7 +133,7 @@ class Door:
 
     async def _welcome(self, visitor: ServerConnection) -> None:
         if len(self._visitors) >= _MOST:
-            await visitor.close(1013, "too many")
+            await visitor.close(_FULL, "too many")
             return
         hello = {"protocol": PROTOCOL, "version": version("jarvis"), "addresses": pairing.addresses()}
         # In one go with the next line, so that nothing gets lost in between.
