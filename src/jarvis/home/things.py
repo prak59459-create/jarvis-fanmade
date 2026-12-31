@@ -1,11 +1,11 @@
 """The home as JARVIS sees it: its rooms, and the things in them that it may use."""
 
-import re
-import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+
+from ..core.text import fold
 
 
 class Kind(StrEnum):
@@ -270,16 +270,6 @@ class House:
 
     def of(self, *kinds: Kind) -> list[Thing]:
         return [thing for thing in self.things.values() if thing.kind in kinds]
-
-
-def fold(text: str) -> str:
-    """One spelling for all: no spaces and quotes, small letters, and Hiragana for Katakana."""
-    text = unicodedata.normalize("NFKC", text).lower()
-    text = re.sub(r"[\s・_'’\"“”「」『』【】]+", "", text)
-    return text.translate(_HIRAGANA)
-
-
-_HIRAGANA = {code: code - 0x60 for code in range(ord("ァ"), ord("ヶ") + 1)}
 
 
 def build(

@@ -1,6 +1,7 @@
 """Cuts a streamed answer into sentences, and turns written text into text to read aloud."""
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 _END = re.compile(r"[。！？!?]+|\n")
@@ -15,6 +16,16 @@ _LABEL = re.compile(r"\A[\s*]*(?:結論|答え|回答)[\s*]*[:：][\s*]*")
 
 def without_label(answer: str) -> str:
     return _LABEL.sub("", answer)
+
+
+def fold(text: str) -> str:
+    """One spelling for all: no spaces and quotes, small letters, and Hiragana for Katakana."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[\s・_'’\"“”「」『』【】]+", "", text)
+    return text.translate(_HIRAGANA)
+
+
+_HIRAGANA = {code: code - 0x60 for code in range(ord("ァ"), ord("ヶ") + 1)}
 
 
 @dataclass(frozen=True)

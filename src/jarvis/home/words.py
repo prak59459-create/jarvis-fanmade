@@ -12,7 +12,8 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, StrEnum, auto
 from typing import Any
 
-from .things import MEASURES, WORDS, House, Kind, Measure, Place, Thing, fold
+from ..core.text import fold
+from .things import MEASURES, WORDS, House, Kind, Measure, Place, Thing
 
 
 class Act(StrEnum):
@@ -80,6 +81,12 @@ class Unclear(Exception):
 
 class NotThere(Exception):
     """The home has nothing like that. The message says so."""
+
+
+def _heard(things: Iterable[Thing], act: Act) -> list[Thing]:
+    """Those of them that make a sound, or would if they were not paused."""
+    states = _BUTTONS.get(act, ("playing", "buffering", "on", "paused", "idle"))
+    return [thing for thing in things if thing.state in states]
 
 
 def _each(table: dict[Any, str]) -> dict[str, Any]:
@@ -311,6 +318,15 @@ _TO_SHUT = ((Kind.GARAGE, Kind.GATE), (Kind.LOCK,))
 _ONE_BY_ONE = (Kind.PLUG, Kind.BUTTON, Kind.SCENE, Kind.VALVE)
 # The rest of the day it is the computer or the web that is asked about these.
 _NOT_ONLY_HERE = (Kind.SPEAKER, Kind.TV)
+# These words are for what is heard, not for what makes the sound.
+_WHAT_PLAYS = ("音楽", "曲", "らじお")
+# The states in which there is something that a button could be for. A television that is on may show anything.
+_BUTTONS = {
+    Act.STOP: ("playing", "buffering", "on"),
+    Act.PAUSE: ("playing", "buffering", "on"),
+    Act.NEXT: ("playing", "buffering", "on", "paused"),
+    Act.PREVIOUS: ("playing", "buffering", "on", "paused"),
+}
 
 
 @dataclass
@@ -523,11 +539,9 @@ class Reader:
             if len({thing.place for thing in everywhere}) != 1:
                 return []
             things = everywhere
-        if usual == _USUAL[Of.VOLUME]:
+        if usual == _USUAL[Of.VOLUME] or act in _BUTTONS:
             # What makes no sound is not meant; and if nothing does, it is the computer.
-            things = [
-                thing for thing in things if thing.state in ("playing", "on", "paused", "idle", "buffering")
-            ]
+            things = _heard(things, act)
             if not things:
                 return []
         kinds = {thing.kind for thing in things}
@@ -586,6 +600,10 @@ class Reader:
             found += things
         able = list(dict.fromkeys(thing for thing in found if can(thing, act, settings)))
         spoken = kinds[0].value
+        if act in _BUTTONS and not group.places and all(w.text in _WHAT_PLAYS for w in group.kinds):
+            able = _heard(able, act)
+            if not able:
+                return None
         if not able:
             elsewhere = all(kind in _NOT_ONLY_HERE for kind in kinds) and not group.places
             if (elsewhere and not found) or act is Act.PLAY:

@@ -7,10 +7,11 @@ from datetime import datetime
 from typing import Any
 
 from ..core.hands import CannotDo, Deed, Tool
+from ..core.text import fold
 from . import talk
 from .deeds import deed
 from .link import Link, Status
-from .things import MEASURES, WORDS, Thing, fold
+from .things import MEASURES, WORDS, Thing
 from .words import COLOURS, MODES, Act, NotThere, Of, Reader, Setting, Unclear, Wish, can
 
 log = logging.getLogger(__name__)
