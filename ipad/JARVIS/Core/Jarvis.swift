@@ -175,3 +175,34 @@ final class Jarvis {
         wish(["voice": Task.isCancelled ? "cancel" : "end"])
     }
 }
+
+#if DEBUG
+    extension Jarvis {
+        /// For the previews: a PC that has just been talked to.
+        static var sample: Jarvis {
+            let jarvis = Jarvis()
+            jarvis.invitation = Invitation(name: "DESKTOP-JARVIS", addresses: [], port: 0, code: "")
+            jarvis.contact = .there
+            if let news = try? News(Data(whatThePCTells.utf8)) { jarvis.board.take(news) }
+            return jarvis
+        }
+
+        private static let whatThePCTells = """
+            {"state": {"doing": "GENERATING", "talking": true, "microphone": "open", "asks": false},
+             "experts": {"here": "gemma4:12b-it-qat", "services": [["groq", "Groq"]], "first": "local"},
+             "tasks": [{"id": 1, "title": "富士山の高さを教えて", "doing": "GENERATING", "who": "gemma4:12b-it-qat", "seconds": 3}],
+             "entries": [
+                {"id": 1, "kind": "user", "name": "", "parts": [{"text": "富士山の高さを教えて", "code": false}],
+                 "pages": [], "at": 1798700000},
+                {"id": 2, "kind": "jarvis", "name": "JARVIS", "pages": [], "at": 1798700002,
+                 "parts": [{"text": "富士山の高さは **3776 メートル**です。\\n- 日本でいちばん高い山です。", "code": false}]}],
+             "computer": {"cpu": 23, "memory": 14900, "memory_total": 32600,
+                          "gpu": {"name": "NVIDIA GeForce RTX 3060", "percent": 71, "memory": 11050,
+                                  "memory_total": 12288, "temperature": 61}},
+             "weather": {"place": "東京都 千代田区", "code": 2, "temperature": 8.4, "words": "晴れ時々くもり",
+                         "source": "Open-Meteo",
+                         "today": {"code": 2, "high": 11, "low": 3, "rain": 10, "words": "晴れ時々くもり"},
+                         "tomorrow": {"code": 61, "high": 9, "low": 4, "rain": 80, "words": "雨"}}}
+            """
+    }
+#endif

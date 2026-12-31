@@ -70,6 +70,15 @@ def chat(request: dict[str, Any]) -> Any:
     ]
 
 
+def outside(request: dict[str, Any]) -> list[Any]:
+    """What the AI service on the internet knows."""
+    if "天気" not in request["messages"][-1]["content"]:
+        return events("太陽の光のうち、青い光がいちばん散らばりやすいからです。")
+    page = {"url_citation": {"url": "https://example.com/tokyo", "title": "東京の天気"}}
+    pages = {"choices": [{"delta": {"annotations": [page]}}]}
+    return events(pages, "今日の東京は晴れで、最高気温は 12 度の予想です。")
+
+
 class Screen:
     help = ""
     interactive = True
@@ -157,15 +166,9 @@ async def main() -> None:
         "POST /api/show": lambda request: {},
     }
     cloud = Cloud(stub)
-    page = {"url_citation": {"url": "https://example.com/tokyo", "title": "東京の天気"}}
-    cloud.answers(
-        GROQ,
-        events(
-            {"choices": [{"delta": {"annotations": [page]}}]},
-            "今日の東京は晴れで、最高気温は 12 度の予想です。",
-        ),
-        events("太陽の光のうち、青い光がいちばん散らばりやすいからです。"),
-    )
+    cloud.has_key(GROQ)
+    stub.routes["GET /groq/models"] = lambda query: {"data": []}
+    stub.routes["POST /groq/chat/completions"] = outside
 
     async def connect(at_end: object, settings: object) -> object:
         return cloud.services

@@ -1,10 +1,11 @@
-"""Gives the pictures that the tests have taken the names they have there.
+"""Gives the pictures that the tests of the iPad app have taken the names they have there.
 
 python3 tools/name_pictures.py FROM TO
 """
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,9 +18,14 @@ def main() -> None:
             file = Path(picture["exportedFileName"])
             # It goes on with a number and an id.
             name = picture["suggestedHumanReadableName"].rsplit("_", 2)[0]
-            if file.suffix in (".png", ".jpg", ".jpeg", ".heic"):
-                shutil.copy(taken / file, named / f"{name}{file.suffix}")
-                print(name)
+            if file.suffix not in (".png", ".jpg", ".jpeg", ".heic"):
+                continue
+            upright = name.removesuffix(" turned")
+            copy = named / f"{upright}{file.suffix}"
+            shutil.copy(taken / file, copy)
+            if name != upright:
+                subprocess.run(["sips", "--rotate", "270", copy], check=True, stdout=subprocess.DEVNULL)
+            print(upright)
 
 
 if __name__ == "__main__":

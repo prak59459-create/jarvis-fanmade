@@ -57,7 +57,6 @@ final class DisplayTests: XCTestCase {
         XCTAssert(app.links["東京の天気"].firstMatch.waitForExistence(timeout: 10))
         ask(app, "富士山の高さを教えて")
         XCTAssert(app.staticTexts["静岡県と山梨県にまたがっています。"].firstMatch.waitForExistence(timeout: 10))
-        app.typeKey(.escape, modifierFlags: [])
         ask(app, "PythonでCSVを読み込むコードを書いて")
         try await tell(["microphone": "open", "talking": true])
         shows(app, "話しています")
@@ -128,7 +127,8 @@ final class DisplayTests: XCTestCase {
 
     @MainActor private func take(_ name: String) {
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        picture.name = name
+        // The screen is taken the way it is built in, however the iPad is held.
+        picture.name = XCUIDevice.shared.orientation == .landscapeLeft ? "\(name) turned" : name
         picture.lifetime = .keepAlways
         add(picture)
     }

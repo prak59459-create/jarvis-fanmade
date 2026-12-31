@@ -301,8 +301,10 @@ async def test_too_many_ipads(house: House) -> None:
     async with house.ipad(), house.ipad(), house.ipad(), house.ipad():
         await until(lambda: house.door.visitors == 4)
         async with house.ipad() as fifth:
-            with pytest.raises(ConnectionClosed):
+            with pytest.raises(ConnectionClosed) as closed:
                 await fifth.link.recv()
+    # By this number the app knows why.
+    assert closed.value.rcvd and closed.value.rcvd.code == 4000
 
 
 async def test_nobody_keeps_the_door_from_closing() -> None:

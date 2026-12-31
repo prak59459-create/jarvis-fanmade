@@ -66,6 +66,13 @@ struct Display: View {
     }
 }
 
+#Preview("横向き", traits: .landscapeLeft) { Root().environment(Jarvis.sample) }
+#Preview("縦向き") { Root().environment(Jarvis.sample) }
+#Preview("大きな文字", traits: .landscapeLeft) {
+    Root().environment(Jarvis.sample).dynamicTypeSize(.accessibility3)
+}
+#Preview("最初の画面") { Root().environment(Jarvis()) }
+
 /// For a part of the screen, next to another app.
 private struct Narrow: View {
     var body: some View {

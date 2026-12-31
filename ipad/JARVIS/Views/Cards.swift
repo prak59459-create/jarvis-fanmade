@@ -5,7 +5,7 @@ import SwiftUI
 struct Cards: View {
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) { Self.all }
+            VStack(spacing: 12) { Self.all }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.never)
@@ -21,11 +21,13 @@ struct Cards: View {
 }
 
 private struct TimeOfDay: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var size = 64
+
     var body: some View {
         TimelineView(.everyMinute) { now in
             VStack(alignment: .leading, spacing: 0) {
                 Text(now.date, format: .dateTime.hour().minute())
-                    .font(.system(size: 68, weight: .thin))
+                    .font(.system(size: size, weight: .thin))
                     .monospacedDigit()
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
@@ -45,34 +47,50 @@ private struct Forecast: View {
     var body: some View {
         if let weather = jarvis.board.weather {
             GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
-                        Image(systemName: Self.symbol(weather.code))
-                            .symbolRenderingMode(.multicolor)
-                            .font(.largeTitle)
-                        VStack(alignment: .leading) {
-                            Text("\(weather.temperature, format: .number.precision(.fractionLength(0)))°")
-                                .font(.title.weight(.light))
-                            Text(weather.words).foregroundStyle(.dim)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        now(weather)
+                        Spacer(minLength: 0)
+                        days(weather)
                     }
-                    .accessibilityElement(children: .combine)
-                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-                        row("今日", weather.today)
-                        row("明日", weather.tomorrow)
-                    }
-                    .font(.subheadline)
-                    if let link = URL(string: "https://open-meteo.com/") {
-                        Link("天気: \(weather.source)", destination: link)
-                            .font(.caption2)
-                            .foregroundStyle(.dim)
+                    VStack(alignment: .leading, spacing: 12) {
+                        now(weather)
+                        days(weather)
                     }
                 }
             } label: {
-                Label(weather.place, systemImage: "location.fill")
+                HStack {
+                    Label(weather.place, systemImage: "location.fill")
+                    Spacer()
+                    if let link = URL(string: "https://open-meteo.com/") {
+                        Link(weather.source, destination: link)
+                            .fontWeight(.regular)
+                            .foregroundStyle(.dim)
+                    }
+                }
             }
             .groupBoxStyle(.panel)
         }
+    }
+
+    private func now(_ weather: Weather) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: Self.symbol(weather.code)).symbolRenderingMode(.multicolor)
+                Text("\(weather.temperature, format: .number.precision(.fractionLength(0)))°")
+            }
+            .font(.title.weight(.light))
+            Text(weather.words).font(.caption).foregroundStyle(.dim)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func days(_ weather: Weather) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+            row("今日", weather.today)
+            row("明日", weather.tomorrow)
+        }
+        .font(.footnote)
     }
 
     private func row(_ name: String, _ day: Weather.Day) -> some View {
@@ -84,8 +102,9 @@ private struct Forecast: View {
             Text("\(day.high, format: .number.precision(.fractionLength(0)))°").foregroundStyle(.thought)
             Text("\(day.low, format: .number.precision(.fractionLength(0)))°").foregroundStyle(.glow)
             if let rain = day.rain {
-                Label("\(rain, format: .number.precision(.fractionLength(0)))%", systemImage: "umbrella.fill")
+                Text("\(rain, format: .number.precision(.fractionLength(0)))%")
                     .foregroundStyle(.dim)
+                    .accessibilityLabel("降水確率 \(Int(rain))%")
             }
         }
         .monospacedDigit()
@@ -108,7 +127,7 @@ private struct Forecast: View {
 }
 
 private struct Plans: View {
-    private static let most = 6
+    private static let most = 5
 
     @Environment(Jarvis.self) private var jarvis
 
@@ -117,7 +136,7 @@ private struct Plans: View {
         GroupBox {
             switch agenda.access {
             case .fullAccess:
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     if agenda.today.isEmpty {
                         Text("このあとの予定はありません").foregroundStyle(.dim)
                     }
@@ -257,23 +276,37 @@ private struct WhoAnswers: View {
 /// How busy the PC is.
 private struct Load: View {
     @Environment(Jarvis.self) private var jarvis
+    @State private var showsMore = false
 
     var body: some View {
         if let computer = jarvis.board.computer {
             GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    Meter(name: "CPU", share: computer.cpu / 100)
-                    Meter(
-                        name: "メモリ", share: computer.memory / computer.memoryTotal,
-                        words: amount(computer.memory, computer.memoryTotal))
-                    if let gpu = computer.gpu {
-                        Meter(
-                            name: "GPU", share: gpu.percent / 100, words: gpu.temperature.map { "\(Int($0))°C" } ?? "")
-                        Meter(
-                            name: "GPU メモリ", share: gpu.memory / gpu.memoryTotal,
-                            words: amount(gpu.memory, gpu.memoryTotal))
-                        Text(gpu.name).font(.caption).foregroundStyle(.dim)
+                Button {
+                    showsMore = true
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Dial(name: "CPU", share: computer.cpu / 100)
+                            Spacer(minLength: 0)
+                            Dial(name: "メモリ", share: computer.memory / computer.memoryTotal)
+                            if let gpu = computer.gpu {
+                                Spacer(minLength: 0)
+                                Dial(name: "GPU", share: gpu.percent / 100)
+                                Spacer(minLength: 0)
+                                Dial(name: "VRAM", share: gpu.memory / gpu.memoryTotal)
+                            }
+                        }
+                        meters(computer)
                     }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("詳しく表示します")
+                .popover(isPresented: $showsMore) {
+                    meters(jarvis.board.computer ?? computer)
+                        .padding(20)
+                        .frame(minWidth: 320)
+                        .presentationBackground(.panel)
                 }
             } label: {
                 Label(jarvis.invitation?.name ?? "パソコン", systemImage: "desktopcomputer")
@@ -283,10 +316,52 @@ private struct Load: View {
         }
     }
 
+    private func meters(_ computer: Computer) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Meter(name: "CPU", share: computer.cpu / 100)
+            Meter(
+                name: "メモリ", share: computer.memory / computer.memoryTotal,
+                words: amount(computer.memory, computer.memoryTotal))
+            if let gpu = computer.gpu {
+                Meter(name: "GPU", share: gpu.percent / 100, words: gpu.temperature.map { "\(Int($0))°C" } ?? "")
+                Meter(
+                    name: "GPU メモリ", share: gpu.memory / gpu.memoryTotal,
+                    words: amount(gpu.memory, gpu.memoryTotal))
+                Text(gpu.name).font(.caption).foregroundStyle(.dim)
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.bright)
+    }
+
     /// From MiB to GB, the way Windows counts them.
     private func amount(_ used: Double, _ all: Double) -> String {
         let form = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(1))
         return "\((used / 1024).formatted(form)) / \((all / 1024).formatted(form)) GB"
+    }
+}
+
+extension Double {
+    /// The colour of something that is full by this share.
+    fileprivate var warning: Color { self > 0.95 ? .trouble : self > 0.85 ? .thought : .glow }
+}
+
+private struct Dial: View {
+    let name: String
+    let share: Double
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Gauge(value: min(max(share, 0), 1)) {
+                Text(name)
+            } currentValueLabel: {
+                Text("\(Int((share * 100).rounded()))").monospacedDigit()
+            }
+            .gaugeStyle(.accessoryCircularCapacity)
+            .tint(share.warning)
+            .animation(.default, value: share)
+            Text(name).font(.caption2).foregroundStyle(.dim).accessibilityHidden(true)
+        }
     }
 }
 
@@ -307,7 +382,7 @@ private struct Meter: View {
             .monospacedDigit()
         }
         .gaugeStyle(.linearCapacity)
-        .tint(share > 0.95 ? .trouble : share > 0.85 ? .thought : .glow)
+        .tint(share.warning)
         .animation(.default, value: share)
     }
 }

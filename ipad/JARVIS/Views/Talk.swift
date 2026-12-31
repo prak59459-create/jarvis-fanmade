@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 
 /// The conversation, and where to type.
@@ -50,7 +51,10 @@ private struct Conversation: View {
             }
         }
         .scrollPosition($place)
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // The questions of JARVIS and the keyboard take away room. The end stays where it can be read.
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: Bool.self) { scroll in
             scroll.visibleRect.maxY >= scroll.contentSize.height - 60
@@ -270,6 +274,7 @@ private struct Typing: View {
         guard !isEmpty else { return }
         jarvis.say(text)
         text = ""
-        typing = true
+        // The keyboard on the screen would cover what JARVIS shows now.
+        typing = GCKeyboard.coalesced != nil
     }
 }

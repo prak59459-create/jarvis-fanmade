@@ -8,6 +8,7 @@ else is in the same network.
 import asyncio
 import json
 import logging
+import socket
 import ssl
 from importlib.metadata import version
 from typing import Protocol
@@ -112,7 +113,8 @@ class Door:
             server_header=None,
             logger=logging.getLogger(f"{__name__}.connection"),
         ) as server:
-            self.port = server.sockets[0].getsockname()[1]
+            # The port 0, which the tests take, stands for another one with each kind of address.
+            self.port = next(s.getsockname()[1] for s in server.sockets if s.family is socket.AF_INET)
             log.info("the iPad can come in at port %d", self.port)
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._tell_levels())

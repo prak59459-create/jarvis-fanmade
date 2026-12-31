@@ -6,11 +6,23 @@ struct Centre: View {
 
     var body: some View {
         let mood = Mood(jarvis)
+        ViewThatFits(in: .vertical) {
+            content(mood, light: true)
+            // The keyboard may leave no room for the light.
+            content(mood, light: false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.default, value: jarvis.contact)
+    }
+
+    private func content(_ mood: Mood, light: Bool) -> some View {
         VStack(spacing: 12) {
-            Orb(mood: mood, voices: jarvis.board.voices)
-                .frame(maxWidth: 420)
-                .contentShape(.circle)
-                .onTapGesture { jarvis.speech == .none ? jarvis.beginSpeech() : jarvis.endSpeech() }
+            if light {
+                Orb(mood: mood, voices: jarvis.board.voices)
+                    .frame(maxWidth: 420, minHeight: 170, idealHeight: 170, maxHeight: 420)
+                    .contentShape(.circle)
+                    .onTapGesture { jarvis.speech == .none ? jarvis.beginSpeech() : jarvis.endSpeech() }
+            }
             VStack(spacing: 4) {
                 Text(mood.words)
                     .font(.title2.weight(.semibold))
@@ -28,8 +40,6 @@ struct Centre: View {
                 Controls()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.default, value: jarvis.contact)
     }
 }
 
