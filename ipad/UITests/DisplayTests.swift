@@ -96,9 +96,19 @@ final class DisplayTests: XCTestCase {
         try shows(app, "話しています")
         try await Task.sleep(for: .seconds(2))
         take("landscape")
+        showsTheEnd(app)
         XCUIDevice.shared.orientation = .portrait
         try await Task.sleep(for: .seconds(2))
         take("portrait")
+        showsTheEnd(app)
+    }
+
+    /// What was said last stands right above the field to type in.
+    @MainActor private func showsTheEnd(_ app: XCUIApplication, line: UInt = #line) {
+        let last = app.staticTexts["1 行目を見出しとして使います。"].firstMatch.frame
+        let field = app.textFields["JARVIS に話しかける"].frame
+        XCTAssertLessThan(last.maxY, field.minY, line: line)
+        XCTAssertGreaterThan(last.maxY, field.minY - 60, line: line)
     }
 
     @MainActor func testTheConnectionBreaks() async throws {

@@ -41,6 +41,12 @@ def test_what_only_sounds_like_it(said: str) -> None:
     assert not is_claim(said)
 
 
+def test_who_has_looked_may_say_so() -> None:
+    for said in ("会議のメモを確認しました。", "原因を調べてみました。", "ファイルを2つ見つけました。"):
+        assert is_claim(said) and not is_claim(said, looked=True)
+    assert is_claim("エアコンをつけました。", looked=True)
+
+
 def test_what_was_and_what_will_be() -> None:
     assert is_past("カーテンを閉めました。") and not is_past("カーテンを閉めますね。")
 
@@ -56,6 +62,16 @@ def test_what_was_and_what_will_be() -> None:
         ("さっき電気消した？", False),
         ("エアコンは今何度", False),
         ("窓は開いてますか", False),
+        ("会議のメモを読んで、決まったことを教えて", False),
+        ("報告書の内容をまとめて教えてくれる？", False),
+        ("今見てるページを要約して", False),
+        ("ダウンロードを見て、いらないものを消して", True),
+        ("メモを読んで、それを表にして", True),
+        ("写真を探して開いて", True),
+        # It takes something to be set, or nothing will be told.
+        ("30分後に教えて", True),
+        ("毎朝7時に天気を教えて", True),
+        ("荷物が届いたら教えて", True),
     ],
 )
 def test_who_wants_something_done(wish: str, deed: bool) -> None:

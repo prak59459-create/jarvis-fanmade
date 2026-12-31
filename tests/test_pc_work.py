@@ -121,14 +121,16 @@ async def test_a_command_that_does_not_end(
     said = (await do(await tool(helper, "run_command", command=f'{PYTHON} -c "{code}"'))).said
     assert "3秒たっても終わらない" in said and time.monotonic() - began < 20
     pid = int(said.splitlines()[-1])
-    assert (
-        not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE or gone_soon(pid)
-    )
+    assert gone_soon(pid)
 
 
 def gone_soon(pid: int) -> bool:
     for _ in range(50):
-        if not psutil.pid_exists(pid):
+        # It may also go between one question and the next.
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
             return True
         time.sleep(0.1)
     return False

@@ -120,5 +120,5 @@ JARVIS を起動すると一緒に起動し、JARVIS を終了しても動き続
 | したことを見られ、元に戻せる | `tests/test_window_home.py` | 済 |
 | 画面だけで、つないで、選んで、操作できる | 同上 | 済 |
 | ほかの MCP サーバーの道具を使える | `tests/test_plugs.py`、`tests/test_window_plugs.py`（公式の部品で作ったサーバー。サインイン、キー、プログラムの 3 種類） | 済 |
-| 何もない Windows に、Home Assistant ができる | GitHub Actions の Windows（`jarvis-home.yml`） | <!-- machine --> |
+| 何もない Windows に、Home Assistant ができる | GitHub Actions の Windows（`jarvis-home.yml`）。VirtualBox の用意から、つながって状態を読めるまで 6 分 40 秒 | 済 |
 | 本物の家電が動く | 対象の家で使う | 未確認 |

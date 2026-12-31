@@ -103,6 +103,12 @@ NOTHING_DONE_YET = (
     "どうしてもできないときだけ、できないと答えてください。）"
 )
 
+# For when it has used its tools as often as it may.
+TELL_NOW = (
+    "（道具を使えるのは、ここまでです。ここまでにしたことと分かったことを、短く伝えてください。"
+    "できていないことがあれば、それも正直に伝えます。）"
+)
+
 _CANNOT = """
 まだできないこと:
 - {cannot}。

@@ -78,6 +78,7 @@ def pool(
             max_tokens=expert.max_tokens,
             timeout=expert.timeout,
             patience=expert.patience,
+            context=expert.context,
         ),
         usage(config),
         connections,

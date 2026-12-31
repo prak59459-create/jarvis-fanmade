@@ -27,7 +27,7 @@ from jarvis.core.events import (
     StateChanged,
     WaitsForYes,
 )
-from jarvis.core.expert import NOTHING_DONE, LocalExpert
+from jarvis.core.expert import NOTHING_DONE, LocalExpert, within
 from jarvis.core.hands import CannotDo, Deed, Done, Leave, NoHands, Tool
 from jarvis.core.model import Call, Message, ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.pool import Pool
@@ -1548,11 +1548,37 @@ async def test_other_talk_after_a_deed_is_only_talk() -> None:
 
 async def test_an_expert_that_never_ends_is_stopped() -> None:
     table, _ = with_hands()
-    table.expert.scripts = [[DELIVERED, Call("light", {"on": True})] for _ in range(5)] + [["終わりました。"]]
+    table.expert.scripts = [[DELIVERED, Call("light", {"on": True})] for _ in range(9)] + [["終わりました。"]]
     await table.say("ちょっと暗いんだけど")
     await table.quiet()
     assert table.expert.offered[-2:] == [["light", "read"], []]
+    # It hears that this is the end, and tells how far it has got.
+    assert "ここまでです" in table.expert.asked[-1][-1]["content"]
     assert table.heard[-1] == (Source.EXPERT, "終わりました。")
+
+
+async def test_who_has_read_something_may_tell_what_is_there() -> None:
+    table, _ = with_hands()
+    said = "メモを確認しました。ロゴはB案に変えました。"
+    table.expert.scripts = [[DELIVERED, Call("read", {})], [DELIVERED, said]]
+    await table.say("電気のメモを読んで、決まったことを教えて")
+    await table.quiet()
+    assert "".join(text for _, text in table.heard[1:]) == said
+
+
+def test_old_findings_make_room_for_new_ones() -> None:
+    long = "長い文章です。" * 100
+    messages: list[Message] = [
+        {"role": "system", "content": "役割"},
+        {"role": "user", "content": long},
+        *({"role": "tool", "tool_name": "read", "content": f"{n}: {long}"} for n in range(3)),
+    ]
+    assert within(messages, 5000) == messages
+    shorter = within(messages, 2000)
+    lengths = [len(str(message["content"])) for message in shorter]
+    # The question and what was found last stay whole.
+    assert lengths[1] == len(long) and lengths[-1] == len(long) + 3
+    assert lengths[2] < 220 and lengths[3] < 220 and "省きました" in str(shorter[2]["content"])
 
 
 async def test_what_the_expert_asks_for_may_be_wrong() -> None:

@@ -17,6 +17,11 @@ from ..core.hands import CannotDo
 from ..core.text import fold
 from . import windows
 
+# The permissions for what is done to files, see [allow] in config.toml
+FILES = "files"
+DELETE = "delete"
+COMMANDS = "commands"
+
 # The folders that everybody has, by what Windows and people call them; the first is how JARVIS calls it.
 KNOWN = {
     "desktop": ("デスクトップ",),

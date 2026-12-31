@@ -1,8 +1,10 @@
 """What Windows itself does for JARVIS. Nothing is played here: these tests take a real one."""
 
+import asyncio
 import sys
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -138,8 +140,11 @@ def test_the_sound() -> None:
         sound.set_level(before)
 
 
-async def test_what_plays() -> None:
-    assert [one for one in await media.now() if not one.paused] == []
+def test_what_plays() -> None:
+    # In a thread of its own, as in JARVIS: the first one belongs to the windows.
+    with ThreadPoolExecutor() as another:
+        playing = another.submit(lambda: asyncio.run(media.now())).result()
+    assert [one for one in playing if not one.paused] == []
 
 
 def test_the_page_in_the_browser(tmp_path: Path) -> None:

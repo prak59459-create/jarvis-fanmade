@@ -11,16 +11,11 @@ from typing import Any
 
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
 from ..core.text import fold
-from . import bin, documents, kinds, moving, windows
-from .folders import Allowed, Item, entries, free, is_secret
+from . import bin, documents, kinds, moving, windows, work
+from .folders import COMMANDS, DELETE, FILES, Allowed, Item, entries, free, is_secret
 from .kinds import how_big
 from .moving import Pair, in_thread
 from .words import Act, read
-
-# The permissions, see [allow] in config.toml
-FILES = "files"
-DELETE = "delete"
-COMMANDS = "commands"
 
 # So many may be moved just like that. Of more than that the user wants to hear before.
 _A_FEW = 10
@@ -76,7 +71,8 @@ class Files:
         return None
 
     def concerns(self, text: str) -> bool:
-        return bool(_ABOUT.search(fold(text)))
+        # Who works on a program works on files.
+        return bool(_ABOUT.search(fold(text))) or work.is_about(text)
 
     def surroundings(self) -> str:
         there = "、".join(self.allowed.all)

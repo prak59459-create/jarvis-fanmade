@@ -1,6 +1,7 @@
 """The experts: whoever does the real thinking, on the GPU here or on the internet."""
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -45,6 +46,11 @@ class Reach(Protocol):
     @property
     def acted(self) -> bool:
         """Whether anything was done so far. To look at something does not count; to be told not to does."""
+        ...
+
+    @property
+    def looked(self) -> bool:
+        """Whether anything was looked at so far."""
         ...
 
     async def use(self, name: str, filled_in: Mapping[str, Any]) -> str:
@@ -118,7 +124,15 @@ class LocalExpert:
     spoken = "手元のモデル"
     search = False
 
-    def __init__(self, model: Model, *, max_tokens: int, timeout: float, patience: float = 30.0) -> None:
+    def __init__(
+        self,
+        model: Model,
+        *,
+        max_tokens: int,
+        timeout: float,
+        patience: float = 30.0,
+        context: int = 8192,
+    ) -> None:
         self.model = model
         # Set when other programs have left too little room on the GPU, so that part of the model is on the CPU.
         self.crowded_out = False
@@ -126,6 +140,8 @@ class LocalExpert:
         self._max_tokens = max_tokens
         self._timeout = timeout
         self._patience = patience
+        # How much the model can keep in mind at once
+        self._context = context
 
     @property
     def name(self) -> str:
@@ -172,15 +188,20 @@ class LocalExpert:
     ) -> AsyncGenerator[str]:
         """Lets the model ask for tools until it has nothing left to do but to answer."""
         reminded = False
+        tools = list(reach.tools.values())
+        room = self._context - self._max_tokens - weight(json.dumps([_words_of(tool) for tool in tools]))
         for left in reversed(range(_MOST_STEPS)):
             said = ""
             # Until something was really done, nobody hears that it was.
-            doubt = None if reach.acted or not claims.wants_a_deed(wish) else claims.Doubt()
+            doubtful = not reach.acted and claims.wants_a_deed(wish)
+            doubt = claims.Doubt(looked=reach.looked) if doubtful else None
+            if not left:
+                # There is nothing to do any more but to say how far it has got.
+                tools, messages = [], [*messages, {"role": "user", "content": prompts.TELL_NOW}]
             pieces = self.model.stream(
-                messages,
+                within(messages, room),
                 max_tokens=self._max_tokens,
-                # In the last step there is nothing to do but to say how far it has got.
-                tools=list(reach.tools.values()) if left else (),
+                tools=tools,
                 on_delivered=on_delivered,
             )
             async with aclosing(pieces):
@@ -224,7 +245,32 @@ class LocalExpert:
 _THOUGHTS = 2000
 NOTHING_DONE = "すみません。うまく操作できませんでした。何をどうするか、もう一度言ってください。"
 # How often the model may go on after it has read what its tools have found.
-_MOST_STEPS = 6
+_MOST_STEPS = 10
+# So much of an old finding stays when there is no more room for all of it.
+_STAYS = 200
+
+
+def weight(text: str) -> float:
+    """About how many tokens a text takes. The models read some three Latin letters at a time, but one Japanese."""
+    return sum(1 if letter > "\u2fff" else 0.35 for letter in text)
+
+
+def _words_of(tool: Tool) -> list[object]:
+    return [tool.name, tool.about, dict(tool.takes)]
+
+
+def within(messages: Sequence[Message], room: float) -> list[Message]:
+    """The same, with what the tools have found cut down, the oldest first, until all of it fits in."""
+    left = room - sum(weight(json.dumps(message, ensure_ascii=False)) for message in messages)
+    fitting = list(messages)
+    for at, message in enumerate(messages[:-1]):
+        if left >= 0:
+            break
+        content = str(message["content"])
+        if message["role"] == "tool" and len(content) > _STAYS:
+            fitting[at] = {**message, "content": f"{content[:_STAYS]}…（長いので省きました）"}
+            left += weight(content[_STAYS:])
+    return fitting
 
 
 def longest(job: Job, usual: int) -> int:

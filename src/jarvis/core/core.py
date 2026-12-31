@@ -33,7 +33,7 @@ from .events import (
     UserSaid,
     WaitsForYes,
 )
-from .expert import HERE, Assignment, Expert, NeedsTheHands, NeedsTheWeb, unless_it_gives_up
+from .expert import HERE, Assignment, Expert, NeedsTheHands, NeedsTheWeb, unless_it_gives_up, weight
 from .hands import CannotDo, Deed, Hands, Leave, NoHands
 from .instant import Action, Instant, Work
 from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
@@ -883,7 +883,7 @@ class _Reach:
         self._wary = wary
         # What the programs of others have told, by their names
         self._told: dict[str, list[str]] = {}
-        self.acted = False
+        self.acted = self.looked = False
 
     @property
     def surroundings(self) -> str:
@@ -899,6 +899,7 @@ class _Reach:
         try:
             deed = await tool.use(filled_in)
             found = deed if isinstance(deed, str) else await self._do(deed, tool.by)
+            self.looked = True
             if tool.by:
                 self._told.setdefault(tool.by, []).append(found)
             return found
@@ -945,8 +946,7 @@ def _latest(past: list[Turn]) -> list[Turn]:
     room: float = _MOST_LETTERS
     kept: list[Turn] = []
     for turn in reversed(past):
-        # The models read about three Latin letters at a time, but only one Japanese.
-        room -= sum(1 if letter > "\u2fff" else 0.3 for letter in turn.user + turn.reply)
+        room -= weight(turn.user + turn.reply)
         # The last turn is likely what the question is about, however long it is.
         if room < 0 and kept:
             break

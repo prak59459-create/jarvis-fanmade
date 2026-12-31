@@ -23,8 +23,25 @@ _ONLY_WORDS = re.compile(
     r"|想定|予想|関係|お話|お伝え|心配|期待|理解|共感|お察し|到着|発生|変化|増減|安定|一致|適|待機|お待ち|応援|同意|お断り|遠慮)(?:いた)?(?:し|致し)?ま"
 )
 
+# To look at something, to find something out, or to tell it. Once that was looked at, it is no mere claim.
+_LOOKED = re.compile(
+    r"(?:確認|検索|調査|チェック|把握|拝見|分析|要約|比較|計測|測定|読み取り|読み込み|リストアップ)(?:いた)?し(?:てみ|ておき)?ま"
+    r"|(?:調べ|確かめ|見つけ|見|読み|読み取り|探し)(?:てみ|ておき|てき)?ま"
+)
+
 _REQUEST = re.compile(
     r"[てで](?:くれ|もら|ほし|欲し|くださ|下さ|ちょうだい|頂戴|おいて|ね)|お願い|頼む|頼み|といて|たいん?"
+)
+# 「メモを読んで、決まったことを教えて」 wants no more than an answer.
+_TO_LOOK = re.compile(
+    r"(?:読ん|読み上げ|教え|調べ|見|見せ|のぞい|覗い|確認し|確かめ|チェックし|要約し|説明し|解説し|比べ|比較し|探し|さがし|検索し|聞かせ"
+    r"|言っ|答え|考え|数え|計算し|分析し|(?:内容|要点|ポイント|結果|こと)を(?:短く|簡単に)?まとめ)"
+    r"[てで](?:みて|きて|おいて|くれ(?:る|ます|ない|ません)?か?|もらえ(?:る|ます|ない|ません)?か?|ください|下さい|ほしい|欲しい|[ねよ])*"
+)
+_LEFT = re.compile(rf"[てで][、。\s]*(?:$|[^\w])|{_REQUEST.pattern}")
+# To be told later takes something to be set.
+_LATER = re.compile(
+    r"\d\s*(?:秒|分|時間|日|週間)後|[\d一二三四五六七八九十]\s*時(?:半|\s*\d+\s*分)?(?:に|頃|ごろ)|[っい]たら|毎[朝晩夕日週月年]|平日|アラーム|タイマー|リマイン"
 )
 _QUESTION = re.compile(
     r"[?？]\s*$|(?:です|ます|でした|ました|ません|た|る|い|ん|の)(?:か|かな|かね)[。\s]*$|っけ[。\s]*$"
@@ -34,12 +51,17 @@ _QUESTION = re.compile(
 
 def wants_a_deed(wish: str) -> bool:
     """Whether something is to be done, so that an answer alone is not enough."""
+    rest = _TO_LOOK.sub("", wish)
+    if rest != wish and not _LATER.search(wish):
+        return bool(_LEFT.search(rest))
     return bool(_REQUEST.search(wish)) or not _QUESTION.search(wish)
 
 
-def is_claim(sentence: str) -> bool:
-    """Whether it says that something was done, or is being done."""
-    return bool(_CLAIM.search(sentence)) and not _ONLY_WORDS.search(sentence)
+def is_claim(sentence: str, *, looked: bool = False) -> bool:
+    """Whether it says that something was done, or is being done. `looked`: something was looked at before."""
+    if _ONLY_WORDS.search(sentence) or (looked and _LOOKED.search(sentence)):
+        return False
+    return bool(_CLAIM.search(sentence))
 
 
 def is_past(sentence: str) -> bool:
@@ -50,7 +72,8 @@ def is_past(sentence: str) -> bool:
 class Doubt:
     """Lets an answer through as it comes, sentence by sentence, up to the first that is a claim."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, looked: bool = False) -> None:
+        self._looked = looked
         # From the first claim on nothing is let through.
         self.claims = False
         self._kept: list[str] = []
@@ -75,7 +98,7 @@ class Doubt:
         return "".join(sentence for sentence in self._kept if not is_past(sentence))
 
     def _judged(self, sentence: str) -> str:
-        self.claims = self.claims or is_claim(sentence)
+        self.claims = self.claims or is_claim(sentence, looked=self._looked)
         if self.claims:
             self._kept.append(sentence)
             return ""

@@ -45,7 +45,9 @@ private struct Conversation: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            // Not a lazy one: that only guesses how high all of it is, and the end would be somewhere else.
+            // There are never more than a hundred.
+            VStack(alignment: .leading, spacing: 12) {
                 ForEach(entries) { Bubble(entry: $0).equatable() }
             }
         }

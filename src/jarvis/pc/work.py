@@ -15,8 +15,7 @@ from .. import keys, winjob
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
 from ..core.text import fold
 from . import documents, windows
-from .files import COMMANDS, FILES
-from .folders import Allowed, is_secret
+from .folders import COMMANDS, FILES, Allowed, is_secret
 from .moving import in_thread
 
 # A command that takes longer than this is ended.
@@ -24,6 +23,11 @@ _LIMIT = 120.0
 _LETTERS = 3500
 _MOST_LINES = 40
 _MOST_BYTES = 1_000_000
+
+
+def is_about(text: str) -> bool:
+    """Whether somebody speaks of a program that they are writing."""
+    return bool(_ABOUT.search(fold(text)))
 
 
 class Work:
@@ -40,7 +44,7 @@ class Work:
         return None
 
     def concerns(self, text: str) -> bool:
-        return bool(_ABOUT.search(fold(text)))
+        return is_about(text)
 
     def surroundings(self) -> str:
         return ""
