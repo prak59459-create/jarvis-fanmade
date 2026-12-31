@@ -3,17 +3,19 @@
 import asyncio
 import logging
 import math
+import ssl
 import time
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import AsyncExitStack, aclosing, suppress
+from dataclasses import asdict
 from typing import Any, Protocol
 
 import httpx
 import numpy as np
 
 from . import config as settings
-from . import downloads, services, system, team
-from .config import Config, VoiceConfig
+from . import downloads, places, services, system, team, weather
+from .config import Config, IpadConfig, VoiceConfig
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
@@ -24,8 +26,11 @@ from .core.model import ModelError, ModelMissing
 from .core.ollama import OllamaModel, client
 from .core.pool import Pool
 from .core.quick import QuickAI
+from .ipad import pairing
+from .ipad.server import Door
+from .keys import KeyStoreError
 from .services import Server
-from .voice.listener import Listener, Mode
+from .voice.listener import Listener, Mode, SpeechToText
 from .voice.reference import Reference
 from .voice.sound import Samples, loudness
 from .voice.speaker import Silence, Speaker
@@ -34,6 +39,8 @@ from .voice.tts import VoiceError, Voicevox
 log = logging.getLogger(__name__)
 
 _HEARTBEAT = 60.0
+# A forecast is made every hour or so. If there is none, it is worth another try sooner.
+_NEXT_FORECAST, _NEXT_TRY = 1800.0, 300.0
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
 _COMPLAINT_PAUSE = 60.0
 
@@ -77,6 +84,12 @@ class App:
         self._jobs: set[asyncio.Task[None]] = set()
         self._replies: set[asyncio.Task[None]] = set()
         self._listener: Listener | None = None
+        self._stt: SpeechToText | None = None
+        # The user talks to the iPad. Whatever the microphone of the PC picks up is the same.
+        self._elsewhere = False
+        self._door = Door(self._bus, self)
+        self._open_door: asyncio.Task[None] | None = None
+        self._gauges = system.Gauges()
         self._own_voice = Reference()
         self._heard = _NOTHING
         self._complained = -math.inf
@@ -135,6 +148,9 @@ class App:
             self._listener.mode = self._begins
         else:
             self._bus.publish(MicrophoneTurned(None))
+        if place := places.find(self._config.weather.place):
+            self._spawn(self._watch_the_weather(place), "天気")
+        self.let_ipad_in(self._config.ipad)
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
@@ -228,8 +244,8 @@ class App:
             from .voice.stt import ReazonSpeech
             from .voice.vad import Endpointer, SileroVad
 
+            stt = self._stt = await asyncio.to_thread(ReazonSpeech, speech, config.threads)
             microphone = Microphone(config.device, self._tell, self._own_voice)
-            stt = await asyncio.to_thread(ReazonSpeech, speech, config.threads)
             vad = SileroVad(speech / downloads.VAD.name, config.sensitivity)
             echo = EchoCanceller(self._own_voice.move)
         except (ImportError, OSError, RuntimeError) as error:
@@ -245,7 +261,7 @@ class App:
                 async with aclosing(microphone.frames()) as blocks:
                     async for near, far in blocks:
                         self._heard = near
-                        yield near, far
+                        yield (np.zeros_like(near) if self._elsewhere else near), far
             finally:
                 self._heard = _NOTHING
 
@@ -265,7 +281,6 @@ class App:
         return listener
 
     async def _converse(self) -> None:
-        core = self._core
         async with aclosing(self._screen.lines()) as lines:
             async for line in lines:
                 match line:
@@ -286,13 +301,71 @@ class App:
                     case _ if line.startswith("/"):
                         self._screen.note(self._screen.help)
                     case _:
-                        reply = asyncio.create_task(core.handle(line, by_voice=False))
-                        self._replies.add(reply)
-                        reply.add_done_callback(self._replies.discard)
+                        self.say(line)
         if not self._screen.interactive:
             # The input was a file that has come to its end; the answers have not.
-            while self._replies or core.tasks.active or not self._mouth.idle:
+            while self._replies or self._core.tasks.active or not self._mouth.idle:
                 await asyncio.sleep(0.1)
+
+    def say(self, text: str) -> None:
+        """The user has typed something for JARVIS."""
+        self._answer(self._core.handle(text, by_voice=False))
+
+    def _answer(self, reply: Coroutine[Any, Any, None]) -> None:
+        job = asyncio.create_task(reply)
+        self._replies.add(job)
+        job.add_done_callback(self._replies.discard)
+
+    def let_ipad_in(self, config: IpadConfig) -> None:
+        """Opens the door for the iPad, or closes it. Whoever was there has to come in again."""
+        if self._open_door:
+            self._open_door.cancel()
+            self._open_door = None
+        if config.use:
+            self._open_door = self._spawn(self._wait_for_ipad(config.port), "iPad との接続")
+
+    async def _wait_for_ipad(self, port: int) -> None:
+        try:
+            await self._door.open(pairing.code() or pairing.new_code(), port)
+        except KeyStoreError as error:
+            self._tell(f"iPad とつなぐためのコードを保存できません: {error}")
+        except OSError as error:
+            log.warning("the door for the iPad does not open: %s", error)
+            self._tell(
+                f"ポート {port} を開けないので、iPad とつなげません。"
+                "ほかのソフトが使っているなら、config.toml の [ipad] の port を変えてください。"
+            )
+
+    def listen(self, sound: Samples) -> None:
+        """The user has said something to the iPad."""
+        self._answer(self._read(sound, time.perf_counter()))
+
+    async def _read(self, sound: Samples, stopped: float) -> None:
+        if not self._stt:
+            self._tell(f"音声認識を使えないので、iPad の声を聞き取れません。{_RUN_SETUP}")
+            return
+        if text := (await asyncio.to_thread(self._stt.transcribe, sound)).text:
+            await self._core.handle(text, by_voice=True, heard=stopped)
+        else:
+            self._tell("iPad の声を聞き取れませんでした。もう一度話してください。")
+
+    def overhear(self, now: bool) -> None:
+        self._elsewhere = now
+
+    async def load(self) -> dict[str, Any]:
+        """How busy the computer is just now."""
+        return asdict(await asyncio.to_thread(self._gauges.read))
+
+    async def _watch_the_weather(self, place: places.Place) -> None:
+        async with httpx.AsyncClient(verify=ssl.create_default_context()) as http:
+            while True:
+                try:
+                    now = await weather.forecast(http, place)
+                except weather.WeatherError:
+                    await asyncio.sleep(_NEXT_TRY)
+                    continue
+                self._door.show({"weather": now.shown()})
+                await asyncio.sleep(_NEXT_FORECAST)
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""
@@ -383,9 +456,9 @@ class App:
             except (ModelError, TimeoutError) as error:
                 log.info("%s was not unloaded: %s", model.name, error)
 
-    def turn_microphone(self, mode: Mode) -> None:
+    def turn_microphone(self, mode: str) -> None:
         if self._listener:
-            self._listener.mode = mode
+            self._listener.mode = Mode(mode)
         elif self._screen.interactive:
             self._screen.note("マイクは使えません。文字で入力してください。")
 
@@ -398,7 +471,7 @@ class App:
         if self._listener:
             self._listener.mode = Mode.STANDBY
 
-    def _spawn(self, work: Coroutine[Any, Any, None], what: str) -> None:
+    def _spawn(self, work: Coroutine[Any, Any, None], what: str) -> asyncio.Task[None]:
         """Runs something that is meant to go on until the end."""
 
         async def watch() -> None:
@@ -411,6 +484,7 @@ class App:
         job = asyncio.create_task(watch(), name=what)
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
+        return job
 
     def _voice_failed(self, error: Exception) -> None:
         log.warning("no voice: %s", error)

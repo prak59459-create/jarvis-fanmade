@@ -19,6 +19,8 @@ from .cloud import PROVIDERS, plainly
 from .conversation import Conversation, Turn
 from .events import (
     Asking,
+    Errand,
+    Errands,
     EventBus,
     JarvisSaid,
     LookedUp,
@@ -29,6 +31,7 @@ from .events import (
     State,
     StateChanged,
     UserSaid,
+    WaitsForYes,
 )
 from .expert import HERE, Assignment, Expert, NeedsTheWeb, unless_it_gives_up
 from .instant import Action, Instant, Work
@@ -97,7 +100,6 @@ class _Question:
 
     turn: Turn
     route: Route
-    asked: float
 
 
 class Core:
@@ -128,6 +130,8 @@ class Core:
         self._progress_after = progress_after
         self._on_sleep = on_sleep
         self._question: _Question | None = None
+        self._question_expires: asyncio.TimerHandle | None = None
+        self._errands: tuple[Errand, ...] = ()
         self._hinted = False
         self._listening = False
         self._one_at_a_time = asyncio.Lock()
@@ -214,7 +218,7 @@ class Core:
         """Falls silent and drops all work; False if there was nothing to stop."""
         speaking = self._mouth.interrupt()
         self._mouth.stop()
-        self._question = None
+        self._waits_for(None)
         return await self.tasks.cancel_all() > 0 or speaking
 
     async def _reply_instantly(self, turn: Turn, fixed: Instant, interrupted: bool) -> None:
@@ -354,13 +358,26 @@ class Core:
         )
 
     def _ask_to_send(self, turn: Turn, route: Route, who: Expert) -> None:
-        self._question = _Question(turn, replace(route, ask=(who.id,)), time.monotonic())
         self._say(turn, instant.may_i_ask(who.spoken), Source.NOTICE)
+        self._waits_for(_Question(turn, replace(route, ask=(who.id,))))
+
+    def _waits_for(self, question: _Question | None) -> None:
+        """What the next yes or no is about; None if it is about nothing."""
+        if self._question_expires:
+            self._question_expires.cancel()
+            self._question_expires = None
+        if question:
+            later = asyncio.get_running_loop().call_later
+            self._question_expires = later(_QUESTION_LIMIT, self._waits_for, None)
+        if (question is None) is not (self._question is None):
+            self._bus.publish(WaitsForYes(question is not None))
+        self._question = question
 
     async def _settle_question(self, turn: Turn) -> bool:
         """Takes the answer to whether something may be sent out; False if this turn is not one."""
-        question, self._question = self._question, None
-        if question is None or time.monotonic() - question.asked > _QUESTION_LIMIT:
+        question = self._question
+        self._waits_for(None)
+        if question is None:
             return False
         yes = instant.yes_or_no(turn.user)
         if router.switch(instant.tidy(turn.user)) == (Switch.WITHOUT_ASKING,):
@@ -410,18 +427,28 @@ class Core:
         _read(self._mouth.open(urgent=True, on_start=lambda: _note(turn, "first reply")), text)
 
     def _refresh_state(self) -> None:
-        busy = [t for t in self.tasks.active if t.status in (TaskStatus.STARTING, TaskStatus.RUNNING)]
-        if any(t.producing for t in busy):
-            state = State.GENERATING
-        elif any(t.searching for t in busy):
-            state = State.SEARCHING
-        elif busy:
-            state = State.THINKING
-        else:
-            state = State.LISTENING if self._listening else State.IDLE
+        errands = tuple(Errand(t.id, t.title, _doing(t), t.who, t.created) for t in self.tasks.active)
+        if errands != self._errands:
+            self._errands = errands
+            self._bus.publish(Errands(errands))
+        busy = {errand.doing for errand in errands} - {State.IDLE}
+        at_rest = State.LISTENING if self._listening else State.IDLE
+        state = next((state for state in _MOST_TELLING if state in busy), at_rest)
         if state is not self.state:
             self.state = state
             self._bus.publish(StateChanged(state))
+
+
+# If JARVIS does several things at once, this is what is shown.
+_MOST_TELLING = (State.GENERATING, State.EXECUTING, State.SEARCHING, State.THINKING)
+
+
+def _doing(task: Task) -> State:
+    if task.status not in (TaskStatus.STARTING, TaskStatus.RUNNING):
+        return State.IDLE
+    if task.producing:
+        return State.GENERATING
+    return State.SEARCHING if task.searching else State.THINKING
 
 
 class NobodyOutside(ModelError):
@@ -543,6 +570,7 @@ class _Job:
 
     async def _ask(self, task: Task, expert: Expert, *, replaceable: bool) -> None:
         self.expert = expert
+        task.goes_to(expert.name)
         async with self._place_of(expert, task):
             assignment = self._assignment(expert, replaceable)
             answer = expert.answer(assignment, self._delivered(expert, task))
@@ -588,6 +616,7 @@ class _Job:
 
     async def _ask_everybody(self, task: Task, experts: list[Expert]) -> None:
         """Lets several experts answer side by side and puts their answers together."""
+        task.goes_to("、".join(expert.name for expert in experts))
         answers: dict[str, str] = {}
         enough = asyncio.Event()
 

@@ -39,6 +39,10 @@ def main() -> None:
                     done = asyncio.run(try_out(settings))
             case "autostart":
                 done = autostart.choose(args.switch)
+            case "ipad":
+                from .ipad import terminal
+
+                done = terminal.choose(args.wish)
             case "bench":
                 from .bench import bench
 
@@ -100,6 +104,14 @@ def _arguments() -> argparse.Namespace:
     switch = commands.add_parser("autostart", help="Windows にサインインしたときに起動する・しない")
     switch.add_argument(
         "switch", nargs="?", choices=("on", "off"), metavar="on/off", help="省くと今の設定を表示"
+    )
+    ipad = commands.add_parser("ipad", help="iPad をつなげるようにして、つなぐための QR コードを出す")
+    ipad.add_argument(
+        "wish",
+        nargs="?",
+        choices=("on", "off", "new"),
+        metavar="on/off/new",
+        help="new はコードを作り直す。省くと今のコードを表示",
     )
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(

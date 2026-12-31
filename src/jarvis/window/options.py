@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import autostart, keys, register, team
+from .. import autostart, keys, places, register, team
 from .. import config as settings
 from ..config import Config, ConfigError, VoiceConfig, value_of
 from ..core.cloud import PROVIDERS, Provider
@@ -195,6 +195,10 @@ class Settings(QDialog):
         self._autostart = QCheckBox("Windows と一緒に起動する（最小化して待機）")
         self._autostart.setChecked(autostart.is_on(settings.home()))
         form.addRow("起動", self._autostart)
+        where = Where()
+        self._fields["weather.place"] = where.name, where.choose
+        form.addRow("天気の場所", where)
+        form.addRow("", _small("その場所の緯度と経度だけを、天気予報の Open-Meteo に送ります。"))
         self._iconed = _small("")
         form.addRow("", self._button("デスクトップにアイコンを置く", self._make_icon))
         form.addRow("", self._iconed)
@@ -407,6 +411,44 @@ class Settings(QDialog):
             self._tried.setText(str(job.error or ""))
 
         self._do(self._sample(voice), over)
+
+
+class Where(QWidget):
+    """A prefecture, and a town in it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._prefecture, self._town = QComboBox(), QComboBox()
+        self._prefecture.setAccessibleName("都道府県")
+        self._town.setAccessibleName("市区町村")
+        self._prefecture.addItem("調べない", "")
+        for name in places.prefectures():
+            self._prefecture.addItem(name, name)
+        self._prefecture.currentIndexChanged.connect(self._offer_towns)
+        # In config.toml it may be written in another way, which is no change.
+        self._given = ("", "")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self._prefecture)
+        row.addWidget(self._town, 1)
+        self._offer_towns()
+
+    def name(self) -> str:
+        chosen = str(self._town.currentData() or "")
+        shown, given = self._given
+        return given if chosen == shown else chosen
+
+    def choose(self, name: str) -> None:
+        place = places.find(name)
+        self._prefecture.setCurrentIndex(self._prefecture.findData(place.prefecture if place else ""))
+        self._town.setCurrentIndex(max(0, self._town.findData(place.name if place else "")))
+        self._given = (place.name if place else "", name)
+
+    def _offer_towns(self) -> None:
+        self._town.clear()
+        for place in places.towns(self._prefecture.currentData()):
+            self._town.addItem(place.town or "（市区町村を選ばない）", place.name)
+        self._town.setEnabled(self._town.count() > 0)
 
 
 class Key(QWidget):

@@ -132,6 +132,15 @@ def cut(text: str) -> list[Segment]:
     return [*splitter.feed(text), *splitter.flush()]
 
 
+def gap(before: str, text: str, *, new_line: bool) -> str:
+    """What belongs between two sentences that are shown one after the other."""
+    if not before:
+        return ""
+    # Japanese needs no space between them.
+    latin = before[-1].isascii() and text[:1].isascii()
+    return "\n" if new_line else " " if latin else ""
+
+
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _URL = re.compile(r"https?://[^\s、。）)」]+")
 _LINE_MARK = re.compile(r"^\s*(?:#{1,6}\s+|[-*+•・]\s+|>\s*)")

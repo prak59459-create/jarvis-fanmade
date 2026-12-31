@@ -1,20 +1,30 @@
 """The program as a whole, started the way the user starts it, with stand-ins for Ollama and VOICEVOX."""
 
+import asyncio
 import os
+import socket
 import subprocess
 import sys
 import time
+from collections.abc import AsyncGenerator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 from conftest import Cloud, StubServer, events
+from test_ipad import Ipad, unlocked
+from websockets.asyncio.client import connect
 
-from jarvis import system, team
+from jarvis import places, system, team, weather
 from jarvis.app import App
-from jarvis.config import Config, load
+from jarvis.config import Config, IpadConfig, WeatherConfig, load
 from jarvis.core.cloud import GROQ, Provider
+from jarvis.core.events import EventBus
+from jarvis.voice.sound import Samples
+from jarvis.voice.stt import Transcript
 
 END = {"message": {"content": ""}, "done": True}
 
@@ -224,6 +234,104 @@ async def test_a_model_that_does_not_load_is_not_kept(
         "手元のモデル: big",
         "手元のモデル: other",
     ]
+
+
+class Silent:
+    """A screen on which nothing is shown."""
+
+    help = ""
+    interactive = True
+
+    def __init__(self, bus: EventBus) -> None:
+        pass
+
+    def note(self, text: str, *, passing: bool = False) -> None:
+        pass
+
+    async def lines(self) -> AsyncGenerator[str]:
+        await asyncio.Event().wait()
+        yield ""
+
+
+async def test_jarvis_on_the_ipad(
+    ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("JARVIS_IPAD_CODE", "ABCDE")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    settings = replace(load(), ipad=IpadConfig(True, port))
+    app = App(settings, voice=False, screen=Silent)
+    running = asyncio.create_task(app.run())
+    async with asyncio.timeout(20):
+        while not hasattr(app._door, "port"):
+            await asyncio.sleep(0.01)
+        async with connect(f"wss://127.0.0.1:{port}/", ssl=unlocked("ABCDE"), proxy=None) as link:
+            ipad = Ipad(link)
+            assert (await ipad.next("experts"))["here"] == "big"
+            await ipad.wants(say="17かける23は？")
+            assert (await ipad.next("tasks"))[0]["title"] == "17かける23は?"
+            await shows(ipad, "計算します。")
+            await shows(ipad, "391です。")
+            load_now = await ipad.next("computer")
+            assert load_now["memory_total"] > load_now["memory"] > 0
+            assert load_now["gpu"] is None or load_now["gpu"]["memory_total"]
+            # Without a microphone nothing can be heard either.
+            app.listen(np.zeros(16000, np.float32))
+            await shows(ipad, "音声認識を使えない")
+            app._stt = Reader("おはよう")
+            app.listen(np.zeros(16000, np.float32))
+            await shows(ipad, "おはよう")
+            await shows(ipad, "おはようございます。")
+            app._stt = Reader("")
+            app.listen(np.zeros(16000, np.float32))
+            await shows(ipad, "聞き取れませんでした")
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    assert "stopped" not in caplog.text
+
+
+async def shows(ipad: Ipad, text: str) -> None:
+    """Waits until this comes up in the conversation."""
+    while text not in (await ipad.next("entry"))["parts"][0]["text"]:
+        pass
+
+
+class Reader:
+    """Reads the same from every sound."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def transcribe(self, sound: Samples) -> Transcript:
+        return Transcript(self._text)
+
+
+async def test_the_weather_goes_to_the_ipad(
+    ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[places.Place] = []
+
+    async def forecast(http: httpx.AsyncClient, place: places.Place) -> weather.Weather:
+        asked.append(place)
+        if len(asked) == 1:
+            raise weather.WeatherError("not yet")
+        day = weather.Day(61, 9.5, 2.0, 80)
+        return weather.Weather(place.name, 3, 7.4, day, day)
+
+    monkeypatch.setattr(weather, "forecast", forecast)
+    monkeypatch.setattr("jarvis.app._NEXT_TRY", 0.01)
+    app = App(replace(load(), weather=WeatherConfig("札幌")), voice=False, screen=Silent)
+    running = asyncio.create_task(app.run())
+    async with asyncio.timeout(20):
+        while "weather" not in app._door._extras:
+            await asyncio.sleep(0.01)
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    shown = app._door._extras["weather"]
+    assert [place.name for place in asked] == ["北海道 札幌市"] * 2
+    assert (shown["place"], shown["words"], shown["temperature"]) == ("北海道 札幌市", "くもり", 7.4)
+    assert shown["tomorrow"] == {"code": 61, "high": 9.5, "low": 2.0, "rain": 80, "words": "弱い雨"}
 
 
 async def test_the_user_is_told_when_the_gpu_is_full(

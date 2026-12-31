@@ -1,6 +1,7 @@
 """The window, used the way somebody uses it who sits in front of it. JARVIS itself is the real one."""
 
 import asyncio
+import socket
 import subprocess
 import sys
 import time
@@ -22,9 +23,11 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
 )
+from test_ipad import unlocked
 from test_moving import add
+from websockets.asyncio.client import connect
 
-from jarvis import autostart, config, install, keys, register, services, system
+from jarvis import autostart, config, firewall, install, keys, register, services, system
 from jarvis.__main__ import main
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
@@ -32,8 +35,9 @@ from jarvis.core.model import ModelError
 from jarvis.tell import Finding, Teller
 from jarvis.window import desktop, start
 from jarvis.window.chat import Code, Entry, Words
+from jarvis.window.ipad import Pairing
 from jarvis.window.main import Window
-from jarvis.window.options import Settings
+from jarvis.window.options import Settings, Where
 from jarvis.window.worker import Job, Worker
 
 END = {"message": {"content": ""}, "done": True}
@@ -248,6 +252,26 @@ def test_whoever_answers_first_is_remembered(
     desk.wait(lambda: last(window)[0] == "problem")
     assert window._who.text().startswith("答える AI: Groq")
     assert config.load().cloud.first == "groq"
+
+
+def test_a_question_can_be_answered_at_a_click(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keys, "find", lambda provider: "key" if provider.id == "groq" else None)
+    ollama.routes["POST /api/chat"] = lambda request: (
+        (500, {"error": "it does not work"}) if request["messages"] else {"done": True}
+    )
+    window = open_window()
+    desk.wait(is_ready(window))
+    assert not window._yes_or_no.isVisible()
+    write(window, "空はなぜ青いの？")
+    desk.wait(window._yes_or_no.isVisible)
+    assert last(window)[1].endswith("グロックに聞いてもよろしいですか。")
+    button(window, "いいえ").click()
+    assert not window._yes_or_no.isVisible()
+    desk.wait(lambda: ("user", "いいえ") in bubbles(window))
+    desk.wait(lambda: last(window)[0] == "jarvis")
+    assert not window._yes_or_no.isVisible()
 
 
 def test_a_jarvis_that_breaks_can_be_started_again(
@@ -605,6 +629,7 @@ def test_every_setting_in_the_window_can_be_written(
     window.open_settings()
     dialog = settings(window)
     other = {
+        "weather.place": "神奈川県 横浜市",
         "voice.speaker": "玄野武宏",
         "voice.style": "喜び",
         "voice.speed": 1.35,
@@ -793,3 +818,134 @@ def test_a_mistake_in_the_settings(desk: Desk, home: Path, monkeypatch: pytest.M
     loaded = start._load()
     assert loaded and loaded.quick.threads == 2
     assert "quick.threads は 1 から 64" in seen[0]
+
+
+# The iPad
+
+
+@pytest.fixture
+def codes(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Where Windows keeps them."""
+    kept: dict[str, str] = {}
+    monkeypatch.setattr(keys, "_read", kept.get)
+    monkeypatch.setattr(keys, "_write", kept.__setitem__)
+    return kept
+
+
+def said_in(dialog: Pairing) -> str:
+    return "\n".join(label.text() for label in dialog.findChildren(QLabel) if label.isVisible())
+
+
+def test_an_ipad_is_connected(
+    desk: Desk,
+    ollama: StubServer,
+    open_window: Open,
+    codes: dict[str, str],
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    let_through: list[int] = []
+    monkeypatch.setattr(firewall, "is_open", lambda port: port in let_through)
+    monkeypatch.setattr(firewall, "open_up", let_through.append)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    config.change({"ipad.port": port})
+    window = open_window()
+    desk.wait(is_ready(window))
+    app = window._app
+    assert not window._there.isVisible()
+
+    window.open_pairing()
+    dialog = window._pairing
+    assert dialog
+    assert "同じ Wi-Fi" in said_in(dialog)
+    button(dialog, "つなげるようにする").click()
+    desk.wait(lambda: dialog._pages.currentIndex() == 1)
+    assert let_through == [port]
+    assert config.load().ipad.use
+    (code,) = codes.values()
+    desk.wait(lambda: f"コード: {code[:5]}-{code[5:10]}" in said_in(dialog))
+    assert "iPad を待っています" in said_in(dialog)
+    assert dialog._picture._rows
+    desk.rest()
+    assert not dialog._allow.isVisible()
+
+    async def come(code: str) -> None:
+        async with connect(f"wss://127.0.0.1:{port}/", ssl=unlocked(code), proxy=None) as link:
+            await link.wait_closed()
+
+    def visit(code: str) -> Job:
+        return Job(window._worker, come(code), lambda job: None)
+
+    visits = [visit(code)]
+
+    def is_there() -> bool:
+        # The door may take a moment to open.
+        if not visits[-1].running:
+            visits.append(visit(code))
+        return window._ipads > 0
+
+    desk.wait(is_there)
+    assert "iPad がつながっています" in said_in(dialog)
+    assert window._there.isVisible()
+
+    # With another code the iPad has to come in again.
+    button(dialog, "コードを作り直す").click()
+    desk.wait(lambda: not window._ipads)
+    assert list(codes.values()) != [code]
+    desk.wait(lambda: not visits[-1].running)
+    again = visit(code)
+    desk.wait(lambda: not again.running)
+    assert again.error
+    button(dialog, "つながないようにする").click()
+    assert not config.load().ipad.use
+    assert dialog._pages.currentIndex() == 0
+    # JARVIS has gone on all the time.
+    assert window._app is app
+    dialog.reject()
+    assert window._pairing is None
+
+
+def test_a_firewall_that_stays_closed(
+    desk: Desk,
+    ollama: StubServer,
+    open_window: Open,
+    codes: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(port: int) -> None:
+        raise firewall.NotOpened("許可していません。")
+
+    monkeypatch.setattr(firewall, "is_open", lambda port: False)
+    monkeypatch.setattr(firewall, "open_up", refuse)
+    window = open_window()
+    window.open_pairing()
+    dialog = window._pairing
+    assert dialog
+    button(dialog, "つなげるようにする").click()
+    desk.wait(lambda: "許可していません。" in said_in(dialog))
+    # There may be another firewall, so the code is shown all the same.
+    assert dialog._pages.currentIndex() == 1
+    desk.wait(dialog._allow.isVisible)
+    monkeypatch.setattr(firewall, "open_up", lambda port: None)
+    dialog._allow.click()
+    desk.wait(lambda: not dialog._allow.isVisible())
+    dialog.reject()
+
+
+def test_where_the_weather_is_wanted(desk: Desk) -> None:
+    where = Where()
+    assert where.name() == ""
+    assert not where._town.isEnabled()
+    where.choose("横浜")
+    assert where._prefecture.currentText() == "神奈川県"
+    assert where._town.currentText() == "横浜市"
+    # It was written like that in config.toml, and nobody has changed it.
+    assert where.name() == "横浜"
+    where._town.setCurrentIndex(where._town.findText("鎌倉市"))
+    assert where.name() == "神奈川県 鎌倉市"
+    where._prefecture.setCurrentIndex(where._prefecture.findText("沖縄県"))
+    assert where.name() == "沖縄県"
+    where._prefecture.setCurrentIndex(0)
+    assert where.name() == ""

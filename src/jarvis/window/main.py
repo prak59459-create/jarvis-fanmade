@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -39,11 +40,13 @@ from ..core.events import (
     Event,
     EventBus,
     Experts,
+    IpadsConnected,
     MicrophoneTurned,
     Preferred,
     Problem,
     StateChanged,
     Talking,
+    WaitsForYes,
 )
 from ..core.expert import HERE
 from ..doctor import doctor
@@ -51,6 +54,7 @@ from ..hearing import try_out
 from ..voice.listener import Mode
 from . import desktop, markup
 from .chat import Conversation, Entry
+from .ipad import Pairing
 from .options import Settings
 from .prepare import Preparation
 from .report import Telling
@@ -111,6 +115,8 @@ class Window(QMainWindow):
         self._app: App | None = None
         self._link: Link | None = None
         self._dialog: Settings | None = None
+        self._pairing: Pairing | None = None
+        self._ipads = 0
         self._experts = Experts(config.expert.model, ())
         self._first = config.cloud.first
         self._chosen = ""
@@ -198,6 +204,10 @@ class Window(QMainWindow):
                 self._show_who_answers()
                 if who == self._chosen:
                     self._remember_choice(who)
+            case IpadsConnected(count=count):
+                self._show_ipads(count)
+            case WaitsForYes(now=now):
+                self._yes_or_no.setVisible(now)
             case _:
                 if isinstance(event, Problem):
                     self._side.tell("")
@@ -212,6 +222,8 @@ class Window(QMainWindow):
         self._app = self._link = None
         self._side.rest("")
         self._who.setEnabled(False)
+        self._yes_or_no.hide()
+        self._show_ipads(0)
         if not self._go_on():
             if not job.error:
                 # The user has typed /quit.
@@ -226,6 +238,10 @@ class Window(QMainWindow):
     def _send(self, text: str) -> None:
         self._chat.go_to_end()
         self._type(text)
+
+    def _answer(self, text: str) -> None:
+        self._yes_or_no.hide()
+        self._send(text)
 
     def _type(self, line: str) -> None:
         if self._link:
@@ -386,6 +402,30 @@ class Window(QMainWindow):
         elif self._app:
             self._after(self.start_jarvis)
 
+    def open_pairing(self) -> None:
+        self._pairing = pairing = Pairing(self._config, partial(Job, self._worker), self)
+        pairing.changed.connect(self._ipad_changed)
+        pairing.finished.connect(self._pairing_closed)
+        pairing.show_ipads(self._ipads)
+        pairing.setModal(True)
+        pairing.show()
+
+    def _pairing_closed(self) -> None:
+        if self._pairing:
+            self._pairing.deleteLater()
+            self._pairing = None
+
+    def _ipad_changed(self, config: Config) -> None:
+        """There is no need to start JARVIS again for that."""
+        self._config = config
+        self._to_app(lambda app: app.let_ipad_in(config.ipad))
+
+    def _show_ipads(self, count: int) -> None:
+        self._ipads = count
+        self._there.setVisible(count > 0)
+        if self._pairing:
+            self._pairing.show_ipads(count)
+
     def _go_elsewhere(self, where: str) -> None:
         if self._job and not self._app:
             # It is on that page that something is being done. It goes on.
@@ -451,6 +491,7 @@ class Window(QMainWindow):
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(more)
         menu.addAction("設定…", self.open_settings)
+        menu.addAction("iPad をつなぐ…", self.open_pairing)
         menu.addAction("準備と点検…", self._prepare)
         menu.addAction("聞こえ方を確かめる…", lambda: self._go_elsewhere("hear"))
         menu.addSeparator()
@@ -459,10 +500,27 @@ class Window(QMainWindow):
         menu.addSeparator()
         menu.addAction("終了", self.close)
         more.setMenu(menu)
+        self._there = QLabel("● iPad とつながっています")
+        self._there.setProperty("kind", "dim")
+        self._there.hide()
         head = QHBoxLayout()
+        head.addWidget(self._there)
         head.addStretch()
         head.addWidget(self._who)
         head.addWidget(more)
+
+        # There as long as JARVIS waits for it. It can also be said or typed.
+        self._yes_or_no = QWidget()
+        answers = QHBoxLayout(self._yes_or_no)
+        answers.setContentsMargins(0, 0, 0, 0)
+        for text, kind in (("はい", "main"), ("いいえ", "")):
+            answer = QPushButton(text)
+            answer.setProperty("kind", kind)
+            answer.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            answer.clicked.connect(partial(self._answer, text))
+            answers.addWidget(answer)
+        answers.addStretch()
+        self._yes_or_no.hide()
 
         send = QPushButton("送信")
         send.setProperty("kind", "main")
@@ -476,6 +534,7 @@ class Window(QMainWindow):
         right.setSpacing(10)
         right.addLayout(head)
         right.addWidget(self._chat, 1)
+        right.addWidget(self._yes_or_no)
         right.addLayout(entry)
         line = QFrame()
         line.setFixedWidth(1)

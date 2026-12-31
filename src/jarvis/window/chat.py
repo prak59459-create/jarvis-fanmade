@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.events import Asking, Event, JarvisSaid, LookedUp, Opinion, Problem, Source, UserSaid
+from ..core.text import gap
 from . import markup
 from .column import Column
 from .look import CODE_FAMILIES
@@ -156,10 +157,7 @@ class Bubble(QFrame):
             return
         if not isinstance(last, Words):
             self._written = ""
-        # Japanese needs no space between two sentences.
-        latin = self._written[-1:].isascii() and text[:1].isascii()
-        between = "\n" if new_line else " " if latin else ""
-        self._written += (between if self._written else "") + text
+        self._written += gap(self._written, text, new_line=new_line) + text
         words = last if isinstance(last, Words) else self._add(Words())
         words.setHtml(markup.rich(self._written))
         words.fit(self._inner_width)

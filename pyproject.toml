@@ -3,16 +3,19 @@ name = "jarvis"
 version = "0.1.0"
 description = "JARVIS CORE: answers at once from RAM while a bigger model works on the GPU"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.28",
     "numpy>=2.1",
+    "nvidia-ml-py>=13",
     "prompt-toolkit>=3.0.50",
     "psutil>=7.0",
     "pyside6-essentials>=6.10,<7",
     "pywebrtc-audio>=0.2,<0.3",
+    "segno>=1.6,<2",
     "sherpa-onnx>=2.0.4,<3",
     "sounddevice>=0.5.1",
+    "websockets>=17,<18",
 ]
 
 [project.scripts]
@@ -35,7 +38,7 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 110
-target-version = "py312"
+target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
@@ -50,5 +53,5 @@ files = ["src", "tests", "e2e"]
 mypy_path = ["src", "tests", "e2e"]
 
 [[tool.mypy.overrides]]
-module = ["sherpa_onnx.*", "sounddevice.*"]
+module = ["sherpa_onnx.*", "sounddevice.*", "pynvml.*", "segno.*"]
 ignore_missing_imports = true

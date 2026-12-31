@@ -6,7 +6,7 @@ import sys
 from contextlib import AsyncExitStack
 from typing import Any
 
-from . import autostart, downloads, services, system, team
+from . import autostart, downloads, firewall, services, system, team
 from . import config as settings
 from .config import Config
 from .core import instant
@@ -32,7 +32,7 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             found = await check
             tell.show(found)
             findings += found
-    tell.show([_autostart()])
+    tell.show([_autostart(), *_ipad(config)])
     found = sound(config)
     tell.show(found)
     findings += found
@@ -120,6 +120,18 @@ def _autostart() -> Finding:
     return Finding(
         "自動起動", registered, detail, "オンにするなら、設定の「全般」で選んでください。", needed=False
     )
+
+
+def _ipad(config: Config) -> list[Finding]:
+    if not config.ipad.use:
+        return []
+    port = config.ipad.port
+    let_in = firewall.is_open(port)
+    detail = (
+        f"ポート {port} で待ちます" if let_in else f"ポート {port} をファイアウォールが止めるかもしれません"
+    )
+    advice = "つながらないなら、メニューの「iPad をつなぐ…」で許可してください。"
+    return [Finding("iPad の画面", let_in, detail, advice, needed=False)]
 
 
 def sound(config: Config) -> list[Finding]:

@@ -10,6 +10,7 @@ from functools import reduce
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from . import places
 from .core.cloud import PROVIDERS
 
 
@@ -85,6 +86,20 @@ class MicConfig:
 
 
 @dataclass(frozen=True)
+class IpadConfig:
+    """The app on the iPad that shows what JARVIS is doing."""
+
+    use: bool = False
+    port: int = 11437
+
+
+@dataclass(frozen=True)
+class WeatherConfig:
+    # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
+    place: str = ""
+
+
+@dataclass(frozen=True)
 class Folders:
     """Where the big files are: the models, and the programs that run them."""
 
@@ -110,6 +125,8 @@ class Config:
     cloud: CloudConfig = field(default_factory=CloudConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     mic: MicConfig = field(default_factory=MicConfig)
+    ipad: IpadConfig = field(default_factory=IpadConfig)
+    weather: WeatherConfig = field(default_factory=WeatherConfig)
 
     @property
     def folders(self) -> Folders:
@@ -295,6 +312,7 @@ def _check(config: Config) -> None:
         ("mic.end_silence", config.mic.end_silence, 0.3, 3),
         ("mic.idle_after", config.mic.idle_after, 0, 86400),
         ("mic.clap_level", config.mic.clap_level, -60, -3),
+        ("ipad.port", config.ipad.port, 1024, 65535),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:
@@ -308,6 +326,11 @@ def _check(config: Config) -> None:
     for name, chosen, allowed in choices:
         if not set(chosen) <= set(allowed):
             raise ConfigError(f"config.toml の {name} に使えるのは {', '.join(allowed)} です")
+    if config.weather.place and not places.find(config.weather.place):
+        raise ConfigError(
+            f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"
+            '"東京都 渋谷区" のように書いてください'
+        )
     model = cloud.openrouter_model
     if model and not cloud.monthly_dollars and not model.endswith((":free", "/free")):
         raise ConfigError(

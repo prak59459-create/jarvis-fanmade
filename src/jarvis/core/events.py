@@ -1,4 +1,4 @@
-"""What happens inside JARVIS, told to whoever listens: the window or the terminal, and the iPad HUD later."""
+"""What happens inside JARVIS, told to whoever listens: the window or the terminal, and the iPad."""
 
 import logging
 from collections.abc import Callable
@@ -13,6 +13,8 @@ class State(StrEnum):
     LISTENING = "LISTENING"
     THINKING = "THINKING"
     SEARCHING = "SEARCHING"
+    # Something is being switched, moved, started …
+    EXECUTING = "EXECUTING"
     GENERATING = "GENERATING"
 
 
@@ -28,6 +30,26 @@ class Source(StrEnum):
 @dataclass(frozen=True)
 class StateChanged:
     state: State
+
+
+@dataclass(frozen=True)
+class Errand:
+    """Something that goes on in the background. `doing` is IDLE while it waits for its turn."""
+
+    id: int
+    title: str
+    doing: State
+    # Who works on it, once that is known.
+    who: str
+    # On the clock that `time.perf_counter` reads.
+    since: float
+
+
+@dataclass(frozen=True)
+class Errands:
+    """All that goes on in the background from now on."""
+
+    now: tuple[Errand, ...]
 
 
 @dataclass(frozen=True)
@@ -83,6 +105,20 @@ class JarvisSaid:
 
 
 @dataclass(frozen=True)
+class WaitsForYes:
+    """JARVIS has asked something that takes a yes or a no, or that is settled."""
+
+    now: bool
+
+
+@dataclass(frozen=True)
+class IpadsConnected:
+    """How many iPads show all this from now on."""
+
+    count: int
+
+
+@dataclass(frozen=True)
 class Asking:
     """An AI service has been sent a question."""
 
@@ -117,12 +153,15 @@ class Problem:
 
 type Event = (
     StateChanged
+    | Errands
     | MicrophoneTurned
     | Talking
     | Experts
     | Preferred
     | UserSaid
     | JarvisSaid
+    | WaitsForYes
+    | IpadsConnected
     | Asking
     | Opinion
     | LookedUp
@@ -134,11 +173,13 @@ class EventBus:
     def __init__(self) -> None:
         self._listeners: list[Callable[[Event], None]] = []
 
-    def subscribe(self, listener: Callable[[Event], None]) -> None:
+    def subscribe(self, listener: Callable[[Event], None]) -> Callable[[], None]:
+        """From now on the listener is told everything, until what this returns is called."""
         self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
 
     def publish(self, event: Event) -> None:
-        for listener in self._listeners:
+        for listener in tuple(self._listeners):
             try:
                 listener(event)
             except Exception:

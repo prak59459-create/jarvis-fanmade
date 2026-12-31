@@ -17,6 +17,7 @@ _MODES = {
 _WORK = {
     State.THINKING: ("考えています", AMBER, 1.6),
     State.SEARCHING: ("調べています", GREEN, 1.6),
+    State.EXECUTING: ("操作しています", BLUE, 1.2),
     State.GENERATING: ("答えています", CYAN, 1.2),
 }
 _LEVELS_EVERY = 33

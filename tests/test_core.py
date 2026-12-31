@@ -15,6 +15,7 @@ from jarvis.core.cloud import GEMINI, GROQ, LimitReached, Provider
 from jarvis.core.core import Consent, Core
 from jarvis.core.events import (
     Asking,
+    Errands,
     Event,
     EventBus,
     JarvisSaid,
@@ -24,6 +25,7 @@ from jarvis.core.events import (
     Source,
     State,
     StateChanged,
+    WaitsForYes,
 )
 from jarvis.core.expert import LocalExpert
 from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable, TooLong
@@ -733,6 +735,56 @@ async def test_nothing_else_leaves_the_computer_before_the_user_says_yes(cloud: 
         "はい、どうされましたか。",
         "空はなぜ青いの",
     ]
+
+
+async def test_whether_jarvis_waits_for_a_yes_is_told(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
+    table = Table()
+    table.expert.scripts = [[ModelUnreachable("gone")], [ModelUnreachable("gone")]]
+    ready(cloud, table)
+
+    def told() -> list[bool]:
+        return [event.now for event in table.events if isinstance(event, WaitsForYes)]
+
+    await table.say("空はなぜ青いの")
+    await table.quiet()
+    assert told() == [True]
+    await table.say("いいえ")
+    assert told() == [True, False]
+    # Nobody has answered for a while.
+    monkeypatch.setattr("jarvis.core.core._QUESTION_LIMIT", 0.02)
+    await table.say("海はなぜ青いの")
+    await table.quiet()
+    assert told() == [True, False, True]
+    await asyncio.sleep(0.05)
+    assert told() == [True, False, True, False]
+    await table.say("はい")
+    await table.quiet()
+    assert cloud.asked(GROQ) == []
+
+
+async def test_what_jarvis_is_doing_is_told(cloud: Cloud) -> None:
+    table = Table()
+    table.expert.scripts = [[0.02, DELIVERED, 0.02, "391です。"], [0.02, DELIVERED, "9です。"]]
+    ready(cloud, table, answer=events("晴れです。"))
+    began = time.perf_counter()
+    await table.say("17かける23は？")
+    await table.say("3かける3は？")
+    await table.say("今日の東京の天気を教えて")
+    await table.quiet()
+    seen = [event.now for event in table.events if isinstance(event, Errands)]
+    assert seen[0][0].title == "17かける23は?"
+    assert seen[-1] == ()
+    # One waits for the GPU while the other has it; what is looked up needs no GPU.
+    first, second, third = (
+        [(errand.doing, errand.who) for now in seen for errand in now if errand.id == id]
+        for id in sorted({errand.id for now in seen for errand in now})
+    )
+    assert first[0] == (State.THINKING, "")
+    assert first[-1] == (State.GENERATING, "scripted")
+    assert (State.IDLE, "scripted") in second
+    assert second[-1] == (State.GENERATING, "scripted")
+    assert (State.SEARCHING, "Groq") in third
+    assert all(began <= errand.since <= time.perf_counter() for now in seen for errand in now)
 
 
 async def test_a_no_is_a_no(cloud: Cloud) -> None:

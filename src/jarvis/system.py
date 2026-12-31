@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass
 
 import psutil
+import pynvml
 
 MIB = 1024**2
 
@@ -37,6 +38,69 @@ def gpu() -> Gpu | None:
         name, driver, total, used = (part.strip() for part in answer.stdout.splitlines()[0].split(","))
         return Gpu(name, driver, int(total), int(used))
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+@dataclass(frozen=True)
+class GpuLoad:
+    """In percent, MiB and °C."""
+
+    name: str
+    percent: int
+    memory: int
+    memory_total: int
+    temperature: int
+
+
+@dataclass(frozen=True)
+class Load:
+    """How busy the computer is just now, in percent and MiB."""
+
+    cpu: float
+    memory: int
+    memory_total: int
+    gpu: GpuLoad | None
+
+
+class Gauges:
+    """Reads how busy the computer is, as often as somebody wants to see it."""
+
+    def __init__(self) -> None:
+        # Each reading says how busy the CPU has been since the last one.
+        psutil.cpu_percent()
+        self._gpu = _first_gpu()
+
+    def read(self) -> Load:
+        memory = psutil.virtual_memory()
+        return Load(
+            psutil.cpu_percent(),
+            (memory.total - memory.available) // MIB,
+            memory.total // MIB,
+            self._read_gpu(),
+        )
+
+    def _read_gpu(self) -> GpuLoad | None:
+        if self._gpu is None:
+            return None
+        try:
+            memory = pynvml.nvmlDeviceGetMemoryInfo(self._gpu)
+            return GpuLoad(
+                pynvml.nvmlDeviceGetName(self._gpu),
+                pynvml.nvmlDeviceGetUtilizationRates(self._gpu).gpu,
+                memory.used // MIB,
+                memory.total // MIB,
+                pynvml.nvmlDeviceGetTemperature(self._gpu, pynvml.NVML_TEMPERATURE_GPU),
+            )
+        except pynvml.NVMLError:
+            return None
+
+
+def _first_gpu() -> object | None:
+    """The handle that the driver of NVIDIA has for it. This is much quicker than to start nvidia-smi."""
+    try:
+        pynvml.nvmlInit()
+        return pynvml.nvmlDeviceGetHandleByIndex(0)  # type: ignore[no-any-return]
+    except pynvml.NVMLError:
         return None
 
 

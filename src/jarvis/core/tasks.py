@@ -31,6 +31,8 @@ class Task:
         self.status = TaskStatus.STARTING
         self.searching = False
         self.producing = False
+        # Who works on it, once that is known.
+        self.who = ""
         self.created = time.perf_counter()
         self._on_change = on_change
         self._settled = asyncio.Event()
@@ -57,6 +59,12 @@ class Task:
         """Called by the work when it can start now."""
         if self.status is TaskStatus.QUEUED:
             self._become(TaskStatus.STARTING)
+
+    def goes_to(self, who: str) -> None:
+        """Called by the work when somebody else takes it on."""
+        if self.who != who:
+            self.who = who
+            self._on_change()
 
     def searches(self, now: bool) -> None:
         """Called by the work when it begins or stops to look something up."""
