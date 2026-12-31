@@ -293,6 +293,22 @@ async def test_jarvis_on_the_ipad(
     assert "stopped" not in caplog.text
 
 
+async def test_a_port_that_is_taken(ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVIS_IPAD_CODE", "ABCDE")
+    app = App(load(), voice=False, screen=Silent)
+    told: list[str] = []
+    monkeypatch.setattr(app, "_tell", told.append)
+    with socket.create_server(("", 0)) as taken:
+        port = taken.getsockname()[1]
+        app.let_ipad_in(IpadConfig(True, port))
+        async with asyncio.timeout(10):
+            while not told:
+                await asyncio.sleep(0.01)
+    assert f"ポート {port} を開けない" in told[0]
+    app.let_ipad_in(IpadConfig(False))
+    assert app._open_door is None
+
+
 async def shows(ipad: Ipad, text: str) -> None:
     """Waits until this comes up in the conversation."""
     while text not in (await ipad.next("entry"))["parts"][0]["text"]:
