@@ -379,6 +379,7 @@ async def test_the_expert_uses_the_home(ha: HomeAssistant, home: Home) -> None:
     assert "ジャービスがいる部屋: リビング" in about
     assert "\n- 寝室: " in about and "、ブラインド=閉まっています" in about
     assert "シーリングライト（照明）=明るさ60%でついています" in about
+    assert "エアコン=止まっています。室温は18度です" in about
     assert "- シーン: おやすみ、映画モード、寝る準備" in about
 
 

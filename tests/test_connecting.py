@@ -5,7 +5,8 @@ import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -46,12 +47,16 @@ class Browser:
         return True
 
 
+def nobody(url: str, token: str) -> NoReturn:
+    raise OSError("nobody is there")
+
+
 @pytest.mark.parametrize(
     ("typed", "address"),
     [
-        ("192.168.1.20", "http://192.168.1.20:8123"),
+        ("192.168.1.20", "http://192.168.1.20"),
         (" http://homeassistant.local:8123/ ", "http://homeassistant.local:8123"),
-        ("homeassistant.local", "http://homeassistant.local:8123"),
+        ("homeassistant.local", "http://homeassistant.local"),
         ("https://home.example.com", "https://home.example.com"),
         ("https://home.example.com:444/lovelace", "https://home.example.com:444"),
         ("http://[fd00::2]:8123", "http://[fd00::2]:8123"),
@@ -139,6 +144,31 @@ async def test_a_home_assistant_that_nobody_has_set_up(ha: HomeAssistant, kept: 
     with pytest.raises(NotConnected, match="最初の設定が、まだ終わっていません"):
         await sign_in.connect(ha.url, browser.open)
     assert browser.pages == [ha.url]
+
+
+async def test_it_is_found_without_its_port(
+    ha: HomeAssistant, kept: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sign_in, "PORT", urlsplit(ha.url).port)
+    monkeypatch.setattr(sign_in, "_USUAL", ("127.0.0.1",))
+    assert await sign_in.look_for() == [ha.url]
+    connected = await sign_in.connect("127.0.0.1", Browser().open)
+    assert connected.url == ha.url
+    # One that was set up since then is not there any more, even if somebody still writes it that way.
+    asked: list[str] = []
+
+    async def is_there(url: str) -> bool:
+        asked.append(url)
+        return url == "http://192.168.1.20"
+
+    monkeypatch.setattr(sign_in, "is_there", is_there)
+    monkeypatch.setattr(sign_in, "PORT", 8123)
+    with pytest.raises(NotConnected, match=r"http://192\.168\.1\.20 の Home Assistant につながりません"):
+        monkeypatch.setattr(sign_in, "open_line", nobody)
+        await sign_in.connect("192.168.1.20:8123", Browser().open, "a key")
+    assert asked == ["http://192.168.1.20:8123", "http://192.168.1.20"]
+    with pytest.raises(NotConnected, match="見つかりません"):
+        await sign_in.connect("https://192.168.1.20", Browser().open)
 
 
 async def test_nothing_is_there(kept: dict[str, str]) -> None:
@@ -296,9 +326,9 @@ async def test_a_machine_is_made(
     home: Path, image: list[Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     box = VirtualBox(monkeypatch)
-    answering(monkeypatch, "http://homeassistant.local:8123")
+    answering(monkeypatch, "http://homeassistant.local")
     folder = load().folders.home
-    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local:8123"
+    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local"
     assert image == [folder] == [home / "data" / "home_assistant"]
     assert (folder / "home-assistant.vdi").read_bytes() == b"a disk"
     assert not (folder / machine.IMAGE.name).exists()
@@ -312,7 +342,7 @@ async def test_a_machine_is_made(
     # The second time there is nothing to do but to start it.
     await machine.stop()
     assert not await machine.is_running()
-    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local:8123"
+    assert await machine.build(folder, OnTerminal()) == "http://homeassistant.local"
     assert len(image) == 1
     assert "もうあります" in capsys.readouterr().out
 
@@ -326,7 +356,7 @@ async def test_the_home_network_does_not_let_it_in(
     answering(monkeypatch, "http://127.0.0.1:8123")
     assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
     assert box.machines[machine.NAME]["nic1"] == "nat"
-    assert box.machines[machine.NAME]["natpf1"] == "jarvis,tcp,127.0.0.1,8123,,8123"
+    assert box.machines[machine.NAME]["natpf1"] == "jarvis,tcp,127.0.0.1,8123,,80"
     # It was not switched off for that.
     assert [what[0] for what in box.told].count("startvm") == 1 and box.running
     # Without a card of the home network it is behind this PC from the start.

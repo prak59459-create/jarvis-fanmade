@@ -424,5 +424,10 @@ def listing(things: Iterable[Thing]) -> list[str]:
         elif thing.kind is not Kind.BUTTON:
             room = thing.place.name if thing.place else "そのほか"
             sort = "" if thing.kind.value in thing.name else f"（{thing.kind.value}）"
-            rooms.setdefault(room, []).append(f"{thing.name}{sort}={_is(thing)}")
+            how = _is(thing)
+            # Even at rest it knows how warm the room is.
+            warm = measured(thing, Measure.TEMPERATURE) if thing.kind is Kind.CLIMATE else ""
+            if warm and "室温" not in how:
+                how += f"。室温は{warm}です"
+            rooms.setdefault(room, []).append(f"{thing.name}{sort}={how}")
     return [f"- {room}: {'、'.join(lines)}" for room, lines in rooms.items()]

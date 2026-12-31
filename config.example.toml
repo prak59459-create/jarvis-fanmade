@@ -108,7 +108,7 @@
 # place = ""
 
 [home]
-# 家電をまとめる Home Assistant の場所（例: "http://homeassistant.local:8123"）。画面のメニューの
+# 家電をまとめる Home Assistant の場所（例: "http://homeassistant.local"）。画面のメニューの
 # 「家電をつなぐ…」か `jarvis.bat home connect` で登録します（キーはここには書きません）。
 # url = ""
 # JARVIS がいる部屋。部屋を言わずに「電気をつけて」と言うと、この部屋の照明をつけます。

@@ -96,7 +96,7 @@ class Connecting(QDialog):
         self._where = QComboBox()
         self._where.setEditable(True)
         self._where.setLineEdit(typed := QLineEdit())
-        typed.setPlaceholderText("例: http://homeassistant.local:8123")
+        typed.setPlaceholderText("例: http://homeassistant.local")
         self._where.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self._where.setAccessibleName("Home Assistant のアドレス")
         self._again = QPushButton("探し直す")

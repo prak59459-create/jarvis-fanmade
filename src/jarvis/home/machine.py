@@ -43,9 +43,10 @@ _ROOM = 8e9
 _MOST_MEMORY_LEFT = 3e9
 
 _VIRTUALBOX = "https://www.virtualbox.org/wiki/Downloads"
-# In the home network it goes by its own name. Behind the PC only the PC gets at it.
-_OPEN, _BEHIND = f"http://homeassistant.local:{PORT}", f"http://127.0.0.1:{PORT}"
-_WAY_IN = f"jarvis,tcp,127.0.0.1,{PORT},,{PORT}"
+# In the home network it goes by its own name. Behind the PC only the PC gets at it, and there the usual port of
+# web pages may be taken.
+_OPEN, _BEHIND = "http://homeassistant.local", f"http://127.0.0.1:{PORT}"
+_WAY_IN = f"jarvis,tcp,127.0.0.1,{PORT},,80"
 # The machine is up long before Home Assistant is, and says that it is getting ready.
 _FIRST_SIGN = 300.0
 _FIRST_START = 2400.0
@@ -267,7 +268,7 @@ async def _until_answer(url: str, patience: float) -> bool:
     while loop.time() < end:
         try:
             async with asyncio.timeout(4):
-                _, writer = await asyncio.open_connection(parts.hostname, parts.port)
+                _, writer = await asyncio.open_connection(parts.hostname, parts.port or 80)
             writer.close()
             return True
         except (OSError, TimeoutError):

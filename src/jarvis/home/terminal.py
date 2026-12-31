@@ -46,7 +46,7 @@ async def _connect(url: str, token: bool) -> None:
         if not found:
             raise sign_in.NotConnected(
                 "Home Assistant が見つかりません。アドレスを付けて、もう一度試してください"
-                "（例: jarvis.bat home connect http://192.168.1.20:8123）。"
+                "（例: jarvis.bat home connect http://192.168.1.20）。"
                 "\nまだないときは、jarvis.bat home build で、このパソコンの中に作れます。"
             )
         url = found[0]

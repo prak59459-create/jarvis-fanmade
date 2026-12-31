@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 KEY = keys.Lock("home assistant", "HOME_ASSISTANT_TOKEN")
 
+# A Home Assistant OS that was set up since August 2026 is at the usual port of web pages. All others are here.
 PORT = 8123
 # Where it is found if nobody has changed anything: by its own name, or on this computer.
 _USUAL = ("homeassistant.local", "homeassistant", "127.0.0.1")
@@ -70,9 +71,7 @@ def address(typed: str) -> str:
     except ValueError as error:
         raise NotConnected("アドレスが正しくありません。") from error
     if parts.scheme not in ("http", "https") or not host or not re.fullmatch(r"[\w.:-]+", host):
-        raise NotConnected("アドレスが正しくありません。例: http://homeassistant.local:8123")
-    if port is None and parts.scheme == "http":
-        port = PORT
+        raise NotConnected("アドレスが正しくありません。例: http://homeassistant.local")
     shown = f"[{host}]" if ":" in host else host
     return f"{parts.scheme}://{shown}{f':{port}' if port else ''}"
 
@@ -89,17 +88,11 @@ async def is_there(url: str) -> bool:
 
 async def look_for(others: Iterable[str] = ()) -> list[str]:
     """Where in this house Home Assistant answers. The same one may be there under several names."""
-    urls = list(dict.fromkeys([*others, *(f"http://{host}:{PORT}" for host in _USUAL)]))
-    there = await asyncio.gather(*(is_there(url) for url in urls))
-    return [url for url, is_it in zip(urls, there, strict=True) if is_it]
+    return await _answering([*others, *(way for host in _USUAL for way in _ways(f"http://{host}"))])
 
 
 async def sign_in(url: str, open_page: Callable[[str], object]) -> str:
     """Lets the user sign in in the browser, and returns the key for JARVIS."""
-    if not await is_there(url):
-        raise NotConnected(
-            f"{url} に Home Assistant が見つかりません。動いているか、同じネットワークにあるか確かめてください。"
-        )
     if not await _is_set_up(url):
         open_page(url)
         raise NotConnected(
@@ -142,6 +135,12 @@ async def try_key(url: str, token: str) -> str:
 async def connect(url: str, open_page: Callable[[str], object], token: str = "") -> HomeConfig:
     """Gets a key, or tries the one that was given, and keeps it. From then on JARVIS gets in."""
     url = address(url)
+    there = await _answering(_ways(url))
+    if not there:
+        raise NotConnected(
+            f"{url} に Home Assistant が見つかりません。動いているか、同じネットワークにあるか確かめてください。"
+        )
+    url = there[0]
     token = token.strip() or await sign_in(url, open_page)
     await try_key(url, token)
     try:
@@ -174,6 +173,20 @@ def is_private(url: str) -> bool:
 
 
 # The way there
+
+
+def _ways(url: str) -> list[str]:
+    """That address, and the one at the other of the two usual ports."""
+    parts = urlsplit(url)
+    if parts.scheme == "https" or parts.port not in (None, PORT):
+        return [url]
+    return [url, url.removesuffix(f":{PORT}") if parts.port else f"{url}:{PORT}"]
+
+
+async def _answering(urls: Iterable[str]) -> list[str]:
+    urls = list(dict.fromkeys(urls))
+    there = await asyncio.gather(*(is_there(url) for url in urls))
+    return [url for url, is_it in zip(urls, there, strict=True) if is_it]
 
 
 async def _is_set_up(url: str) -> bool:

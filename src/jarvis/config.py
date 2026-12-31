@@ -373,7 +373,7 @@ def _check(config: Config) -> None:
     if config.home.url and not re.fullmatch(r"https?://[^/\s]+(/\S*)?", config.home.url):
         raise ConfigError(
             f"config.toml の home.url の「{config.home.url}」は使えません。"
-            '"http://homeassistant.local:8123" のように書いてください'
+            '"http://homeassistant.local" のように書いてください'
         )
     for folder in config.pc.folders:
         if folder not in KNOWN and not Path(folder).is_absolute():
