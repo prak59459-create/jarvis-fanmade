@@ -4,17 +4,12 @@ import sqlite3
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any
+
+from ..core.events import Outcome
 
 _KEPT_DAYS = 365
 _MOST = 20_000
-
-
-class Outcome(StrEnum):
-    DONE = "done"
-    FAILED = "failed"
-    STOPPED = "stopped"
 
 
 @dataclass(frozen=True)

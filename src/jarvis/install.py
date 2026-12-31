@@ -44,8 +44,7 @@ def missing(config: Config) -> bool:
 
 def all_there(config: Config) -> bool:
     """Whether nothing big is left to fetch: no program, and no model either."""
-    models = [config.quick.model, config.expert.model]
-    return moving.has_models(config.folders, models) and not missing(config)
+    return moving.has_models(config.folders, config.models) and not missing(config)
 
 
 def _answers(url: str) -> bool:
@@ -93,12 +92,11 @@ def _left_places() -> list[str]:
 
 def to_carry(config: Config, *before: str) -> list[moving.Item]:
     """What does not have to be fetched, because it is in a folder that was left, or where it usually is."""
-    names = [config.quick.model, config.expert.model]
     found: dict[Path, moving.Item] = {}
     twice: list[moving.Item] = []
     for place in dict.fromkeys((*before, *_left_places(), "")):
         old = replace(config, models_path=place).folders
-        for item in moving.items(old, config.folders, names):
+        for item in moving.items(old, config.folders, config.models):
             if item.target not in found:
                 found[item.target] = item
             elif place:

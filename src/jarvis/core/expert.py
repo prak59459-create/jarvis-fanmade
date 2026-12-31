@@ -15,6 +15,7 @@ from . import claims, prompts
 from .cloud import WebPage
 from .conversation import Turn
 from .hands import Tool
+from .mind import Known
 from .model import Message, Model, ModelError, ModelTooSlow
 from .router import Job
 from .text import BracketFilter
@@ -71,6 +72,8 @@ class Assignment:
     # Whether somebody else can take over if it takes too long.
     replaceable: bool = False
     abilities: prompts.Abilities = field(default_factory=prompts.Abilities)
+    # What JARVIS has kept in mind, as far as this expert may know it.
+    known: Known = field(default_factory=Known)
     # The hands of JARVIS, if it takes them.
     reach: Reach | None = None
 
@@ -161,6 +164,7 @@ class LocalExpert:
             web=task.web,
             notes=notes,
             abilities=task.abilities,
+            known=task.known,
             surroundings=task.reach.surroundings if task.reach else None,
         )
         if task.reach:
@@ -188,13 +192,14 @@ class LocalExpert:
     ) -> AsyncGenerator[str]:
         """Lets the model ask for tools until it has nothing left to do but to answer."""
         reminded = False
+        wants_a_deed = claims.wants_a_deed(wish)
         tools = list(reach.tools.values())
         room = self._context - self._max_tokens - weight(json.dumps([_words_of(tool) for tool in tools]))
         for left in reversed(range(_MOST_STEPS)):
             said = ""
-            # Until something was really done, nobody hears that it was.
-            doubtful = not reach.acted and claims.wants_a_deed(wish)
-            doubt = claims.Doubt(looked=reach.looked) if doubtful else None
+            # Until something was really done, or looked at, nobody hears that it was.
+            doubtful = not reach.acted and (wants_a_deed or not reach.looked)
+            doubt = claims.Doubt(deeds=wants_a_deed, looked=reach.looked) if doubtful else None
             if not left:
                 # There is nothing to do any more but to say how far it has got.
                 tools, messages = [], [*messages, {"role": "user", "content": prompts.TELL_NOW}]
@@ -215,7 +220,7 @@ class LocalExpert:
                 if calls:
                     yield doubt.announced()
                 elif reminded or not left:
-                    yield NOTHING_DONE
+                    yield NOTHING_DONE if wants_a_deed else NOTHING_FOUND
                     return
                 else:
                     log.info("the expert only says so: %s", said)
@@ -244,6 +249,7 @@ class LocalExpert:
 
 _THOUGHTS = 2000
 NOTHING_DONE = "すみません。うまく操作できませんでした。何をどうするか、もう一度言ってください。"
+NOTHING_FOUND = "すみません。うまく調べられませんでした。何を知りたいか、もう一度言ってください。"
 # How often the model may go on after it has read what its tools have found.
 _MOST_STEPS = 10
 # So much of an old finding stays when there is no more room for all of it.

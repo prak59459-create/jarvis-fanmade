@@ -1,6 +1,7 @@
 """The program as a whole, started the way the user starts it, with stand-ins for Ollama and VOICEVOX."""
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -362,13 +363,27 @@ async def test_the_weather_goes_to_the_ipad(
 
 
 async def test_the_user_is_told_when_the_gpu_is_full(
-    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ollama: StubServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    resident = {"name": "big", "size": 100, "size_vram": 60}
-    ollama.routes["GET /api/ps"] = lambda query: {"models": [resident]}
+    looked = []
+
+    def resident(query: object) -> object:
+        looked.append(query)
+        return {"models": [{"name": "big", "size": 100, "size_vram": 60}]}
+
+    ollama.routes["GET /api/ps"] = resident
     monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GPU", "1", 8000, 7900))
-    lines = await converse(monkeypatch, capsys, cloud, "おはよう", "17かける23は？")
-    assert sum("GPU のメモリが足りず" in line for line in lines) == 1
+    monkeypatch.setattr("jarvis.app._HEARTBEAT", 0.01)
+    app = App(load(), voice=False, screen=Silent)
+    problems: list[str] = []
+    app._bus.subscribe(lambda event: problems.append(event.text) if isinstance(event, Problem) else None)
+    running = asyncio.create_task(app.run())
+    async with asyncio.timeout(20):
+        while len(looked) < 4:
+            await asyncio.sleep(0.01)
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert sum("GPU のメモリが足りず" in problem for problem in problems) == 1
 
 
 async def test_the_home_can_be_typed_too(
@@ -509,10 +524,10 @@ async def test_the_home(ollama: StubServer, home: Path, monkeypatch: pytest.Monk
         running = asyncio.create_task(app.run())
         await until(lambda: panel() and panel()["status"] == "online")
         assert panel()["name"] == "うち"
-        assert app._gateway.can == ["家電の操作"]
+        assert "家電の操作" in app._gateway.can and "予定の確認" not in app._gateway.can
         tomorrow = datetime.now().replace(hour=12, minute=0) + timedelta(days=1)
         app.plan([{"title": "映画", "begins": str(tomorrow), "ends": str(tomorrow), "whole_day": False}])
-        assert app._gateway.can == ["家電の操作", "予定の確認"]
+        assert "予定の確認" in app._gateway.can
         app.say("明日の予定は？")
         await until(lambda: "明日の予定は、12時から映画です。" in said())
         assert {"id": "scene.movie", "name": "映画モード", "action": "run_scene"} in panel()["scenes"]
@@ -546,3 +561,22 @@ async def test_the_home(ollama: StubServer, home: Path, monkeypatch: pytest.Monk
         await until(lambda: "それは、しない設定になっています。" in said())
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_what_is_told_is_known_after_a_new_start(
+    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[str] = []
+
+    def answer(request: dict[str, Any]) -> Any:
+        if request["model"] == "big" and request["messages"]:
+            seen.append(json.dumps(request["messages"], ensure_ascii=False))
+        return chat(request)
+
+    ollama.routes["POST /api/chat"] = answer
+    ollama.routes["POST /api/embed"] = lambda request: {"embeddings": [[1.0] * 768 for _ in request["input"]]}
+    lines = await converse(monkeypatch, capsys, cloud, "猫の名前はモモって覚えて", "17かける23は？")
+    assert "JARVIS  猫の名前はモモ、と覚えました。" in lines
+    lines = await converse(monkeypatch, capsys, cloud, "うちの猫の名前、何だっけ？", "覚えてることを教えて")
+    assert "猫の名前はモモ" in seen[-1] and "17かける23は" in seen[-1]
+    assert "JARVIS  覚えているのは、1件です。猫の名前はモモ。" in lines

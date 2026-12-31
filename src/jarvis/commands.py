@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 
 from . import config as settings
 from .config import ConfigError
+from .core.events import Outcome
 from .core.hands import Leave
 from .gateway.permissions import PERMISSIONS, WORDS
-from .gateway.record import Outcome
 from .home import talk
 from .plugs import book, terminal
 from .voice.listener import Mode

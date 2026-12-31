@@ -57,11 +57,15 @@ def wants_a_deed(wish: str) -> bool:
     return bool(_REQUEST.search(wish)) or not _QUESTION.search(wish)
 
 
-def is_claim(sentence: str, *, looked: bool = False) -> bool:
-    """Whether it says that something was done, or is being done. `looked`: something was looked at before."""
-    if _ONLY_WORDS.search(sentence) or (looked and _LOOKED.search(sentence)):
+def is_claim(sentence: str, *, deeds: bool = True, looked: bool = False) -> bool:
+    """Whether it says that something was done, or is being done, and that can't be so.
+
+    `deeds`: something is to be done. Else it can only be wrong that something was looked at.
+    `looked`: something really was looked at before.
+    """
+    if _ONLY_WORDS.search(sentence) or not _CLAIM.search(sentence):
         return False
-    return bool(_CLAIM.search(sentence))
+    return not looked if _LOOKED.search(sentence) else deeds
 
 
 def is_past(sentence: str) -> bool:
@@ -72,8 +76,8 @@ def is_past(sentence: str) -> bool:
 class Doubt:
     """Lets an answer through as it comes, sentence by sentence, up to the first that is a claim."""
 
-    def __init__(self, *, looked: bool = False) -> None:
-        self._looked = looked
+    def __init__(self, *, deeds: bool = True, looked: bool = False) -> None:
+        self._deeds, self._looked = deeds, looked
         # From the first claim on nothing is let through.
         self.claims = False
         self._kept: list[str] = []
@@ -98,7 +102,7 @@ class Doubt:
         return "".join(sentence for sentence in self._kept if not is_past(sentence))
 
     def _judged(self, sentence: str) -> str:
-        self.claims = self.claims or is_claim(sentence, looked=self._looked)
+        self.claims = self.claims or is_claim(sentence, deeds=self._deeds, looked=self._looked)
         if self.claims:
             self._kept.append(sentence)
             return ""

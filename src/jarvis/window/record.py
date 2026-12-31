@@ -6,7 +6,8 @@ from datetime import datetime
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
-from ..gateway.record import Entry, Outcome
+from ..core.events import Outcome
+from ..gateway.record import Entry
 from .column import Column
 from .look import AMBER, DIM, GREEN
 

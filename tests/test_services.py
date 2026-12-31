@@ -99,6 +99,9 @@ async def test_ollama_runs_where_the_settings_say(home: Path, monkeypatch: pytes
         server = services.ollama(http, Config())
         assert server.command == ["/programs/ollama", "serve"]
         assert server.environment["OLLAMA_HOST"] == "127.0.0.1:11435"
+        # Otherwise the models fill the RAM with what they may need again.
+        assert server.environment["LLAMA_ARG_CACHE_RAM"] == "0"
+        assert int(server.environment["LLAMA_ARG_CTX_CHECKPOINTS"]) <= 4
         # The models stay where Ollama has them, unless the user wants them somewhere else.
         assert "OLLAMA_MODELS" not in server.environment
         elsewhere = Config(models_path=str(home / "big"))

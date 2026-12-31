@@ -24,22 +24,30 @@ _KEEP_FOR_NOW = "5m"
 
 @dataclass(frozen=True)
 class Models:
-    """The models on this computer: one on the CPU, one on the GPU."""
+    """The models on this computer: two small ones on the CPU, and a big one on the GPU."""
 
     quick: OllamaModel
     expert: OllamaModel
+    # It does not talk. It tells which texts are about the same.
+    meaning: OllamaModel
 
     @property
     def all(self) -> list[tuple[str, OllamaModel]]:
         """Each of them and what it is for."""
-        return [("即答用のモデル", self.quick), ("本格処理用のモデル", self.expert)]
+        return [
+            ("即答用のモデル", self.quick),
+            ("本格処理用のモデル", self.expert),
+            ("記憶用のモデル", self.meaning),
+        ]
 
 
 def models(http: httpx.AsyncClient, config: Config) -> Models:
     quick = config.quick
-    options = {"num_gpu": 0, "num_thread": quick.threads, "num_ctx": quick.context, "temperature": 0}
+    on_cpu = {"num_gpu": 0, "num_thread": quick.threads}
     return Models(
-        OllamaModel(http, quick.model, options, _KEEP), expert_model(http, config, config.expert.model)
+        OllamaModel(http, quick.model, {**on_cpu, "num_ctx": quick.context, "temperature": 0}, _KEEP),
+        expert_model(http, config, config.expert.model),
+        OllamaModel(http, config.memory.model, on_cpu, _KEEP),
     )
 
 

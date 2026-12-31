@@ -98,7 +98,12 @@ class CloudExpert:
 
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
         messages = prompts.for_expert_outside(
-            task.turn, task.past, search=self.search, web=task.web, abilities=task.abilities
+            task.turn,
+            task.past,
+            search=self.search,
+            web=task.web,
+            abilities=task.abilities,
+            known=task.known,
         )
 
         def delivered() -> None:

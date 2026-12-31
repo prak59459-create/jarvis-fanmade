@@ -24,7 +24,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core.events import Asking, Event, JarvisSaid, LookedUp, Opinion, Problem, Source, UserSaid
+from ..core.events import (
+    Aside,
+    Asking,
+    Event,
+    JarvisSaid,
+    LookedUp,
+    Opinion,
+    Problem,
+    Source,
+    UserSaid,
+)
 from ..core.text import gap
 from . import markup
 from .column import Column
@@ -225,6 +235,8 @@ class Conversation(Column):
                 links = "　".join(markup.link(url, title or url) for title, url in pages[:_MOST_PAGES])
                 bubble = self._answers.get(turn) or self._add(Bubble("aside"))
                 bubble.show_html(markup.small(f"出典: {links}"))
+            case Aside(text=text):
+                self._aside(text)
             case Problem(text=text):
                 self._add(Bubble("problem")).show_html(markup.advice(text))
             case _:

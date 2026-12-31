@@ -15,6 +15,7 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from jarvis import config, firewall, keys
 from jarvis.core.events import (
+    Aside,
     Asking,
     Errand,
     Errands,
@@ -64,6 +65,7 @@ def test_what_is_said_is_put_together_as_in_the_window() -> None:
             LookedUp(1, (("Python", "https://python.org"), ("", "https://example.com"))),
             Opinion(1, "Gemini", "同じです。"),
             Problem("上限です。"),
+            Aside("覚えました: コーヒーは無糖"),
         )
     ]
     assert texts(board) == [
@@ -77,6 +79,7 @@ def test_what_is_said_is_put_together_as_in_the_window() -> None:
         ),
         ("opinion", "Gemini の答え", ["同じです。"]),
         ("problem", "", ["上限です。"]),
+        ("aside", "", ["覚えました: コーヒーは無糖"]),
     ]
     answer = board.everything()["entries"][3]
     assert [part["code"] for part in answer["parts"]] == [False, True, False]

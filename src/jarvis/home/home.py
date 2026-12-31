@@ -164,7 +164,8 @@ class Home:
 
     def _find(self, target: str, act: Act, settings: Sequence[Setting]) -> Wish:
         try:
-            wish = self._reader.find(target, act, settings)
+            # The list that the expert has read says 「シーリングライト（照明）」.
+            wish = self._reader.find(_SORT.sub("", target), act, settings)
         except (Unclear, NotThere) as why:
             raise CannotDo(f"{why} 家にあるのは: {self._there()}") from why
         if wish is None:
@@ -173,6 +174,9 @@ class Home:
 
     def _there(self) -> str:
         return "、".join(thing.spoken for thing in self.link.house.things.values())[:1000]
+
+
+_SORT = re.compile(r"[（(][^（）()]*[）)]")
 
 
 def _outside(wish: Wish) -> bool:

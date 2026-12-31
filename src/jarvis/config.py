@@ -129,6 +129,20 @@ class PcConfig:
 
 
 @dataclass(frozen=True)
+class MemoryConfig:
+    """What JARVIS keeps in mind for good."""
+
+    # Whether it picks up by itself what the user tells about themself
+    learn: bool = True
+    # How long it keeps what was said
+    days: int = 180
+    # The model that knows what means the same in other words. It runs on the CPU.
+    model: str = "embeddinggemma:300m-qat-q8_0"
+    # The folders whose documents it may use for its answers, by the same names as in PcConfig
+    folders: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class WeatherConfig:
     # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
     place: str = ""
@@ -167,6 +181,12 @@ class Config:
     home: HomeConfig = field(default_factory=HomeConfig)
     pc: PcConfig = field(default_factory=PcConfig)
     allow: AllowConfig = field(default_factory=AllowConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+
+    @property
+    def models(self) -> tuple[str, ...]:
+        """The models that Ollama needs to have."""
+        return self.quick.model, self.expert.model, self.memory.model
 
     @property
     def folders(self) -> Folders:
@@ -356,6 +376,7 @@ def _check(config: Config) -> None:
         ("mic.idle_after", config.mic.idle_after, 0, 86400),
         ("mic.clap_level", config.mic.clap_level, -60, -3),
         ("ipad.port", config.ipad.port, 1024, 65535),
+        ("memory.days", config.memory.days, 1, 36500),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:
@@ -375,12 +396,13 @@ def _check(config: Config) -> None:
             f"config.toml の home.url の「{config.home.url}」は使えません。"
             '"http://homeassistant.local" のように書いてください'
         )
-    for folder in config.pc.folders:
-        if folder not in KNOWN and not Path(folder).is_absolute():
-            raise ConfigError(
-                f"config.toml の pc.folders の「{folder}」は使えません。{', '.join(KNOWN)} か、"
-                "'D:\\仕事' のような場所を書いてください"
-            )
+    for name, folders in (("pc.folders", config.pc.folders), ("memory.folders", config.memory.folders)):
+        for folder in folders:
+            if folder not in KNOWN and not Path(folder).is_absolute():
+                raise ConfigError(
+                    f"config.toml の {name} の「{folder}」は使えません。{', '.join(KNOWN)} か、"
+                    "'D:\\仕事' のような場所を書いてください"
+                )
     if config.weather.place and not places.find(config.weather.place):
         raise ConfigError(
             f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"

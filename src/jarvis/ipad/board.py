@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ..core.events import (
+    Aside,
     Asking,
     Errand,
     Errands,
@@ -131,6 +132,8 @@ class Board:
                 entry = self._answers.get(turn) or self._new("aside")
                 entry.pages = [(title or url, url) for title, url in pages[:_MOST_PAGES]]
                 return {"entry": asdict(entry)}
+            case Aside(text=text):
+                return self._add("aside", text)
             case Problem(text=text):
                 return self._add("problem", text)
             case _:

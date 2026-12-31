@@ -47,6 +47,14 @@ def test_who_has_looked_may_say_so() -> None:
     assert is_claim("エアコンをつけました。", looked=True)
 
 
+def test_who_only_wants_to_know_gets_an_answer_but_no_promise() -> None:
+    # Nothing was to be done, so this is what somebody else has done.
+    assert not is_claim("はい、さっき消しました。", deeds=False)
+    # And then nothing would come of it.
+    assert is_claim("会議のメモがどのファイルにあるかを確認します。", deeds=False)
+    assert not is_claim("会議のメモを確認しました。", deeds=False, looked=True)
+
+
 def test_what_was_and_what_will_be() -> None:
     assert is_past("カーテンを閉めました。") and not is_past("カーテンを閉めますね。")
 

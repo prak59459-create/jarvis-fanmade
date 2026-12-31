@@ -139,3 +139,15 @@
 # JARVIS がファイルを読み書きしてよいフォルダ。desktop, documents, downloads, pictures, music, videos か、
 # 'D:\仕事' のような場所を書きます。ここにない場所には、読むことも書くこともできません。
 # folders = ["desktop", "documents", "downloads", "pictures", "music", "videos"]
+
+[memory]
+# 「覚えておいて」と言われたことのほかに、会話の中で話したことからも、あなたの好みなどを自分で覚えるか。
+# 覚えたことは画面に出るので、「今のは忘れて」で消せます。
+# learn = true
+# 話した内容の記録を残す日数。「この前話した店」のように、あとから聞けます。
+# days = 180
+# 言い方が違っても、同じ意味のものを探すためのモデル。CPU で動きます。変えたら setup.bat を実行してください。
+# model = "embeddinggemma:300m-qat-q8_0"
+# 質問に答えるときに中を調べてよい書類のフォルダ。[pc] の folders と同じように書きます。
+# その中の文章（txt, md, html, PDF, Word, PowerPoint, Excel）を読んで、data に索引を作ります。外には送りません。
+# folders = []

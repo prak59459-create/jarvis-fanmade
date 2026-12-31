@@ -1,7 +1,7 @@
-"""The conversation so far: short-term memory, gone when JARVIS is closed."""
+"""The conversation so far: the short-term memory of JARVIS."""
 
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -35,9 +35,13 @@ class Turn:
     outside: bool = False
     # If it took the hands of JARVIS: the words that tell what it was about.
     by_hand: str = ""
+    # It is not to be written down.
+    hushed: bool = False
+    on_reply: "Callable[[Turn], None]" = field(default=lambda turn: None, repr=False)
 
     def finish(self, reply: str, source: Source) -> None:
         self.reply, self.source, self.replied = reply, source, time.monotonic()
+        self.on_reply(self)
 
 
 class Conversation:
@@ -48,14 +52,17 @@ class Conversation:
     drops its oldest turn every time never is.
     """
 
-    def __init__(self, least: int = 6, most: int = 12) -> None:
+    def __init__(
+        self, least: int = 6, most: int = 12, *, on_reply: Callable[[Turn], None] = lambda turn: None
+    ) -> None:
         self._least, self._most = least, most
+        self._on_reply = on_reply
         self._turns: list[Turn] = []
         self._count = 0
 
     def add(self, user: str, *, by_voice: bool = False, heard: float = 0.0) -> Turn:
         self._count += 1
-        turn = Turn(self._count, user, by_voice, heard)
+        turn = Turn(self._count, user, by_voice, heard, on_reply=self._on_reply)
         if len(self._turns) >= self._most:
             self._turns = self._turns[-self._least :]
         self._turns.append(turn)
@@ -77,6 +84,17 @@ class Conversation:
             return False
         asked = before[-1].reply.rstrip().endswith(("?", "？", "か。", "か"))
         return asked and time.monotonic() - before[-1].replied < _STILL_WAITING
+
+    def take_up(self, turns: Sequence[Turn]) -> None:
+        """Goes on where the last conversation has ended."""
+        for turn in turns[-self._least :]:
+            self._count += 1
+            turn.id = self._count
+            self._turns.append(turn)
+
+    def start_afresh(self) -> None:
+        """Forgets all but what is being said just now."""
+        self._turns = self._turns[-1:]
 
     def forget(self, turn: Turn) -> None:
         """Takes out a turn that was no part of the conversation itself, like a yes to a question of JARVIS."""

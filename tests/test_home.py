@@ -368,6 +368,9 @@ async def test_the_expert_uses_the_home(ha: HomeAssistant, home: Home) -> None:
     assert (await deed.do()).said == "寝室の照明をつけました。"
     deed = await control.use({"target": "リビングのエアコン", "action": "set_temperature", "value": "24度"})
     assert isinstance(deed, Deed) and deed.what == "リビングのエアコンを24度にする"
+    # That is how the list calls it that the expert has read.
+    deed = await control.use({"target": "シーリングライト（照明）", "action": "off"})
+    assert isinstance(deed, Deed) and deed.what == "リビングのシーリングライトを消す"
     deed = await control.use({"target": "玄関の鍵", "action": "unlock"})
     assert isinstance(deed, Deed) and deed.sort == "locks"
     assert "value に色" in str(await control.use({"target": "照明", "action": "set_color", "value": "虹"}))

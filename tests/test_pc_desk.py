@@ -215,6 +215,8 @@ async def test_what_is_looked_for_goes_out(desk: Desk, pc: Played) -> None:
     assert pc.started[0].startswith("https://www.youtube.com/results?search_query=%E7%8C%AB")
     search = await tool(desk, "open_page", search="天気 東京")
     assert isinstance(search, Deed) and search.sends == ("天気 東京",)
+    # The expert is not to take the list of results for what the user wanted to see or to hear.
+    assert "再生や購入はしていません" in (await do(search)).said
     page = await tool(desk, "open_page", address="https://example.com/a?b=c")
     assert isinstance(page, Deed) and page.sends == ("https://example.com/a?b=c",)
 

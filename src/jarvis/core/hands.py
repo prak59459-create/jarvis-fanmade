@@ -53,6 +53,8 @@ class Deed:
     public: bool = False
     # Words that somebody else gets to read when it is done. It is written down even if it only looks.
     sends: Sequence[str] = ()
+    # Only that it was done may be written down anywhere, and not the words.
+    hushed: bool = False
 
 
 @dataclass(frozen=True)

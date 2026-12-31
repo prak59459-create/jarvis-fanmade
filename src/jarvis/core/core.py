@@ -20,11 +20,13 @@ from .conversation import Conversation, Turn
 from .events import (
     Asking,
     Errand,
+    ErrandOver,
     Errands,
     EventBus,
     JarvisSaid,
     LookedUp,
     Opinion,
+    Outcome,
     Preferred,
     Problem,
     Source,
@@ -36,6 +38,7 @@ from .events import (
 from .expert import HERE, Assignment, Expert, NeedsTheHands, NeedsTheWeb, unless_it_gives_up, weight
 from .hands import CannotDo, Deed, Hands, Leave, NoHands
 from .instant import Action, Instant, Work
+from .mind import Known, Mind, NoMind
 from .model import ModelError, ModelMissing, ModelTooSlow, ModelUnreachable, TooLong
 from .pool import Pool
 from .quick import QuickAI
@@ -124,10 +127,12 @@ class Core:
         consent: Consent = Consent.ASK,
         first: str = HERE,
         hands: Hands | None = None,
+        mind: Mind | None = None,
         on_sleep: Callable[[], None] = lambda: None,
     ) -> None:
         self.state = State.IDLE
-        self.conversation = Conversation()
+        self.mind = mind or NoMind()
+        self.conversation = Conversation(on_reply=self.mind.keep)
         self.tasks = TaskManager(on_change=self._refresh_state)
         # Who starts, and whether anybody outside may be asked.
         self._first = self._usual_first = first
@@ -322,6 +327,9 @@ class Core:
             return replace(route, job=Job.DO, after=past[-1].by_hand)
         elif may_do and self.hands.concerns(route.text):
             return replace(route, job=Job.DO)
+        elif not route.ask and self.mind.knows(route.text):
+            # Neither the web nor anybody else could tell.
+            return replace(route, job=Job.TALK if route.job is Job.SEARCH else route.job, ask=(HERE,))
         if not past:
             return route if route.text else replace(route, text=turn.user)
         before = past[-1]
@@ -507,7 +515,7 @@ class Core:
             try:
                 done = await self.hands.perform(deed, wish=turn.user, agreed=agreed)
                 self._switched = self._switched and done.undo is None
-                turn.private, turn.outside = not deed.public, deed.outside
+                turn.private, turn.outside, turn.hushed = not deed.public, deed.outside, deed.hushed
                 # What everybody may know can be talked about without the hands.
                 turn.by_hand = "" if deed.public else turn.user
                 self._tell(turn, done.said)
@@ -646,19 +654,33 @@ class _Job:
 
     async def work(self, task: Task) -> None:
         notice = asyncio.create_task(self._say_still_working(task))
+        outcome = Outcome.STOPPED
         try:
             experts = self._core._pool.everybody(self.route) if self.route.together else []
             if len(experts) > 1 and self._core.consent is not Consent.REFUSED:
                 await self._ask_everybody(task, experts)
             else:
                 await self._ask_in_turn(task)
+            outcome = Outcome.DONE
         except Exception as error:
+            outcome = Outcome.FAILED
             await self._after_the_first_reply(task)
             self._core._tell_failure(self.turn, error)
             raise WorkFailed from error
         finally:
             notice.cancel()
             self._answer.close()
+            self._tell_the_end(task, outcome)
+
+    def _tell_the_end(self, task: Task, outcome: Outcome) -> None:
+        if self.turn.hushed or (outcome is Outcome.DONE and not self._answer.told):
+            # In the second case the user has to say first whether somebody outside may be asked.
+            return
+        seconds = time.perf_counter() - task.created
+        answer, asked = self._answer, self.route.text
+        self._core._bus.publish(
+            ErrandOver(asked, self.route.job, task.who, seconds, outcome, answer.whole, answer.pages)
+        )
 
     async def _ask_in_turn(self, task: Task) -> None:
         """Asks one expert after the other until one has an answer."""
@@ -745,7 +767,7 @@ class _Job:
         self.expert = expert
         task.goes_to(expert.name)
         async with self._place_of(expert, task):
-            assignment = self._assignment(expert, task, replaceable)
+            assignment = await self._assignment(expert, task, replaceable)
             answer = expert.answer(assignment, self._delivered(expert, task))
             hands = assignment.abilities.on_request
             if assignment.web or hands:
@@ -760,7 +782,7 @@ class _Job:
         if not self._answer.told:
             raise ModelError("the answer was empty")
 
-    def _assignment(self, expert: Expert, task: Task, replaceable: bool = False) -> Assignment:
+    async def _assignment(self, expert: Expert, task: Task, replaceable: bool = False) -> Assignment:
         core, route = self._core, self.route
         past = core.conversation.before(self.turn)
         if expert.id != HERE:
@@ -770,7 +792,8 @@ class _Job:
                 # and what this service has seen anyway.
                 about = past[-1:] if router.leans_on_the_rest(self.turn.user) else []
                 past = [turn for turn in past if expert.id in turn.shared or turn in about]
-            past = _latest(past)
+            hide = core.mind.hide
+            past = [replace(turn, user=hide(turn.user), reply=hide(turn.reply)) for turn in _latest(past)]
         # Whoever is asked by name is to answer; the others may hand over what takes the web.
         web = route.job is not Job.SEARCH and not route.ask and core.consent is not Consent.REFUSED
         web = web and route.job is not Job.DO and core._pool.rest_before_search <= _WORTH_WAITING
@@ -781,7 +804,20 @@ class _Job:
         if route.job is Job.DO:
             wish = f"{route.after}\n{route.text}".strip()
             reach = _Reach(self, task, wish[-_LONGEST_WISH:], wary=wary)
-        return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, reach)
+        known = await self._recollect(past, outside=expert.id != HERE)
+        return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, known, reach)
+
+    async def _recollect(self, past: Sequence[Turn], *, outside: bool) -> Known:
+        """What JARVIS has kept in mind and matters for this question."""
+        turn, about = self.turn, self.route.text
+        if past and router.leans_on_the_rest(about):
+            about = f"{past[-1].user}\n{about}"
+        # Whoever has the tools can look into the documents, and is not to be told anything by them before.
+        may_read = not outside and self.route.job is not Job.DO
+        known = await self._core.mind.recollect(about, outside=outside, documents=may_read)
+        turn.private |= known.private
+        turn.outside |= bool(known.passages)
+        return known
 
     def _place_of(self, expert: Expert, task: Task) -> AbstractAsyncContextManager[None]:
         task.searches(expert.search)
@@ -808,7 +844,8 @@ class _Job:
             text = ""
             try:
                 async with self._place_of(expert, task):
-                    answer = expert.answer(self._assignment(expert, task), self._delivered(expert, task))
+                    assignment = await self._assignment(expert, task)
+                    answer = expert.answer(assignment, self._delivered(expert, task))
                     text = await _whole(answer)
             except ModelError as error:
                 self._failures[expert.id] = error
@@ -896,6 +933,7 @@ class _Reach:
         if tool is None:
             return f"「{name}」という道具はありません。"
         turn.private, turn.by_hand = True, self._wish
+        deed: Deed | str = ""
         try:
             deed = await tool.use(filled_in)
             found = deed if isinstance(deed, str) else await self._do(deed, tool.by)
@@ -909,8 +947,9 @@ class _Reach:
             log.exception("%s failed", name)
             return f"失敗しました: {error}"
         finally:
-            self._wary |= tool.outside
-            turn.outside |= tool.outside
+            foreign = tool.outside or (isinstance(deed, Deed) and deed.outside)
+            self._wary |= foreign
+            turn.outside |= foreign
 
     async def _do(self, deed: Deed, by: str) -> str:
         core, turn, agreed = self._job._core, self._job.turn, False
@@ -929,6 +968,8 @@ class _Reach:
         finally:
             self._task.acts(False)
         self.acted |= not deed.looks
+        # 「覚えておいて」 and 「忘れて」 are not to leave another trace.
+        turn.hushed |= deed.hushed and not deed.looks
         return done.said
 
     def _may_go_out(self, words: Sequence[str], to: str) -> bool:
@@ -967,6 +1008,7 @@ class _Answer:
 
     def __init__(self, core: Core, turn: Turn, *, one_of_many: bool) -> None:
         self.told = False
+        self.pages: tuple[tuple[str, str], ...] = ()
         self._core = core
         self._turn = turn
         self._one_of_many = one_of_many
@@ -991,15 +1033,20 @@ class _Answer:
         if expert and expert.search:
             self._turn.looked_up = True
             if expert.pages:
-                pages = tuple((page.title, page.url) for page in expert.pages)
-                self._core._bus.publish(LookedUp(self._turn.id, pages))
+                self.pages = tuple((page.title, page.url) for page in expert.pages)
+                self._core._bus.publish(LookedUp(self._turn.id, self.pages))
 
     def close(self) -> None:
         """Ends the reply, finished or not. What was said stays in the conversation."""
         if self._speech:
             self._speech.close()
         if self.told:
-            self._turn.finish(without_label(self._whole).strip(), Source.EXPERT)
+            self._turn.finish(self.whole, Source.EXPERT)
+
+    @property
+    def whole(self) -> str:
+        """All of it so far, as it is written."""
+        return without_label(self._whole).strip()
 
     def _tell(self, segment: Segment) -> None:
         core, turn = self._core, self._turn

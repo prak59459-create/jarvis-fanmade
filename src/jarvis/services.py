@@ -149,6 +149,11 @@ def ollama(http: httpx.AsyncClient, config: Config) -> Server:
         "OLLAMA_NOPRUNE": "1",
         # Without this every conversation that is over stays in RAM, up to 8 GB per model.
         "LLAMA_ARG_CACHE_RAM": "0",
+        # Models like the usual expert leave a copy of their memory in RAM at several places of a conversation, to be
+        # able to go back there. That is 320 MB each time, and up to 32 of them.
+        "LLAMA_ARG_CTX_CHECKPOINTS": "4",
+        # Three work for JARVIS. When the user tries another one, none of them has to make room for it.
+        "OLLAMA_MAX_LOADED_MODELS": "4",
     }
     if models := config.folders.models:
         environment["OLLAMA_MODELS"] = str(models)

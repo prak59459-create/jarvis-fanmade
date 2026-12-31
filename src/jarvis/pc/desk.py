@@ -363,10 +363,10 @@ class Desk:
 
         return Deed(f"{called}を開く", do, APPS, sends=(address,))
 
-    def _look_for(self, words: str, site: sites.Site) -> Deed:
+    def _look_for(self, words: str, site: sites.Site, besides: str = "") -> Deed:
         async def do() -> Done:
             await asyncio.to_thread(windows.start, sites.looking_for(site, words))
-            return Done(f"{site.name}で「{words}」を検索しました。")
+            return Done(f"{site.name}で「{words}」を検索しました。{besides}")
 
         return Deed(f"{site.name}で「{words}」を検索する", do, APPS, sends=(words,))
 
@@ -568,7 +568,8 @@ class Desk:
             site = sites.to_look_in(wanted)
             if site is None:
                 return f"「{wanted}」の中は検索できません。site を書かずに、Google で探してください。"
-            return self._look_for(words, site)
+            # The expert has claimed that the music plays.
+            return self._look_for(words, site, "開いたのは結果の一覧で、再生や購入はしていません。")
         if not re.fullmatch(r"https?://[^\s\"<>]+", address):
             return "address には https:// で始まるアドレスを書いてください。"
         return self._open_address(address, address if len(address) < 80 else f"{address[:77]}…")

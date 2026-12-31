@@ -47,6 +47,8 @@ def test_values_from_the_file(home: Path) -> None:
         ("[ipad]\nport = 80", "ipad.port は 1024 から 65535"),
         ('[allow]\ndelete = "auto"', "allow.delete に使えるのは ask, never"),
         ('[pc]\nfolders = ["仕事"]', "pc.folders の「仕事」は使えません"),
+        ('[memory]\nfolders = ["書類"]', "memory.folders の「書類」は使えません"),
+        ("[memory]\ndays = 0", "memory.days は 1 から"),
     ],
 )
 def test_mistakes_are_explained(home: Path, text: str, message: str) -> None:
@@ -68,6 +70,7 @@ def test_the_example_shows_every_setting_with_its_default() -> None:
     defaults = asdict(Config())
     defaults["cloud"]["services"] = list(defaults["cloud"]["services"])
     defaults["pc"]["folders"] = list(defaults["pc"]["folders"])
+    defaults["memory"]["folders"] = list(defaults["memory"]["folders"])
     assert tomllib.loads(switched_on) == defaults
 
 

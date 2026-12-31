@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import sqlite3
 import ssl
 import sys
 import time
@@ -46,6 +47,7 @@ from .home.things import House
 from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
+from .memory.archive import Archive
 from .pc.computer import Computer
 from .pc.machine import Snapshot
 from .plugs.line import Line
@@ -65,6 +67,8 @@ _HEARTBEAT = 60.0
 _NEXT_FORECAST, _NEXT_TRY = 1800.0, 300.0
 # What there is to do on this computer takes Windows.
 ON_WINDOWS = sys.platform == "win32"
+# After a new start within this time the conversation goes on where it was.
+_GOES_ON = 1800.0
 # So often at most the screens hear what has changed at home, in seconds.
 _HOME_EVERY = 0.2
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
@@ -132,6 +136,7 @@ class App:
         self._mouth: Speaker | Silence = Silence()
         self._core: Core
         self._gateway: Gateway
+        self.archive: Archive
         self._rack: Rack | None = None
         self._pool: Pool
         self._expert_model: OllamaModel
@@ -167,6 +172,7 @@ class App:
         at_end.callback(server.close)
         models = team.models(http, config)
         self._expert_model = models.expert
+        self._remember(at_end, store, models)
         at_end.push_async_callback(self._unload, models.quick)
         pool = team.pool(config, models, await team.connect(at_end, config), self._tell)
         phrases = instant.fixed_phrases(provider.spoken for provider in pool.services)
@@ -180,15 +186,18 @@ class App:
             consent=Consent(config.cloud.use),
             first=config.cloud.first,
             hands=self._gateway,
+            mind=self.archive.memory,
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
+        core.conversation.take_up(self.archive.memory.talks.lately(_GOES_ON))
         self._core, self._pool, self._mouth = core, pool, mouth
         self._tell_who_there_is()
         self._bus.publish(Preferred(core.first))
         self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
-        self._spawn(self._keep_loaded(core, models.quick, pool), "モデルの常駐")
+        self._spawn(self._keep_loaded(core, models, pool), "モデルの常駐")
         self._spawn(pool.look_around(), "クラウドの AI の確認")
+        self._spawn(self.archive.run(), "記憶の整理")
         if self._with_voice:
             self._listener = await self._open_ears(core, mouth)
         waits = self._listener and self._begins is Mode.STANDBY
@@ -204,6 +213,19 @@ class App:
         self._rack.plug_in()
         self.let_ipad_in(self._config.ipad)
 
+    def _remember(self, at_end: AsyncExitStack[Any], store: sqlite3.Connection, models: team.Models) -> None:
+        """What JARVIS keeps in mind, and what it can look up on this computer."""
+        self.archive = Archive(
+            *(store, self._config.memory, settings.home(), self._bus),
+            meaning=models.meaning,
+            expert=lambda: self._expert_model,
+            busy=lambda: bool(self._core.tasks.active) or self._pool.here.crowded_out,
+            may_read=lambda: self._allow.files != Leave.REFUSED,
+            start_afresh=lambda: self._core.conversation.start_afresh(),
+        )
+        at_end.push_async_callback(self.archive.close)
+        self._gateway.parts += self.archive.parts
+
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
             why = "起動しませんでした" if server.command else "入っていません"
@@ -216,14 +238,15 @@ class App:
         except ModelError as error:
             self._tell(f"即答用のモデルを読み込めません: {error}")
 
-    async def _keep_loaded(self, core: Core, quick: OllamaModel, pool: Pool) -> None:
-        """Keeps the models in memory for as long as JARVIS runs."""
-        expert = self._expert_model
+    async def _keep_loaded(self, core: Core, models: team.Models, pool: Pool) -> None:
+        """Keeps the models that answer in memory for as long as JARVIS runs."""
         try:
-            if not await expert.installed():
-                self._tell(f"本格処理用のモデル {expert.name} がありません。{_RUN_SETUP}")
+            for what, model in models.all:
+                # That the quick one is missing has shown when it was woken.
+                if model is not models.quick and not await model.installed():
+                    self._tell(f"{what} {model.name} がありません。{_RUN_SETUP}")
         except ModelError as error:
-            log.warning("nothing is known about the expert: %s", error)
+            log.warning("nothing is known about the models: %s", error)
         before: list[str] = []
         while True:
             now = []
@@ -231,7 +254,7 @@ class App:
             # it stays anyway.
             if self._config.expert.keep_loaded and not core.gpu.taken:
                 now.append(await _hold(self._expert_model))
-            now.append(await _hold(quick))
+            now.append(await _hold(models.quick))
             await self._check_room(pool)
             if now != before:
                 log.info("in memory: %s", " / ".join(now))

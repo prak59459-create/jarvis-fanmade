@@ -1,4 +1,4 @@
-"""Talks to Ollama, which runs both models: the quick one on the CPU, the expert on the GPU."""
+"""Talks to Ollama, which runs all the models: the small ones on the CPU, the expert on the GPU."""
 
 import json
 import re
@@ -195,13 +195,35 @@ class OllamaModel:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
         raise ModelUnreachable("the answer broke off")
 
-    async def _post(self, extra: dict[str, Any]) -> None:
+    async def fill_in(self, messages: Sequence[Message], form: dict[str, Any], *, max_tokens: int) -> str:
+        """An answer as JSON in the form that a schema gives."""
+        options = {**self._options, "num_predict": max_tokens, "temperature": _SOBER}
+        asked = {"messages": list(messages), "stream": False, "think": False, "format": form}
+        answer = await self._post({**asked, "options": options})
         try:
-            answer = await self.http.post("/api/chat", json=self._body({"options": self._options, **extra}))
+            return str(answer.json()["message"]["content"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ModelError(f"{self.name}: {error}") from error
+
+    async def embed(self, texts: Sequence[str], *, limit: float) -> list[list[float]]:
+        """What each of these texts means, as a row of numbers. Only some models are made for that."""
+        answer = await self._post({"input": list(texts)}, "/api/embed", limit)
+        try:
+            return list(answer.json()["embeddings"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ModelError(f"{self.name}: {error}") from error
+
+    async def _post(
+        self, extra: dict[str, Any], path: str = "/api/chat", limit: float | None = None
+    ) -> httpx.Response:
+        body = self._body({"options": self._options, **extra})
+        try:
+            answer = await self.http.post(path, json=body, timeout=httpx.Timeout(limit, connect=2.0))
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
         if answer.is_error:
             raise self._refused(answer.status_code, answer.content)
+        return answer
 
     def _body(self, extra: dict[str, Any]) -> dict[str, Any]:
         return {"model": self.name, "keep_alive": self._keep_alive, **extra}

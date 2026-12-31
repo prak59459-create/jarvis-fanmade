@@ -8,10 +8,11 @@ from typing import Any
 import pytest
 
 from jarvis import config
+from jarvis.core.events import Outcome
 from jarvis.core.hands import CannotDo, Deed, Done, Leave, Tool
 from jarvis.gateway import gateway as gate
 from jarvis.gateway.gateway import Gateway
-from jarvis.gateway.record import Outcome, Record
+from jarvis.gateway.record import Record
 from jarvis.store import open_store
 
 

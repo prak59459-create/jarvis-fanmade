@@ -1384,7 +1384,7 @@ async def test_nobody_hears_that_something_was_done_if_it_was_not() -> None:
     assert [text for _, text in table.heard][1:] == ["少し暗いですね。", "つけますね。", "明るくしました。"]
     *_, said, reminder = table.expert.asked[1]
     assert said == {"role": "assistant", "content": "少し暗いですね。照明をつけました。"}
-    assert reminder["role"] == "user" and "実際には何も変わっていません" in reminder["content"]
+    assert reminder["role"] == "user" and "実際には何もしていません" in reminder["content"]
     # If it does so again, that is all there is to tell.
     table.expert.scripts = [[DELIVERED, "照明を消しました。"], [DELIVERED, "はい、消しました。"]]
     table.events.clear()
@@ -1564,6 +1564,18 @@ async def test_who_has_read_something_may_tell_what_is_there() -> None:
     await table.say("電気のメモを読んで、決まったことを教えて")
     await table.quiet()
     assert "".join(text for _, text in table.heard[1:]) == said
+
+
+async def test_who_says_that_it_will_look_has_to_do_so() -> None:
+    table, _ = with_hands()
+    table.expert.scripts = [
+        [DELIVERED, "メモがどこにあるかを確認します。"],
+        [DELIVERED, Call("read", {})],
+        [DELIVERED, "ロゴはB案です。"],
+    ]
+    await table.say("電気のメモを読んで、決まったことを教えて")
+    await table.quiet()
+    assert "".join(text for _, text in table.heard[1:]) == "ロゴはB案です。"
 
 
 def test_old_findings_make_room_for_new_ones() -> None:

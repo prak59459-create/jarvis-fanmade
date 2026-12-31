@@ -135,6 +135,11 @@ class Recorded:
 
 
 @dataclass(frozen=True)
+class Remembered:
+    """What JARVIS keeps in mind has changed."""
+
+
+@dataclass(frozen=True)
 class Asking:
     """An AI service has been sent a question."""
 
@@ -160,9 +165,39 @@ class LookedUp:
     pages: tuple[tuple[str, str], ...]
 
 
+class Outcome(StrEnum):
+    """What has become of something that was to be done."""
+
+    DONE = "done"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True)
+class ErrandOver:
+    """An expert is through with a request, or has given up."""
+
+    asked: str
+    # What sort of request it was, as the router calls them
+    job: str
+    # Who has worked on it
+    who: str
+    seconds: float
+    outcome: Outcome
+    answer: str
+    pages: tuple[tuple[str, str], ...] = ()
+
+
 @dataclass(frozen=True)
 class Problem:
     """Something the user should know and can do something about."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Aside:
+    """Something the user may want to know. It is only shown."""
 
     text: str
 
@@ -180,10 +215,13 @@ type Event = (
     | IpadsConnected
     | Panel
     | Recorded
+    | Remembered
     | Asking
     | Opinion
     | LookedUp
+    | ErrandOver
     | Problem
+    | Aside
 )
 
 

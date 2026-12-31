@@ -16,8 +16,9 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from ..core import instant
+from ..core.events import Outcome
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
-from .record import Entry, Outcome, Record
+from .record import Entry, Record
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +141,8 @@ class Gateway:
             raise
         finally:
             if not deed.looks or deed.sends:
+                if deed.hushed:
+                    wish = said = ""
                 number = self.record.add(deed.what, deed.sort, wish, agreed, outcome, said)
                 self._remember(number, done)
                 self._noted()

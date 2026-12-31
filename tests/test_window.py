@@ -4,6 +4,7 @@ import asyncio
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -74,13 +75,13 @@ def test_a_conversation(desk: Desk, ollama: StubServer, open_window: Open) -> No
 def test_nothing_goes_wrong_before_jarvis_is_ready(
     desk: Desk, ollama: StubServer, open_window: Open, caplog: pytest.LogCaptureFixture
 ) -> None:
-    version = ollama.routes["GET /api/version"]
+    version, is_time = ollama.routes["GET /api/version"], threading.Event()
 
-    def slowly(query: Any) -> Any:
-        time.sleep(0.3)
+    def later(query: Any) -> Any:
+        is_time.wait(20)
         return version(query)
 
-    ollama.routes["GET /api/version"] = slowly
+    ollama.routes["GET /api/version"] = later
     window = open_window()
     assert not window._who.isEnabled()
     window._side.quiet.emit()
@@ -90,6 +91,7 @@ def test_nothing_goes_wrong_before_jarvis_is_ready(
     desk.wait(dialog._tried.text)
     assert dialog._tried.text() == "いまは声を出せません。"
     assert not window._side._ready
+    is_time.set()
     dialog.reject()
     desk.wait(is_ready(window))
     assert window._who.isEnabled()

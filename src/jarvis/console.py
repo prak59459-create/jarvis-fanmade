@@ -10,6 +10,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 
 from . import commands
 from .core.events import (
+    Aside,
     Asking,
     Event,
     EventBus,
@@ -91,6 +92,8 @@ class Console:
             case LookedUp(pages=pages):
                 for title, url in pages[:_MOST_PAGES]:
                     self._print((_NOTE, f"        出典: {title}  {url}"))
+            case Aside(text=text):
+                self._print((_NOTE, f"        {text}"))
             case Problem(text=text):
                 self._print((_PROBLEM, f"[!] {text}"))
             case MicrophoneTurned(mode=mode):
