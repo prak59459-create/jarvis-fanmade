@@ -362,6 +362,8 @@ def test_the_setup(
     assert config.load() == chosen
     assert "1/1  AI のモデル" in report(window)
     assert "「準備を始める」で直す" in report(window)
+    # The last line is there a moment before the work is over.
+    desk.wait(lambda: page._install.isVisible())
     assert not page.changed
 
     # An Ollama that is there already does not move.

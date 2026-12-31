@@ -54,7 +54,9 @@ final class DisplayTests: XCTestCase {
     @MainActor func testThePictures() async throws {
         let app = connected()
         ask(app, "今日の東京の天気を教えて")
-        XCTAssert(app.links["東京の天気"].firstMatch.waitForExistence(timeout: 10))
+        // Whether a link counts as a link or as a button depends on the version of iPadOS.
+        let page = app.descendants(matching: .any)["東京の天気"].firstMatch
+        XCTAssert(page.waitForExistence(timeout: 10))
         ask(app, "富士山の高さを教えて")
         XCTAssert(app.staticTexts["静岡県と山梨県にまたがっています。"].firstMatch.waitForExistence(timeout: 10))
         ask(app, "PythonでCSVを読み込むコードを書いて")
