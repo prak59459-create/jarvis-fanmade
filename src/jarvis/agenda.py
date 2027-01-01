@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from . import days
 from .core.hands import Deed, Done, Tool
 
 # What the iPad has told longer ago than this may no longer be true.
@@ -20,8 +21,6 @@ _LONGEST_TITLE = 60
 # So many are read aloud. The rest is only counted.
 _MOST_SAID = 5
 _MOST_LISTED = 60
-
-_WEEKDAYS = "月火水木金土日"
 
 
 @dataclass(frozen=True)
@@ -127,7 +126,7 @@ class Agenda:
         if not found:
             return f"{first} から {last} までの予定はありません。"
         lines = [
-            f"{_day(one.begins.date(), None)} "
+            f"{days.called(one.begins.date(), None)} "
             + ("終日" if one.whole_day else f"{one.begins:%H:%M}〜{one.ends:%H:%M}")
             + f" {one.title}"
             + (f"（{one.place}）" if one.place else "")
@@ -140,24 +139,8 @@ class Agenda:
 
 # What is asked
 
-_NUMBERS = {letter: value for value, letter in enumerate("〇一二三四五六七八九")}
-_DAY_WORDS = {
-    "今日": 0,
-    "きょう": 0,
-    "本日": 0,
-    "明日": 1,
-    "あした": 1,
-    "あす": 1,
-    "明後日": 2,
-    "あさって": 2,
-    "明々後日": 3,
-    "しあさって": 3,
-}
-_N = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
 _WHEN = (
-    rf"(?P<date>(?:(?P<month>{_N})月|(?P<next_month>来月)の?|今月の?)?(?P<day>{_N})日)(?:\((?:[月火水木金土日])\))?"
-    rf"|(?P<word>{'|'.join(sorted(_DAY_WORDS, key=len, reverse=True))})"
-    r"|(?P<after>今週|来週|再来週|次|今度)?の?(?P<weekday>[月火水木金土日])曜日?"
+    rf"{days.DATE}|{days.WORD}|{days.WEEKDAY}"
     r"|(?P<weekend>(?:今度の|次の|今週の?|来週の?)?(?:週末|土日))"
     r"|(?P<week>今週|来週|再来週)(?:中)?"
     r"|(?P<month_only>今月|来月)(?:中)?"
@@ -224,12 +207,12 @@ class _Question:
         many_days = self.first != self.last
         if len(found) == 1:
             return f"{when}の予定は、{self._told(found[0], day=many_days)}です。{_where(found[0])}"
-        days: dict[date, list[str]] = {}
+        of_days: dict[date, list[str]] = {}
         for one in found[:_MOST_SAID]:
-            days.setdefault(max(one.begins.date(), self.first), []).append(self._told(one, day=False))
+            of_days.setdefault(max(one.begins.date(), self.first), []).append(self._told(one, day=False))
         said = [
-            f"{f'{_day(day, self.now.date())}は、' if many_days else ''}{'、'.join(told)}です。"
-            for day, told in days.items()
+            f"{f'{days.called(day, self.now.date())}は、' if many_days else ''}{'、'.join(told)}です。"
+            for day, told in of_days.items()
         ]
         left = len(found) - _MOST_SAID
         more = f"ほかに{left}件あります。" if left > 0 else ""
@@ -246,12 +229,12 @@ class _Question:
     def _told(self, one: Appointment, *, day: bool) -> str:
         begins, ends, today = one.begins.date(), one.last_day, self.now.date()
         if (one.whole_day or begins < self.first) and ends > self.first and begins != ends:
-            since = f"{_day(begins, today)}から" if day and begins > today else ""
-            return f"{since}{_day(ends, today)}まで{one.title}"
-        when = _day(begins, today) if day else ""
+            since = f"{days.called(begins, today)}から" if day and begins > today else ""
+            return f"{since}{days.called(ends, today)}まで{one.title}"
+        when = days.called(begins, today) if day else ""
         if one.whole_day or begins < self.first:
             return f"{f'{when}に' if when else ''}{one.title}"
-        return f"{f'{when}の' if when else ''}{_clock(one.begins)}から{one.title}"
+        return f"{f'{when}の' if when else ''}{days.clock(one.begins)}から{one.title}"
 
 
 _PARTS = {
@@ -285,73 +268,26 @@ def _read(text: str, now: datetime) -> _Question | None:
         if said["next"] in ("このあと", "この後", "これから"):
             return question(today, today, "このあと")
         return _Question(today, today, "", now, next=True)
-    if word := said["word"]:
-        day = today + timedelta(days=_DAY_WORDS[word])
-        return question(day, day, {"きょう": "今日", "あした": "明日", "あす": "明日"}.get(word, word))
+    if said["word"] or said["weekday"] or said["day"]:
+        if (day := days.named(said, today)) is None:
+            return None
+        word = said["word"] or ""
+        spoken = {"きょう": "今日", "あした": "明日", "あす": "明日"}.get(word, word)
+        return question(day, day, spoken or days.called(day, today))
     monday = today - timedelta(days=today.weekday())
-    if weekday := said["weekday"]:
-        day = monday + timedelta(days=_WEEKDAYS.index(weekday) + 7 * _WEEKS.get(said["after"] or "", 0))
-        if day < today and (said["after"] or "") not in _WEEKS:
-            day += timedelta(days=7)
-        return question(day, day, _day(day, today))
     if weekend := said["weekend"]:
         begin = monday + timedelta(days=12 if "来週" in weekend else 5)
         return question(
             max(begin, today), begin + timedelta(days=1), "来週末" if "来週" in weekend else "週末"
         )
     if week := said["week"]:
-        begin = monday + timedelta(days=7 * _WEEKS[week])
+        begin = monday + timedelta(days=7 * days.WEEKS[week])
         return question(max(begin, today), begin + timedelta(days=6), week)
     if month := said["month_only"]:
-        begin = today if month == "今月" else _next_month(today)
-        return question(begin, _next_month(begin) - timedelta(days=1), month)
-    if said["date"]:
-        day_or_none = _date(said, today)
-        return question(day_or_none, day_or_none, _day(day_or_none, today)) if day_or_none else None
+        begin = today if month == "今月" else days.next_month(today)
+        return question(begin, days.next_month(begin) - timedelta(days=1), month)
     # 「予定は？」 means today.
     return question(today, today, "今日")
-
-
-_WEEKS = {"今週": 0, "来週": 1, "再来週": 2}
-
-
-def _date(said: Mapping[str, str | None], today: date) -> date | None:
-    day = _number(said["day"] or "")
-    try:
-        if said["month"]:
-            found = date(today.year, _number(said["month"]), day)
-            return found if found >= today - timedelta(days=60) else found.replace(year=today.year + 1)
-        if said["next_month"]:
-            return _next_month(today).replace(day=day)
-        found = today.replace(day=day)
-        return found if found >= today else _next_month(today).replace(day=day)
-    except ValueError:
-        return None
-
-
-def _number(text: str) -> int:
-    """「十二」 or 「12」"""
-    if text.isdecimal():
-        return int(text)
-    tens, ten, ones = text.rpartition("十")
-    return (_NUMBERS.get(tens, 1) if ten else 0) * 10 + (_NUMBERS.get(ones, 0) if ones else 0)
-
-
-def _next_month(day: date) -> date:
-    return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
-
-
-def _day(day: date, today: date | None) -> str:
-    """The day as it is said: 「明日」, 「金曜日」, 「1月15日 金曜日」."""
-    ahead = (day - today).days if today else -1
-    if 0 <= ahead <= 2:
-        return ("今日", "明日", "明後日")[ahead]
-    weekday = f"{_WEEKDAYS[day.weekday()]}曜日"
-    return weekday if 0 <= ahead < 7 else f"{day.month}月{day.day}日{'' if today else ' '}{weekday}"
-
-
-def _clock(at: datetime) -> str:
-    return f"{at.hour}時{f'{at.minute}分' if at.minute else ''}"
 
 
 def _where(one: Appointment) -> str:

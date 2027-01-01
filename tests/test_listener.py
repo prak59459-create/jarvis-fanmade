@@ -66,6 +66,7 @@ class Ear:
         self.held_while_answering: list[int] = []
         self.claps = 0
         self.busy = False
+        self.expected: tuple[str, ...] = ()
         self.opened = 0
         self.listener = Listener(
             Endpointer(lambda block: bool(block[0]), end_silence=0.6),
@@ -78,6 +79,7 @@ class Ear:
             on_mode=self.modes.append,
             busy=lambda: self.busy,
             idle_after=idle_after,
+            expects=lambda text: text in self.expected,
         )
         self.listener.mode = mode
 
@@ -391,6 +393,22 @@ async def test_stopping_jarvis_takes_no_name() -> None:
     ear.stt.texts = ["ストップ"]
     await ear.hear((0.8, 1), (1, 0))
     assert ear.heard == ["ストップ"]
+
+
+async def test_what_jarvis_waits_for_takes_no_name() -> None:
+    ear = Ear(Mode.STANDBY)
+    ear.expected = ("あと5分",)
+    ear.stt.texts = ["今日は寒いね", "あと5分"]
+    await ear.hear((1, 1), (1, 0), (1, 1), (1, 0))
+    assert ear.heard == ["あと5分"]
+    assert ear.listener.mode is Mode.OPEN
+    # But not if JARVIS has said it itself.
+    ear = Ear(Mode.STANDBY)
+    ear.expected = ("はい",)
+    ear.room.audible, ear.room.saying = True, "はい、何でしょうか。"
+    ear.stt.texts = ["はい"]
+    await ear.hear((1, 1, 1), (1, 0))
+    assert ear.heard == []
 
 
 async def test_two_claps() -> None:

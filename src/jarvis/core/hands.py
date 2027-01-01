@@ -55,6 +55,8 @@ class Deed:
     sends: Sequence[str] = ()
     # Only that it was done may be written down anywhere, and not the words.
     hushed: bool = False
+    # What is said about it has to be heard in any case: something is about to happen.
+    warns: bool = False
 
 
 @dataclass(frozen=True)

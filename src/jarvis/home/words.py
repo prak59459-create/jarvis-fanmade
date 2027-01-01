@@ -1179,6 +1179,8 @@ def is_so(thing: Thing, act: Act) -> bool | None:
         return opened if act in (Act.OPEN, Act.ON, Act.UNLOCK) else not opened
     match act:
         case Act.ON:
+            if domain == "person":
+                return state == "home"
             if domain in ("climate", "media_player", "water_heater"):
                 return state not in ("off", "standby")
             return state in ("open", "opening") if domain == "valve" else state in _IS_ON

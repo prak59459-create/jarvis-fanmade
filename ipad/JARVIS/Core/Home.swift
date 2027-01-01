@@ -133,6 +133,7 @@ extension Home.Thing {
         case "vacuum": "robotic.vacuum"
         case "valve": "spigot"
         case "alarm": "shield"
+        case "person": open ? "person.fill" : "person"
         case "motion": "figure.walk.motion"
         case "leak": "drop.triangle"
         case "smoke": "smoke"

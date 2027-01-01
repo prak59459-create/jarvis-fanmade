@@ -143,6 +143,16 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class LaterConfig:
+    """Timers, alarms, and what is to be done later."""
+
+    # Whether the computer is woken from sleep for them
+    wake: bool = True
+    # How loud the computer is at least while a timer or an alarm rings, in percent. 0: as loud as it is anyway
+    volume: int = 40
+
+
+@dataclass(frozen=True)
 class WeatherConfig:
     # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
     place: str = ""
@@ -182,6 +192,7 @@ class Config:
     pc: PcConfig = field(default_factory=PcConfig)
     allow: AllowConfig = field(default_factory=AllowConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    later: LaterConfig = field(default_factory=LaterConfig)
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -377,6 +388,7 @@ def _check(config: Config) -> None:
         ("mic.clap_level", config.mic.clap_level, -60, -3),
         ("ipad.port", config.ipad.port, 1024, 65535),
         ("memory.days", config.memory.days, 1, 36500),
+        ("later.volume", config.later.volume, 0, 100),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:

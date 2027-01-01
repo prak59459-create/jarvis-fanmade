@@ -115,6 +115,16 @@ class WaitsForYes:
 
 
 @dataclass(frozen=True)
+class Rings:
+    """JARVIS calls the user: for a "timer", an "alarm" or a "note". Without any of these it has stopped."""
+
+    tone: str = ""
+    text: str = ""
+    # Who wants to hear of it again later usually wants that after so many seconds.
+    later: float = 0.0
+
+
+@dataclass(frozen=True)
 class IpadsConnected:
     """How many iPads show all this from now on."""
 
@@ -212,6 +222,7 @@ type Event = (
     | UserSaid
     | JarvisSaid
     | WaitsForYes
+    | Rings
     | IpadsConnected
     | Panel
     | Recorded

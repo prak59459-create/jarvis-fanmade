@@ -38,6 +38,7 @@ class Kind(StrEnum):
     SCENE = "シーン"
     BUTTON = "ボタン"
     # These only tell something.
+    PERSON = "人"
     MOTION = "人の動き"
     LEAK = "水漏れ"
     SMOKE = "煙"
@@ -172,6 +173,7 @@ _DOMAINS = {
     "script": Kind.SCENE,
     "button": Kind.BUTTON,
     "input_button": Kind.BUTTON,
+    "person": Kind.PERSON,
 }
 # A plug or a button can be all sorts of things; often its name tells which.
 _NAMED = (

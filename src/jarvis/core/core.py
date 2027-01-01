@@ -15,9 +15,11 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from . import instant, prompts, router
+from .calls import Bell, Calls, Tone
 from .cloud import PROVIDERS, plainly
 from .conversation import Conversation, Turn
 from .events import (
+    Aside,
     Asking,
     Errand,
     ErrandOver,
@@ -64,6 +66,8 @@ _LONGEST_WISH = 400
 _QUESTION_LIMIT = 60.0
 # What is done within this time needs no announcement: the user hears at once that it is done.
 _AT_ONCE = 1.5
+# So often it is looked whether another question can be asked.
+_ONE_BY_ONE = 0.5
 
 
 class Consent(StrEnum):
@@ -85,8 +89,14 @@ class Speech(Protocol):
 class Mouth(Protocol):
     """Reads replies aloud."""
 
-    def open(self, *, urgent: bool, on_start: Callable[[], None]) -> Speech:
-        """Starts a reply. An urgent one goes ahead of those that are still waiting."""
+    def open(self, *, urgent: bool, on_start: Callable[[], None], tone: Tone | None = None) -> Speech:
+        """Starts a reply. An urgent one goes ahead of those that are still waiting.
+
+        `tone`: it begins with this sound, because nobody expects it.
+        """
+
+    def ring(self, tone: Tone, text: Callable[[], str]) -> Bell:
+        """Rings and says what for, until that is stopped."""
 
     @property
     def talking(self) -> bool:
@@ -111,6 +121,8 @@ class _Question:
     no: Callable[[], Awaitable[None]]
     # The user has said something else instead, or nothing for a long time.
     dropped: Callable[[], None] = lambda: None
+    # They have said nothing at all.
+    ignored: Callable[[], None] = lambda: None
     # It is about sending something out.
     sends: bool = False
 
@@ -146,6 +158,7 @@ class Core:
         self._bus = bus
         self._progress_after = progress_after
         self._on_sleep = on_sleep
+        self.calls = Calls(mouth.ring, bus)
         self._question: _Question | None = None
         self._question_expires: asyncio.TimerHandle | None = None
         self._errands: tuple[Errand, ...] = ()
@@ -174,6 +187,17 @@ class Core:
         self._listening = now
         self._refresh_state()
 
+    @property
+    def asks(self) -> bool:
+        """Whether JARVIS waits for a yes or a no."""
+        return self._question is not None
+
+    def expects(self, text: str) -> bool:
+        """Whether this answers what JARVIS has called or asked the user for. Then its name is not needed."""
+        if self.calls.understands(instant.tidy(text)):
+            return True
+        return self.asks and instant.yes_or_no(text) is not None and not instant.is_murmur(text)
+
     async def handle(self, text: str, *, by_voice: bool, heard: float | None = None) -> None:
         """Answers one utterance, or gets the answer under way. `heard` is when the user stopped talking."""
         text = text.strip()
@@ -190,6 +214,11 @@ class Core:
                     self._tell_failure(turn, error)
 
     async def _answer(self, turn: Turn) -> None:
+        if reaction := self.calls.take(instant.tidy(turn.user)):
+            self.conversation.forget(turn)
+            if reaction.said:
+                self._say(turn, reaction.said, Source.INSTANT)
+            return
         asked = self.conversation.answers_a_question(turn)
         fixed = instant.match(turn.user)
         nods = fixed is not None and fixed.action is Action.NOD
@@ -231,15 +260,21 @@ class Core:
                 self._say(turn, reply, Source.QUICK)
                 turn.finish(reply, Source.QUICK)
                 return
-        await self._delegate(turn, [self._in_context(turn, route) for route in routes], work or Work.CHAT)
+        past = self.conversation.before(turn)
+        routes = [self._in_context(turn, route, past) for route in routes]
+        await self._delegate(turn, routes, work or Work.CHAT)
 
-    def announce(self, text: str) -> None:
+    def announce(self, text: str, tone: Tone | None = None) -> None:
         """Says something that is not a reply."""
         self._bus.publish(JarvisSaid(0, text, Source.NOTICE))
-        _read(self._mouth.open(urgent=False, on_start=lambda: None), text)
+        _read(self._mouth.open(urgent=False, on_start=lambda: None, tone=tone), text)
 
     def attend(self, called: float) -> None:
         """Stops talking and asks what the user wants. `called` is when they clapped."""
+
+        if self.calls.hush():
+            # They only want it to stop.
+            return
 
         def begun() -> None:
             log.info("the claps were answered after %.0f ms", (time.perf_counter() - called) * 1000)
@@ -249,8 +284,12 @@ class Core:
         _read(self._mouth.open(urgent=True, on_start=begun), instant.CALLED)
 
     async def stop(self) -> bool:
-        """Falls silent and drops all work; False if there was nothing to stop."""
-        speaking = self._mouth.interrupt()
+        """Falls silent and drops all work; False if there was nothing to stop. If it rings, only that ends."""
+        called = self.calls.now is not None
+        if self.calls.hush():
+            # That is what is to stop, and not the work.
+            return True
+        speaking = self._mouth.interrupt() or called
         self._mouth.stop()
         self._drop_question()
         return await self.tasks.cancel_all() > 0 or speaking
@@ -316,14 +355,13 @@ class Core:
             return "クラウドの AI は使わない設定になっています。設定の「クラウド」で変えられます。"
         return self._pool.missing(who)
 
-    def _in_context(self, turn: Turn, route: Route) -> Route:
+    def _in_context(self, turn: Turn, route: Route, past: list[Turn]) -> Route:
         """「ジェミニに聞いて」 and 「調べて」 mean the last question; what follows a search is about its result."""
-        past = self.conversation.before(turn)
         # Only the expert here gets to use the hands.
         may_do = route.ask in ((), (HERE,)) and bool(self.hands.tools())
         if route.job is Job.DO and not may_do:
             route = replace(route, job=Job.TALK)
-        elif may_do and self._goes_on(turn, route):
+        elif may_do and past and self._goes_on(turn, route, past[-1]):
             return replace(route, job=Job.DO, after=past[-1].by_hand)
         elif may_do and self.hands.concerns(route.text):
             return replace(route, job=Job.DO)
@@ -347,11 +385,10 @@ class Core:
                 return replace(route, job=Job.SEARCH)
         return route
 
-    def _goes_on(self, turn: Turn, route: Route) -> bool:
+    def _goes_on(self, turn: Turn, route: Route, before: Turn) -> bool:
         """「もう一つ足して」 after something that took the hands takes them as well, and so does the answer
         to what JARVIS wants to know about it."""
-        past = self.conversation.before(turn)
-        if not past or not past[-1].by_hand or route.job not in (Job.TALK, Job.DO):
+        if not before.by_hand or route.job not in (Job.TALK, Job.DO):
             return False
         return router.goes_on(route.text) or self.conversation.answers_a_question(turn)
 
@@ -415,12 +452,15 @@ class Core:
             or self.consent is Consent.GIVEN
         )
 
-    def _ask_to_send(self, turn: Turn, route: Route, who: Expert) -> None:
+    async def _ask_to_send(self, turn: Turn, route: Route, who: Expert, *, late: bool) -> None:
         async def yes() -> None:
             await self._delegate(turn, [replace(route, ask=(who.id,))], Work.OTHER, agreed=True)
 
-        self._say(turn, instant.may_i_ask(who.spoken), Source.NOTICE)
-        self._wait_for(_Question(turn, yes, self._leaves(turn, instant.NOT_SENT), sends=True))
+        await self._until_nothing_is_asked()
+        question = f"{_about(turn) if late else ''}{instant.may_i_ask(who.spoken)}"
+        self._say(turn, question, Source.NOTICE, Tone.NOTE if late else None)
+        no = self._leaves(turn, instant.NOT_SENT)
+        self._wait_for(_Question(turn, yes, no, ignored=self._gives_up(turn, late), sends=True))
 
     def _leaves(self, turn: Turn, text: str) -> Callable[[], Awaitable[None]]:
         """What a no comes to: something is said, and that is all."""
@@ -435,8 +475,14 @@ class Core:
         """The next yes or no is about this."""
         self._drop_question()
         later = asyncio.get_running_loop().call_later
-        self._question, self._question_expires = question, later(_QUESTION_LIMIT, self._drop_question)
+        self._question, self._question_expires = question, later(_QUESTION_LIMIT, self._wait_no_longer)
         self._bus.publish(WaitsForYes(True))
+
+    def _wait_no_longer(self) -> None:
+        question = self._question
+        self._drop_question()
+        if question:
+            question.ignored()
 
     def _drop_question(self) -> None:
         """Nobody is going to answer it any more."""
@@ -515,9 +561,7 @@ class Core:
             try:
                 done = await self.hands.perform(deed, wish=turn.user, agreed=agreed)
                 self._switched = self._switched and done.undo is None
-                turn.private, turn.outside, turn.hushed = not deed.public, deed.outside, deed.hushed
-                # What everybody may know can be talked about without the hands.
-                turn.by_hand = "" if deed.public else turn.user
+                _note_what_it_was(turn, deed)
                 self._tell(turn, done.said)
             except CannotDo as why:
                 self._tell(turn, str(why))
@@ -536,14 +580,96 @@ class Core:
         except TimeoutError:
             self._say(turn, instant.starting(Work.OTHER), Source.INSTANT)
 
-    def _put(self, turn: Turn, deed: Deed) -> None:
-        """The question whether to do it, with what there is to see about it."""
-        self._say(turn, deed.question or f"「{deed.what}」をしてもよろしいですか。", Source.NOTICE)
+    # What was to be done later
+
+    async def carry_out(self, wish: str, *, agreed: str = "", because: str = instant.ITS_TIME) -> None:
+        """Does what the user has wanted for now some time ago.
+
+        `agreed`: they have said yes to what is called so. `because`: why now, for whoever has forgotten it.
+        """
+        turn = self.conversation.add(wish)
+        try:
+            deed = self.hands.grasp(wish)
+            if deed and deed.leave is Leave.REFUSED:
+                raise CannotDo(instant.NOT_ALLOWED)
+        except CannotDo as why:
+            self._tell(turn, instant.not_done(wish, str(why)), Tone.NOTE)
+            return
+        if deed is None:
+            self._set_to_work(turn)
+        elif deed.leave is not Leave.ASK or deed.what == agreed:
+            self._do_in_time(turn, deed, because)
+        else:
+            await self._ask_in_time(turn, deed, because)
+
+    def _set_to_work(self, turn: Turn) -> None:
+        routes = router.split(turn.user)
+        turn.user = routes[0].text or turn.user
+        turns = [turn, *(self.conversation.add(route.text) for route in routes[1:])]
+        for each, route in zip(turns, routes, strict=True):
+            job = _Job(self, each, self._in_context(each, route, []), False, late=True)
+            job.acknowledged.set()
+            self.tasks.submit(job.route.text, job.work)
+
+    async def _ask_in_time(self, turn: Turn, deed: Deed, because: str) -> None:
+        await self._until_nothing_is_asked()
+        self._put(turn, deed, because)
+        no = self._leaves(turn, instant.LEFT_ALONE)
+        ignored = self._gives_up(turn, True, deed.what)
+        self._wait_for(_Question(turn, lambda: self._do(turn, deed, True), no, ignored=ignored))
+
+    async def _until_nothing_is_asked(self) -> None:
+        """One question after the other: a yes to one must not be taken for a yes to another."""
+        while self._question:
+            await asyncio.sleep(_ONE_BY_ONE)
+
+    def _gives_up(self, turn: Turn, late: bool, what: str = "") -> Callable[[], None]:
+        """What happens if nobody was there to say yes. Who has just asked for it knows that they said nothing."""
+
+        def ignored() -> None:
+            if late:
+                self._tell(turn, instant.not_done(what or turn.user, instant.NO_ANSWER), Tone.NOTE)
+
+        return ignored
+
+    def _do_in_time(self, turn: Turn, deed: Deed, because: str) -> None:
+        """Does it in the background. What can be seen where it was done is not said: somebody may be asleep."""
+
+        async def work(task: Task) -> None:
+            task.began()
+            task.acts(not deed.looks)
+            try:
+                done = await self.hands.perform(deed, wish=turn.user, agreed=deed.leave is Leave.ASK)
+            except CannotDo as why:
+                self._tell(turn, instant.not_done(deed.what, str(why)), Tone.NOTE)
+            except Exception as error:
+                log.exception("%s: failed", deed.what)
+                self._bus.publish(Problem(f"「{deed.what}」に失敗しました: {error}"))
+                self._tell(turn, instant.not_done(deed.what), Tone.NOTE)
+                raise WorkFailed from error
+            else:
+                if deed.looks or deed.warns:
+                    _note_what_it_was(turn, deed)
+                    self._tell(turn, done.said, Tone.NOTE)
+                else:
+                    self.conversation.forget(turn)
+                    self._bus.publish(Aside(f"{because}{done.said}"))
+
+        self.tasks.submit(deed.what, work)
+
+    def _put(self, turn: Turn, deed: Deed, because: str = "") -> None:
+        """The question whether to do it, with what there is to see about it.
+
+        `because`: what it comes from, if the user is not thinking of it just now.
+        """
+        question = deed.question or f"「{deed.what}」をしてもよろしいですか。"
+        self._say(turn, f"{because}{question}", Source.NOTICE, Tone.NOTE if because else None)
         for line in deed.details.splitlines():
             self._bus.publish(JarvisSaid(turn.id, line, Source.NOTICE, first=False, code=True))
 
-    async def may_i(self, turn: Turn, deed: Deed) -> bool:
+    async def may_i(self, turn: Turn, deed: Deed, because: str = "") -> bool:
         """Asks the user whether to do it, and waits for the answer."""
+        await self._until_nothing_is_asked()
         answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
 
         def settle(yes: bool) -> None:
@@ -556,16 +682,16 @@ class Core:
         async def no() -> None:
             settle(False)
 
-        self._put(turn, deed)
+        self._put(turn, deed, because)
         self._wait_for(_Question(turn, yes, no, lambda: settle(False)))
         return await answer
 
-    def _tell(self, turn: Turn, text: str) -> None:
+    def _tell(self, turn: Turn, text: str, tone: Tone | None = None) -> None:
         """What came of a deed is the reply."""
-        self._say(turn, text, Source.HANDS)
+        self._say(turn, text, Source.HANDS, tone)
         turn.finish(text, Source.HANDS)
 
-    def _tell_failure(self, turn: Turn, error: Exception) -> None:
+    def _tell_failure(self, turn: Turn, error: Exception, *, late: bool = False) -> None:
         expected = isinstance(error, ModelError)
         log.warning("turn %d: %s: %s", turn.id, type(error).__name__, error, exc_info=not expected)
         problem = f"答えを作れませんでした: {error}（詳しくは data/logs/jarvis.log）"
@@ -592,11 +718,16 @@ class Core:
                 said = instant.EXPERT_FAILED
         if problem:
             self._bus.publish(Problem(problem))
-        self._say(turn, said, Source.NOTICE)
+        if late:
+            # Nobody is thinking of it just now.
+            self._say(turn, instant.not_done(turn.user, said), Source.NOTICE, Tone.NOTE)
+        else:
+            self._say(turn, said, Source.NOTICE)
 
-    def _say(self, turn: Turn, text: str, source: Source) -> None:
+    def _say(self, turn: Turn, text: str, source: Source, tone: Tone | None = None) -> None:
         self._bus.publish(JarvisSaid(turn.id, text, source))
-        _read(self._mouth.open(urgent=True, on_start=lambda: _note(turn, "first reply")), text)
+        speech = self._mouth.open(urgent=True, on_start=lambda: _note(turn, "first reply"), tone=tone)
+        _read(speech, text)
 
     def _refresh_state(self) -> None:
         errands = tuple(Errand(t.id, t.title, _doing(t), t.who, t.created) for t in self.tasks.active)
@@ -636,7 +767,16 @@ class NobodyOutside(ModelError):
 class _Job:
     """One question on its way through the experts."""
 
-    def __init__(self, core: Core, turn: Turn, route: Route, agreed: bool, *, one_of_many: bool) -> None:
+    def __init__(
+        self,
+        core: Core,
+        turn: Turn,
+        route: Route,
+        agreed: bool,
+        *,
+        one_of_many: bool = False,
+        late: bool = False,
+    ) -> None:
         self.turn = turn
         self.route = route
         # Who has it now.
@@ -646,7 +786,9 @@ class _Job:
         self._core = core
         # The expert here could not answer, and the user has agreed to ask somebody outside.
         self._agreed = agreed
-        self._answer = _Answer(core, turn, one_of_many=one_of_many)
+        # It was wanted some time ago, and nobody waits for it just now.
+        self.late = late
+        self._answer = _Answer(core, turn, one_of_many=one_of_many or late, tone=Tone.NOTE if late else None)
         self._failures: dict[str, ModelError] = {}
         self._waited = False
         # Who has been shown to have the question.
@@ -665,7 +807,7 @@ class _Job:
         except Exception as error:
             outcome = Outcome.FAILED
             await self._after_the_first_reply(task)
-            self._core._tell_failure(self.turn, error)
+            self._core._tell_failure(self.turn, error, late=self.late)
             raise WorkFailed from error
         finally:
             notice.cancel()
@@ -693,7 +835,7 @@ class _Job:
             expert, left = left[0], left[1:]
             if expert.id != HERE and not core._may_go_out(self.route, expert):
                 await self._after_the_first_reply(task)
-                core._ask_to_send(self.turn, self.route, expert)
+                await core._ask_to_send(self.turn, self.route, expert, late=self.late)
                 return
             if self._failures and not self._is_wanted(expert) and expert.id != told and task.began_already:
                 # The user has chosen somebody else and should know who answers.
@@ -784,7 +926,8 @@ class _Job:
 
     async def _assignment(self, expert: Expert, task: Task, replaceable: bool = False) -> Assignment:
         core, route = self._core, self.route
-        past = core.conversation.before(self.turn)
+        # What was wanted hours ago has nothing to do with what is being talked about now.
+        past = [] if self.late else core.conversation.before(self.turn)
         if expert.id != HERE:
             past = [turn for turn in past if not turn.private]
             if route.job is Job.SEARCH:
@@ -903,7 +1046,7 @@ class _Job:
     async def _say_still_working(self, task: Task) -> None:
         await asyncio.sleep(self._core._progress_after)
         # Nor when it is the user who takes long.
-        if not task.producing and not task.over and not self._core._question:
+        if not task.producing and not task.over and not self._core._question and not self.late:
             self._core._say(self.turn, instant.STILL_WORKING, Source.INSTANT)
 
 
@@ -959,7 +1102,7 @@ class _Reach:
         harmless = deed.looks and self._may_go_out(deed.sends, by)
         if deed.leave is Leave.ASK or (self._wary and not harmless):
             await self._job._after_the_first_reply(self._task)
-            if not (agreed := await core.may_i(turn, deed)):
+            if not (agreed := await core.may_i(turn, deed, _about(turn) if self._job.late else "")):
                 self.acted = True
                 return "していません。持ち主が「はい」と答えませんでした。"
         self._task.acts(not deed.looks)
@@ -1006,12 +1149,13 @@ async def _whole(pieces: AsyncGenerator[str]) -> str:
 class _Answer:
     """An answer on its way to the user, sentence by sentence."""
 
-    def __init__(self, core: Core, turn: Turn, *, one_of_many: bool) -> None:
+    def __init__(self, core: Core, turn: Turn, *, one_of_many: bool, tone: Tone | None = None) -> None:
         self.told = False
         self.pages: tuple[tuple[str, str], ...] = ()
         self._core = core
         self._turn = turn
         self._one_of_many = one_of_many
+        self._tone = tone
         self._by = ""
         self._splitter = SentenceSplitter()
         self._speech: Speech | None = None
@@ -1051,7 +1195,9 @@ class _Answer:
     def _tell(self, segment: Segment) -> None:
         core, turn = self._core, self._turn
         if self._speech is None:
-            self._speech = core._mouth.open(urgent=False, on_start=lambda: _note(turn, "answer"))
+            self._speech = core._mouth.open(
+                urgent=False, on_start=lambda: _note(turn, "answer"), tone=self._tone
+            )
             if self._one_of_many or core.conversation.latest is not turn:
                 self._tell_which()
         core._bus.publish(
@@ -1074,12 +1220,24 @@ class _Answer:
 
     def _tell_which(self) -> None:
         """The conversation has moved on, so say what this is the answer to."""
-        asked = instant.tidy(self._turn.user).rstrip("。、.,?？!！")
-        which = f"「{asked}」の件です。" if len(asked) <= 20 else "先ほどのご質問の件です。"
+        which = _about(self._turn)
         self._core._bus.publish(JarvisSaid(self._turn.id, which, Source.EXPERT, by=self._by))
         self.told = True
         assert self._speech
         self._speech.feed(which)
+
+
+def _about(turn: Turn) -> str:
+    """What something is about that comes when the user is thinking of something else."""
+    asked = instant.tidy(turn.user).rstrip("。、.,?？!！")
+    return f"「{asked}」の件です。" if len(asked) <= 20 else "先ほどのご質問の件です。"
+
+
+def _note_what_it_was(turn: Turn, deed: Deed) -> None:
+    """What the turn has come to be by this deed."""
+    turn.private, turn.outside, turn.hushed = not deed.public, deed.outside, deed.hushed
+    # What everybody may know can be talked about without the hands.
+    turn.by_hand = "" if deed.public else turn.user
 
 
 def _read(speech: Speech, text: str) -> None:

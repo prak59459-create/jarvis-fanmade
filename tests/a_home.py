@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
@@ -107,26 +107,42 @@ THINGS: dict[str, tuple[str | None, str, str, dict[str, Any]]] = {
 }
 
 
-def told(**states: str) -> dict[str, dict[str, Any]]:
+# People, and what notices something. Not every home has these.
+NOTICES: dict[str, tuple[str | None, str, str, dict[str, Any]]] = {
+    "person.taro": (None, "太郎", "not_home", {}),
+    "person.hanako": (None, "花子", "not_home", {}),
+    "binary_sensor.motion": ("entrance", "人感センサー", "off", {"device_class": "motion"}),
+    "binary_sensor.desk": ("study", "デスク 人感", "on", {"device_class": "motion"}),
+    "binary_sensor.leak": ("kitchen", "水漏れセンサー", "off", {"device_class": "moisture"}),
+    "sensor.washer": (
+        None,
+        "洗濯機 消費電力",
+        "320",
+        {"device_class": "power", "unit_of_measurement": "W"},
+    ),
+}
+
+
+def told(things: Mapping[str, Any] = THINGS, /, **states: str) -> dict[str, dict[str, Any]]:
     """What Home Assistant tells about the states; `states`: what is different, with `__` for the dot."""
     said = {
         id: {"entity_id": id, "state": state, "attributes": {"friendly_name": name, **about}}
-        for id, (_, name, state, about) in THINGS.items()
+        for id, (_, name, state, about) in things.items()
     }
     for id, state in states.items():
         said[id.replace("__", ".")]["state"] = state
     return said
 
 
-def entities() -> list[dict[str, Any]]:
+def entities(things: Mapping[str, Any] = THINGS, /) -> list[dict[str, Any]]:
     return [
         {"entity_id": id, "area_id": area, "device_id": None, "aliases": [], "name": None}
-        for id, (area, *_) in THINGS.items()
+        for id, (area, *_) in things.items()
     ]
 
 
-def home(**states: str) -> House:
-    return build(AREAS, [], entities(), told(**states), THINGS)
+def home(things: Mapping[str, Any] = THINGS, /, **states: str) -> House:
+    return build(AREAS, [], entities(things), told(things, **states), things)
 
 
 class HomeAssistant:

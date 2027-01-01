@@ -11,6 +11,7 @@ from conftest import Cloud, StubServer, events
 
 from jarvis.config import home
 from jarvis.core import core, instant
+from jarvis.core.calls import Tone
 from jarvis.core.cloud import GEMINI, GROQ, LimitReached, Provider
 from jarvis.core.core import Consent, Core
 from jarvis.core.events import (
@@ -93,18 +94,34 @@ class Model:
                 yield step
 
 
+class Ringing:
+    def __init__(self, tone: Tone, text: str) -> None:
+        self.tone = tone
+        self.text = text
+        self.over = asyncio.Event()
+
+    def stop(self) -> None:
+        self.over.set()
+
+
 class Mouth:
     def __init__(self) -> None:
         self.replies: list[list[str]] = []
         self.speaking = False
         self.held = 0
         self.stopped = 0
+        self.bells: list[Ringing] = []
 
-    def open(self, *, urgent: bool, on_start: Callable[[], None]) -> "Mouth":
-        assert self.held or not urgent or self.replies, "the first reply is worded while nothing else is said"
-        self.replies.append([])
+    def open(self, *, urgent: bool, on_start: Callable[[], None], tone: Tone | None = None) -> "Mouth":
+        alone = self.held or not urgent or tone or self.replies
+        assert alone, "the first reply is worded while nothing else is said"
+        self.replies.append(["♪"] if tone else [])
         on_start()
         return self
+
+    def ring(self, tone: Tone, text: Callable[[], str]) -> "Ringing":
+        self.bells.append(Ringing(tone, text()))
+        return self.bells[-1]
 
     def feed(self, sentence: str) -> None:
         self.replies[-1].append(sentence)

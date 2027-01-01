@@ -26,7 +26,9 @@ from jarvis import places, system, team, weather
 from jarvis.app import App
 from jarvis.config import AllowConfig, Config, HomeConfig, IpadConfig, PcConfig, WeatherConfig, load
 from jarvis.core.cloud import GROQ, Provider
-from jarvis.core.events import Event, EventBus, JarvisSaid, Problem
+from jarvis.core.events import Aside, Event, EventBus, JarvisSaid, Problem
+from jarvis.core.hands import CannotDo
+from jarvis.home.link import Status
 from jarvis.voice.sound import Samples
 from jarvis.voice.stt import Transcript
 
@@ -580,3 +582,77 @@ async def test_what_is_told_is_known_after_a_new_start(
     lines = await converse(monkeypatch, capsys, cloud, "うちの猫の名前、何だっけ？", "覚えてることを教えて")
     assert "猫の名前はモモ" in seen[-1] and "17かける23は" in seen[-1]
     assert "JARVIS  覚えているのは、1件です。猫の名前はモモ。" in lines
+
+
+async def test_what_is_to_be_done_later(
+    ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By the clock, and by what happens at home; on the screens, and after a new start."""
+    monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
+    monkeypatch.setattr("jarvis.routines.runner._SETTLES", 0)
+    async with HomeAssistant().running() as ha:
+        settings = replace(load(), home=HomeConfig(ha.url, "リビング"))
+        app = App(settings, voice=False, screen=Silent)
+        happened: list[Event] = []
+        app._bus.subscribe(happened.append)
+
+        def panel() -> Any:
+            return app._door._board.everything()["later"]["rules"]
+
+        def said() -> list[str]:
+            return [event.text for event in happened if isinstance(event, JarvisSaid)]
+
+        async def until(true: Callable[[], object]) -> None:
+            async with asyncio.timeout(10):
+                while not true():
+                    await asyncio.sleep(0.01)
+
+        running = asyncio.create_task(app.run())
+        await until(lambda: app._home and app._home.link.status is Status.ONLINE)
+        # It is not the home that answers to 「電気をつけて」 in there.
+        app.say("玄関のドアが開いたら寝室の電気をつけて")
+        await until(lambda: panel())
+        assert ha.states["light.bed"]["state"] == "off"
+        assert (panel()[0]["kind"], panel()[0]["what"]) == ("task", "寝室の電気をつける")
+        assert (panel()[0]["when"], panel()[0]["due"]) == ("玄関のドアが開いたら", None)
+        await ha.change("binary_sensor.door", "on")
+        await until(lambda: ha.states["light.bed"]["state"] == "on")
+        await until(lambda: "玄関のドアが開きました。寝室の電気をつけました。" in asides(happened))
+        assert panel() == []
+
+        app.say("1秒タイマー")
+        await until(lambda: "1秒経ちました。" in said())
+        assert app._door._board.everything()["rings"] == {
+            "tone": "timer",
+            "text": "1秒経ちました。",
+            "later": 60,
+        }
+        app.put_off(60)
+        await until(lambda: panel())
+        assert panel()[0]["length"] == 60 and "1分後に、もう一度お知らせします。" in asides(happened)
+        assert app._door._board.everything()["rings"]["tone"] == ""
+        app.drop_rule(app.rules[0].id)
+        await until(lambda: not app.rules)
+        # Nothing rings any more, and nothing is being said.
+        assert not app.quiet()
+
+        assert (await app.plan_later("平日の7時に起こして")).startswith("平日の7時に")
+        with pytest.raises(CannotDo, match="いつ何をするのか"):
+            await app.plan_later("今日は寒いね")
+        app.pause_rule(app.rules[0].id, True)
+        assert (panel()[0]["when"], panel()[0]["active"]) == ("平日の7時", False)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+        again = App(settings, voice=False, screen=Silent)
+        running = asyncio.create_task(again.run())
+        await until(lambda: again._runner)
+        assert [rule.active for rule in again.rules] == [False]
+        again.pause_rule(again.rules[0].id, False)
+        assert again.rules[0].due and again.rules[0].due > datetime.now()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+
+def asides(happened: list[Event]) -> list[str]:
+    return [event.text for event in happened if isinstance(event, Aside)]

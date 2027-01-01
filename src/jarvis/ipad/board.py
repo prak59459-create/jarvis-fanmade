@@ -20,6 +20,7 @@ from ..core.events import (
     Panel,
     Preferred,
     Problem,
+    Rings,
     Source,
     State,
     StateChanged,
@@ -75,6 +76,7 @@ class Board:
         }
         self._experts: dict[str, Any] = {"here": "", "services": [], "first": HERE}
         self._errands: tuple[Errand, ...] = ()
+        self._rings: dict[str, Any] = asdict(Rings())
         self._entries: deque[Entry] = deque(maxlen=_MOST)
         self._count = 0
         # The replies that may still go on, and the last thing that was said to each turn.
@@ -93,6 +95,7 @@ class Board:
             "state": self._state,
             "experts": self._experts,
             "tasks": self._tasks(),
+            "rings": self._rings,
             "entries": [asdict(entry) for entry in self._entries],
             **self._panels,
         }
@@ -120,6 +123,9 @@ class Board:
             case Errands(now=errands):
                 self._errands = errands
                 return {"tasks": self._tasks()}
+            case Rings():
+                self._rings = asdict(event)
+                return {"rings": self._rings}
             case UserSaid(text=text):
                 return self._add("user", text)
             case JarvisSaid():

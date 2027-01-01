@@ -30,6 +30,7 @@ class Home:
     def __init__(self, link: Link, room: str = "") -> None:
         self.link = link
         self._reader = Reader(lambda: link.house, room)
+        self._bystander = Reader(lambda: link.house, room)
 
     @property
     def can(self) -> Sequence[str]:
@@ -46,7 +47,7 @@ class Home:
 
     @room.setter
     def room(self, name: str) -> None:
-        self._reader.room = name
+        self._reader.room = self._bystander.room = name
 
     def grasp(self, text: str) -> Deed | None:
         online = self.link.status is Status.ONLINE
@@ -60,6 +61,14 @@ class Home:
         if not online:
             raise CannotDo(self._missing())
         return deed(self.link, wishes)
+
+    def meant(self, question: str) -> Wish | None:
+        """What a question about the home is about. It does not count as something that was said."""
+        try:
+            wishes = self._bystander.read(question)
+        except (Unclear, NotThere) as why:
+            raise CannotDo(str(why)) from why
+        return wishes[0] if len(wishes) == 1 and wishes[0].act is Act.LOOK else None
 
     def _missing(self) -> str:
         return REFUSED if self.link.status is Status.REFUSED else NOT_THERE

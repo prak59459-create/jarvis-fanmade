@@ -10,6 +10,7 @@ import json
 import logging
 import socket
 import ssl
+import time
 from importlib.metadata import version
 from typing import Any, Protocol
 
@@ -42,6 +43,7 @@ _LOAD_EVERY = 2.0
 _STILL_THERE = 10.0
 # Nobody talks longer than this in one go, in seconds.
 _LONGEST = 60
+_LONGEST_PAUSE = 86400
 
 
 class Host(Protocol):
@@ -59,6 +61,16 @@ class Host(Protocol):
     def quiet(self) -> bool: ...
 
     async def halt(self) -> None: ...
+
+    def put_off(self, seconds: float) -> None:
+        """What rings is to ring again later."""
+
+    async def add_rule(self, text: str) -> None:
+        """Something that is to be done later, in the words of the user."""
+
+    def drop_rule(self, number: int) -> None: ...
+
+    def pause_rule(self, number: int, now: bool) -> None: ...
 
     def turn_microphone(self, mode: str) -> None: ...
 
@@ -136,7 +148,13 @@ class Door:
         if len(self._visitors) >= _MOST:
             await visitor.close(_FULL, "too many")
             return
-        hello = {"protocol": PROTOCOL, "version": version("jarvis"), "addresses": pairing.addresses()}
+        hello = {
+            "protocol": PROTOCOL,
+            "version": version("jarvis"),
+            "addresses": pairing.addresses(),
+            # The clock of the iPad may be wrong.
+            "clock": time.time(),
+        }
         # In one go with the next line, so that nothing gets lost in between.
         broadcast([visitor], _written({"hello": hello, **self._board.everything()}))
         self._visitors.add(visitor)
@@ -182,6 +200,14 @@ class Door:
                 self._host.quiet()
             case {"do": "stop"}:
                 await self._host.halt()
+            case {"put_off": int(seconds)} if 0 < seconds <= _LONGEST_PAUSE:
+                self._host.put_off(seconds)
+            case {"later": {"add": str(text)}} if text.strip():
+                await self._host.add_rule(text)
+            case {"later": {"drop": int(number)}}:
+                self._host.drop_rule(number)
+            case {"later": {"pause": int(number), "now": bool(now)}}:
+                self._host.pause_rule(number, now)
             case {"microphone": "off" | "standby" | "open" as mode}:
                 self._host.turn_microphone(mode)
             case {"home": {"id": str(id), "action": str(action), **more}}:

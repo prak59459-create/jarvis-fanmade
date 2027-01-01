@@ -291,6 +291,9 @@ def _is(thing: Thing) -> str:
         return "応答がありません" if not thing.there else "今は分かりません"
     about, state = thing.about, thing.state
     match thing.domain:
+        case "person":
+            where = {"home": "家", "not_home": ""}.get(state, f"「{state}」")
+            return f"{where}にいます" if where else "外出しています"
         case "sensor":
             return f"{measured(thing, thing.measure or Measure.TEMPERATURE)}です"
         case "binary_sensor":
@@ -369,6 +372,8 @@ def brief(thing: Thing) -> str:
                 return f"{number(float(state))}{_SHORT_UNITS.get(unit := _unit(thing), f' {unit}')}"
             except ValueError:
                 return state
+        case "person":
+            return {"home": "在宅", "not_home": "外出中"}.get(state, state)
         case "light" if state == "on":
             bright = about.get("brightness")
             return f"{round(bright / 2.55)}%" if isinstance(bright, int | float) else "オン"

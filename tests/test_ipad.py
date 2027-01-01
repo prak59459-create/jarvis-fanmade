@@ -3,6 +3,7 @@
 import asyncio
 import json
 import ssl
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,6 +30,7 @@ from jarvis.core.events import (
     Panel,
     Preferred,
     Problem,
+    Rings,
     Source,
     State,
     StateChanged,
@@ -151,6 +153,18 @@ class Host:
     async def halt(self) -> None:
         self.done.append("halt")
 
+    def put_off(self, seconds: float) -> None:
+        self.done.append(("put off", seconds))
+
+    async def add_rule(self, text: str) -> None:
+        self.done.append(("add", text))
+
+    def drop_rule(self, number: int) -> None:
+        self.done.append(("drop", number))
+
+    def pause_rule(self, number: int, now: bool) -> None:
+        self.done.append(("pause", number, now))
+
     def turn_microphone(self, mode: str) -> None:
         self.done.append(("microphone", mode))
 
@@ -239,6 +253,7 @@ async def test_the_ipad_sees_what_was_there_before_and_what_comes(house: House) 
         everything = json.loads(await ipad.link.recv())
         assert everything["hello"]["protocol"] == 1
         assert everything["hello"]["addresses"][-1].endswith(".local")
+        assert abs(everything["hello"]["clock"] - time.time()) < 5
         assert everything["entries"][0]["parts"] == [{"text": "おはよう", "code": False}]
         assert everything["weather"] == {"words": "晴れ"}
         assert everything["state"]["doing"] == "IDLE"
@@ -249,6 +264,9 @@ async def test_the_ipad_sees_what_was_there_before_and_what_comes(house: House) 
         assert await ipad.next("computer") == {"cpu": 12.5}
         house.bus.publish(Talking(True))
         assert await ipad.next("levels") == [-42, -120]
+        assert everything["rings"] == {"tone": "", "text": "", "later": 0}
+        house.bus.publish(Rings("alarm", "7時です。", 300))
+        assert await ipad.next("rings") == {"tone": "alarm", "text": "7時です。", "later": 300}
         assert house.connected == [1]
     await until(lambda: house.connected == [1, 0])
 
@@ -264,8 +282,21 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         await ipad.wants(home={"id": "lock.entrance", "action": "unlock", "agreed": True})
         await ipad.wants(agenda=[{"title": "映画"}])
         await ipad.wants(agenda=None)
+        await ipad.wants(put_off=300)
+        await ipad.wants(later={"add": "平日の7時に起こして"})
+        await ipad.wants(later={"pause": 3, "now": True})
+        await ipad.wants(later={"drop": 3})
         # A model of any name would be loaded, and so on.
-        for unknown in ("nonsense", "[1]", '{"prefer": "llama3"}', '{"microphone": "loud"}', '{"say": " "}'):
+        for unknown in (
+            "nonsense",
+            "[1]",
+            '{"prefer": "llama3"}',
+            '{"microphone": "loud"}',
+            '{"say": " "}',
+            '{"put_off": 1e9}',
+            '{"later": {"drop": "all"}}',
+            '{"later": {"add": ""}}',
+        ):
             await ipad.link.send(unknown)
         await ipad.wants(say="おわり")
         await until(lambda: "おわり" in house.host.done)
@@ -279,6 +310,10 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         ("touch", "lock.entrance", "unlock", None, True),
         ("plan", [{"title": "映画"}]),
         ("plan", None),
+        ("put off", 300),
+        ("add", "平日の7時に起こして"),
+        ("pause", 3, True),
+        ("drop", 3),
         "おわり",
     ]
 

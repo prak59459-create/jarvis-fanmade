@@ -437,17 +437,16 @@ class Desk:
             case Act.SCREENSHOT:
                 return Deed("スクリーンショットを撮る", screenshot, APPS)
             case Act.SLEEP:
-                return Deed(
-                    "パソコンをスリープにする", sleep, POWER, question="スリープにしてもよろしいですか。"
-                )
+                question = "スリープにしてもよろしいですか。"
+                return Deed("パソコンをスリープにする", sleep, POWER, question=question, warns=True)
             case Act.RESTART:
-                return Deed("パソコンを再起動する", shut_down, POWER, question="再起動してもよろしいですか。")
+                question = "再起動してもよろしいですか。"
+                return Deed("パソコンを再起動する", shut_down, POWER, question=question, warns=True)
             case Act.STAY_ON:
                 # To stop it takes no yes, whatever it takes to begin.
                 return Deed("シャットダウンをやめる", stay_on)
-        return Deed(
-            "パソコンをシャットダウンする", shut_down, POWER, question="シャットダウンしてもよろしいですか。"
-        )
+        question = "シャットダウンしてもよろしいですか。"
+        return Deed("パソコンをシャットダウンする", shut_down, POWER, question=question, warns=True)
 
     # For the expert
 

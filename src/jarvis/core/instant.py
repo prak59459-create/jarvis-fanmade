@@ -48,6 +48,8 @@ SHARED_OUT = "はい、それぞれ進めます。"
 ASKING_EVERYBODY = "はい、みんなに聞いてみます。"
 NOT_SENT = "わかりました。外には送りません。"
 LEFT_ALONE = "わかりました。やめておきます。"
+NO_ANSWER = "お返事がありませんでした。"
+ITS_TIME = "予約の時間です。"
 NOT_ALLOWED = "それは、しない設定になっています。"
 DEED_FAILED = "すみません。うまくいきませんでした。"
 SEARCH_FAILED = "すみません。今は Web で調べられませんでした。"
@@ -100,6 +102,11 @@ def not_there(who: str) -> str:
     return _NOT_THERE.format(who)
 
 
+def not_done(what: str, why: str = "") -> str:
+    """Something that was to be done at this time, or when something has happened"""
+    return f"予約の「{what}」ができませんでした。{why}"
+
+
 def switched(wish: str) -> str:
     """The answer to a standing wish; `wish` is one of those above or the spoken name of a service."""
     return _SWITCHED.get(wish) or _FROM_NOW_ON.format(wish)
@@ -122,6 +129,12 @@ def yes_or_no(heard: str) -> bool | None:
     if _NO.fullmatch(text):
         return False
     return True if _YES.fullmatch(text) else None
+
+
+def is_murmur(heard: str) -> bool:
+    """Whether it may have been no word at all."""
+    text = _EDGE.sub("", tidy(heard))
+    return bool(_MURMUR.fullmatch(text)) if text else not name.is_called(heard)
 
 
 # Whole utterances only: 「止めて」 stops JARVIS, 「音楽を止めて」 is a request.
@@ -152,6 +165,8 @@ _COMMANDS: list[tuple[Action, str, str]] = [
 # Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough or
 # a click is easily heard as 「うん」 or 「あっ」, so what to make of these depends on the conversation.
 _BARE_NOD = r"(うん)+|ええ|はい|ああ|あっ|おお|おっ|へえ|へー|ほう|ふーん|ふうん"
+# What a cough or a click is easily taken for
+_MURMUR = re.compile(r"(うん)+|ええ|ああ|あっ?|おお|おっ?|へえ|へー|ほう|ふーん|ふうん|ん+")
 _NOD = (
     rf"({_BARE_NOD})?[、,\s]*(わかった|分かった|了解|りょうかい|オーケー|オッケー|ok|わかりました|分かりました)(よ|です)?"
     rf"|({_BARE_NOD})?[、,\s]*(そうなんだ|そうなの|そっか|そうか|そうだね|そうですね|なるほど)(ね|な|です|ですね)?"

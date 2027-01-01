@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, aclosing, suppress
 from dataclasses import asdict
+from datetime import datetime
 from typing import Any, Protocol
 
 import httpx
@@ -17,12 +18,13 @@ import numpy as np
 
 from . import agenda, commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
-from .config import AllowConfig, Config, HomeConfig, IpadConfig, PcConfig, VoiceConfig
+from .config import AllowConfig, Config, HomeConfig, IpadConfig, LaterConfig, PcConfig, VoiceConfig
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
 from .core.core import Consent, Core
 from .core.events import (
+    Aside,
     EventBus,
     Experts,
     MicrophoneTurned,
@@ -48,10 +50,20 @@ from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
 from .memory.archive import Archive
+from .pc import presence
 from .pc.computer import Computer
 from .pc.machine import Snapshot
+from .pc.wake import Waker
 from .plugs.line import Line
 from .plugs.rack import Rack
+from .routines import loud
+from .routines import view as later_view
+from .routines.routines import Routines
+from .routines.rules import Rule, Rules
+from .routines.runner import Runner
+from .routines.times import length
+from .routines.words import Reader
+from .routines.world import Around
 from .services import Server
 from .store import open_store
 from .voice.listener import Listener, Mode, SpeechToText
@@ -64,7 +76,7 @@ log = logging.getLogger(__name__)
 
 _HEARTBEAT = 60.0
 # A forecast is made every hour or so. If there is none, it is worth another try sooner.
-_NEXT_FORECAST, _NEXT_TRY = 1800.0, 300.0
+_NEXT_FORECAST, _NEXT_TRY = 900.0, 300.0
 # What there is to do on this computer takes Windows.
 ON_WINDOWS = sys.platform == "win32"
 # After a new start within this time the conversation goes on where it was.
@@ -127,6 +139,7 @@ class App:
         self._home_news: asyncio.TimerHandle | None = None
         self._gauges = system.Gauges()
         self._reach = config.pc
+        self._later = config.later
         self.computer = Computer(lambda: self._reach.folders, settings.home(), self._gauges)
         self._own_voice = Reference()
         self._heard = _NOTHING
@@ -136,6 +149,9 @@ class App:
         self._mouth: Speaker | Silence = Silence()
         self._core: Core
         self._gateway: Gateway
+        self._around: Around
+        self._routines: Routines
+        self._runner: Runner | None = None
         self.archive: Archive
         self._rack: Rack | None = None
         self._pool: Pool
@@ -163,6 +179,7 @@ class App:
             cannot=() if ON_WINDOWS else ("パソコンの操作",),
             noted=lambda: self._bus.publish(Recorded()),
         )
+        self._keep_rules(store)
         if ON_WINDOWS:
             self._gateway.parts += self.computer.parts
             self._spawn(self.computer.keep_up(), "アプリの一覧")
@@ -192,6 +209,7 @@ class App:
         at_end.push_async_callback(core.stop)
         core.conversation.take_up(self.archive.memory.talks.lately(_GOES_ON))
         self._core, self._pool, self._mouth = core, pool, mouth
+        self._watch_the_clock(core)
         self._tell_who_there_is()
         self._bus.publish(Preferred(core.first))
         self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
@@ -212,6 +230,38 @@ class App:
         self._rack = Rack(self._spawn, self._gateway.parts, self._tell)
         self._rack.plug_in()
         self.let_ipad_in(self._config.ipad)
+
+    def _keep_rules(self, store: sqlite3.Connection) -> None:
+        """What is to be done later. It is asked first: 「10分後に電気を消して」 is not about the light now."""
+        self._around = Around(lambda: self._home, self.computer.apps if ON_WINDOWS else None, self._sky)
+        reader = Reader(self._gateway, self._around, here=self._where, plans=lambda: self._agenda.now)
+        self._routines = Routines(Rules(store, self._rules_changed), reader, self._around)
+        self._gateway.parts.append(self._routines)
+
+    def _where(self) -> tuple[float, float] | None:
+        """Where the sun rises and sets, in degrees."""
+        place = places.find(self._config.weather.place)
+        return (place.latitude, place.longitude) if place else None
+
+    def _watch_the_clock(self, core: Core) -> None:
+        self._runner = Runner(
+            *(self._routines.rules, self._around, core),
+            waker=Waker(),
+            wakes=lambda: self._later.wake,
+            loud=lambda: loud.at_least(self._later.volume),
+            idle=presence.idle,
+        )
+        self._spawn(self._runner.run(), "予約の見張り")
+        self._show_rules()
+
+    def _rules_changed(self) -> None:
+        self._show_rules()
+        if self._runner:
+            self._runner.stir()
+
+    def _show_rules(self) -> None:
+        shown = later_view.shown(self._routines.rules.all, datetime.now())
+        self._bus.publish(Panel("later", shown))
 
     def _remember(self, at_end: AsyncExitStack[Any], store: sqlite3.Connection, models: team.Models) -> None:
         """What JARVIS keeps in mind, and what it can look up on this computer."""
@@ -351,6 +401,7 @@ class App:
             on_mode=turned,
             busy=lambda: bool(core.tasks.active) or not mouth.idle,
             idle_after=config.idle_after,
+            expects=core.expects,
         )
         self._spawn(listener.run(frames), "音声入力")
         return listener
@@ -456,7 +507,7 @@ class App:
         if key:
             link = Link(config.url, key, self._home_changed)
             self._home = Home(link, config.room)
-            self._gateway.parts.insert(0, self._home)
+            self._gateway.parts.insert(self._gateway.parts.index(self._routines) + 1, self._home)
             self._at_home = self._spawn(link.run(), "家電との接続")
         self._show_home()
 
@@ -468,6 +519,8 @@ class App:
 
     def _home_changed(self) -> None:
         """Something is different at home. The screens hear of it, but not of every little step."""
+        if self._runner:
+            self._runner.stir()
         if self._home_news is None:
             later = asyncio.get_running_loop().call_later
             self._home_news = later(_HOME_EVERY, self._show_home)
@@ -563,8 +616,53 @@ class App:
         return loudness(self._heard), loudness(self._own_voice.latest())
 
     def quiet(self) -> bool:
-        """Ends what JARVIS is saying; False if it says nothing."""
-        return self._mouth.interrupt()
+        """Ends what rings, or else what JARVIS is saying; False if it is silent."""
+        # Before everything has started nothing can ring either.
+        return (self._runner is not None and self._core.calls.hush()) or self._mouth.interrupt()
+
+    def put_off(self, seconds: float) -> None:
+        """What rings is to ring again later."""
+        if self._core.calls.now:
+            self._core.calls.hush(seconds)
+            self._bus.publish(Aside(f"{length(seconds)}後に、もう一度お知らせします。"))
+
+    # What is to be done later
+
+    @property
+    def rules(self) -> list[Rule]:
+        return self._routines.rules.all
+
+    async def plan_later(self, text: str) -> str:
+        """「平日の7時に起こして」, written where that can only mean this. Raises CannotDo."""
+        if deed := self._routines.grasp(text):
+            return (await self._gateway.perform(deed, wish=text, agreed=True)).said
+        raise CannotDo(
+            "いつ何をするのか、分かりませんでした。「平日の7時に起こして」のように書いてください。"
+        )
+
+    async def add_rule(self, text: str) -> None:
+        """The same from the iPad, where the answer stands in the conversation."""
+        try:
+            self._bus.publish(Aside(await self.plan_later(text)))
+        except CannotDo as why:
+            self._tell(str(why))
+
+    def drop_rule(self, number: int) -> None:
+        self._answer(self._handle(lambda: self._need_rule(number), agreed=True))
+
+    def _need_rule(self, number: int) -> Deed:
+        if deed := self._routines.cancel(number):
+            return deed
+        raise CannotDo("その予約は、もうありません。")
+
+    def pause_rule(self, number: int, now: bool) -> None:
+        """It stays there, and does nothing until it is to go on."""
+        self._routines.pause(number, now)
+
+    def set_later(self, config: LaterConfig) -> None:
+        self._later = config
+        if self._runner:
+            self._runner.stir()
 
     async def halt(self) -> None:
         """Ends the talking and all work."""
