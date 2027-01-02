@@ -47,6 +47,10 @@ class World(Protocol):
     def rains(self) -> bool | None:
         """Whether it rains where the user lives; None if nobody knows."""
 
+    @property
+    def hears_of_rain(self) -> bool:
+        """Whether that is known sooner or later: the forecast may not be there yet."""
+
 
 # Which of the things (or people, or apps) it is so for just now. What can't be seen is as it was before.
 type Those = frozenset[str]
@@ -349,8 +353,8 @@ def _read(said: str, world: World) -> tuple[Condition, str] | None:
     if _COMPUTER.fullmatch(folded):
         return Begins(), "JARVIS が起動したら"
     if rain := _RAIN.fullmatch(folded):
-        if world.rains is None:
-            raise CannotDo("設定の「全般」で地域を選ぶと、雨が降ったかどうかが分かります。")
+        if not world.hears_of_rain:
+            raise CannotDo("設定の「全般」で「天気の場所」を選ぶと、雨が降ったかどうかが分かります。")
         falls = bool(rain["falls"])
         return Rains(falls), "雨が降ってきたら" if falls else "雨がやんだら"
     for reader in (_measure, _feeling, _nobody, _somebody, _danger, _person, _state, _app):

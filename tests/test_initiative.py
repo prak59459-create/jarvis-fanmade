@@ -497,7 +497,7 @@ async def test_who_wants_to_be_told_every_morning(day: Day, monkeypatch: pytest.
     day.plans.now = None
     monkeypatch.setattr(day.sky, "_now", None)
     assert await day.says(wish) == (
-        f"{said}天気は、設定の「全般」で地域を選ぶと、分かります。"
+        f"{said}天気は、設定の「全般」で「天気の場所」を選ぶと、分かります。"
         "予定は、iPad の JARVIS とつないで、カレンダーの利用を許可すると、分かります。"
     )
     day.another(subjects=("home",))

@@ -55,9 +55,10 @@ def test_the_home_counts_only_while_it_can_be_seen() -> None:
 def test_rain(code: int, falls: bool) -> None:
     sky = weather.Sky()
     world = Around(lambda: None, None, sky)
-    assert world.rains is None
+    assert world.rains is None and not world.hears_of_rain
+    assert Around(lambda: None, None, sky, lambda: True).hears_of_rain
     sky.now = weather_now(code)
-    assert world.rains is falls
+    assert world.rains is falls and world.hears_of_rain
 
 
 async def test_apps_that_are_open(monkeypatch: pytest.MonkeyPatch) -> None:

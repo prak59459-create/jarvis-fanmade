@@ -360,7 +360,7 @@ class Initiative:
         missing = ""
         if "予報" in what or "天気" in what:
             unknown = seen.weather is None and not self._eyes.awaits_the_weather
-            missing += "天気は、設定の「全般」で地域を選ぶと、分かります。" if unknown else ""
+            missing += "天気は、設定の「全般」で「天気の場所」を選ぶと、分かります。" if unknown else ""
         if ("予定" in what or "スケジュール" in what) and seen.plans is None:
             missing += NO_IPAD
         when = "朝、「おはよう」と言われたときか、パソコンの前に来られたとき"

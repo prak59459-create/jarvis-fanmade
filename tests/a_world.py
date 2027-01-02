@@ -17,6 +17,7 @@ class World:
         self.house: House | None = home(things, **states)
         self.open: set[str] = set()
         self.rains: bool | None = False
+        self.hears_of_rain = True
         self.sees_apps = True
         self._reader = Reader(lambda: self.house or House((), {}), "リビング")
 

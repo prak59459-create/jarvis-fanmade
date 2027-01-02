@@ -78,7 +78,7 @@ _FIRST = re.compile(r"(?:最初|次|一番早い|いちばん早い)")
 _DAY = re.compile(rf"{days.WORD}|{days.WEEKDAY}|{days.DATE}|今夜|今晩|明朝|明晩")
 
 _ABOUT_LATER = re.compile(
-    rf"(?:タイマー|{ALARM}|リマインド|リマインダー).*|起こして|(?:予約|自動化)(?:を|し)|(?:分|時間|秒|日|週間)後に.+[てで]{PLEASE}$"
+    rf"(?:タイマー|{ALARM}|リマインド|リマインダー).*|起こして|(?:予約|自動化)(?:を|し)|(?:(?:分|時間|秒|日|週間)後に|(?:分|時間|秒)間?だけ).+[てで]{PLEASE}$"
     r"|(?:毎(?:日|朝|晩|週|月|時)|ごとに|たびに|たら|[時分半]に|(?:前|前日|前の日|当日)の?(?:朝|昼|夜|晩)?に)"
     r".*(?:教え|知らせ|言っ|伝え|起こし|つけ|消し|閉め|開け|流し|止め|開い|閉じ|まとめ|読ん|鳴らし|かけ|(?:よう|こと)に(?:し|頼ん))"
     rf"[てで]{PLEASE}$"
@@ -272,8 +272,9 @@ class Routines:
         those = self._those(which, kinds, now)
         if those is None:
             return None
-        if not those and (found.end("thing") == len(found.string) or thing in _OF_OTHERS):
-            # 「タイマー」 alone wants one.
+        of_others = thing in _OF_OTHERS and (bool(which) or thing != "予約")
+        if not those and (of_others or found.end("thing") == len(found.string)):
+            # 「タイマー」 alone wants one, and 「レストランの予約」 is not ours.
             return None
         return _say(talk.told(those, now, thing))
 

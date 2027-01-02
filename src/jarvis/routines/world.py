@@ -20,11 +20,19 @@ from ..weather import Sky, falls
 class Around:
     """What is around JARVIS just now (see `conditions.World`)."""
 
-    def __init__(self, home: Callable[[], Home | None], apps: Apps | None, sky: Sky) -> None:
-        """`apps`: none if the apps of this computer can't be seen."""
+    def __init__(
+        self,
+        home: Callable[[], Home | None],
+        apps: Apps | None,
+        sky: Sky,
+        knows_the_place: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """`apps`: none if the apps of this computer can't be seen; `knows_the_place`: whether there is a forecast
+        for where the user lives."""
         self._home = home
         self._apps = apps
         self._sky = sky
+        self._knows_the_place = knows_the_place
         self._open: list[Window] | None = None
         # The process of the game that has had the whole screen
         self._game = 0
@@ -67,3 +75,7 @@ class Around:
     def rains(self) -> bool | None:
         now = self._sky.now
         return None if now is None else bool(falls(now.code))
+
+    @property
+    def hears_of_rain(self) -> bool:
+        return self._sky.now is not None or self._knows_the_place()

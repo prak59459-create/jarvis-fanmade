@@ -38,6 +38,7 @@ IMAGE = Download(
 # As the makers of Home Assistant recommend
 _MEMORY, _CPUS = 2048, 2
 _DISK = 32 * 1024
+_DISK_NAME = "home-assistant.vdi"
 # While it is made: the image, and the same unpacked.
 _ROOM = 8e9
 _MOST_MEMORY_LEFT = 3e9
@@ -92,12 +93,23 @@ async def is_running() -> bool:
     return bool(manager()) and f'"{NAME}"' in await _manage("list", "runningvms")
 
 
-async def start() -> None:
-    """Starts the machine, unless it runs already."""
+async def start(folder: Path, url: str = "") -> None:
+    """Starts the machine, unless it runs already.
+
+    If its folder was moved, VirtualBox has lost it. Then it is made again, around the disk on which everything is
+    that Home Assistant knows, and in a way that it can still be reached at `url`.
+    """
     if not manager():
         raise NotBuilt("VirtualBox がありません。")
     if await is_running():
         return
+    if not await is_built():
+        if not (folder / _DISK_NAME).exists():
+            raise NotBuilt(
+                "仮想のパソコンがありません。「家電をつなぐ…」の「このパソコンに作る…」で作れます。"
+            )
+        log.warning("VirtualBox has lost the machine; it is made again around its disk")
+        await _make(folder, folder / _DISK_NAME, "" if url == _BEHIND else await _adapter())
     try:
         await _manage("startvm", NAME, "--type", "headless")
     except NotBuilt as error:
@@ -128,10 +140,10 @@ async def build(folder: Path, tell: Teller, *, first_sign: float = _FIRST_SIGN) 
         tell.step(2, 4, "Home Assistant")
         disk = await _image(folder, tell)
         tell.step(3, 4, "仮想のパソコン")
-        await _make(folder, disk)
+        await _make(folder, disk, await _adapter())
         tell.say(f"  作りました: メモリ {_MEMORY // 1024} GB、ディスク 最大 {_DISK // 1024} GB")
     tell.step(4, 4, "はじめての起動")
-    await start()
+    await start(folder)
     return await _wait(tell, first_sign)
 
 
@@ -167,7 +179,7 @@ async def _virtualbox(tell: Teller) -> None:
 
 async def _image(folder: Path, tell: Teller) -> Path:
     """Home Assistant OS, as the disk of a virtual machine."""
-    disk = folder / "home-assistant.vdi"
+    disk = folder / _DISK_NAME
     if not disk.exists():
         with tell.progress("Home Assistant OS") as progress:
             try:
@@ -189,7 +201,9 @@ def _unpack(archive: Path, disk: Path) -> None:
     archive.unlink()
 
 
-async def _make(folder: Path, disk: Path) -> None:
+async def _make(folder: Path, disk: Path, adapter: str) -> None:
+    # The description of a machine that VirtualBox has lost would only be in the way.
+    (folder / NAME / f"{NAME}.vbox").unlink(missing_ok=True)
     await _manage(
         *("createvm", "--name", NAME, "--ostype", "Linux26_64", "--register", "--basefolder", str(folder))
     )
@@ -197,7 +211,7 @@ async def _make(folder: Path, disk: Path) -> None:
         await _manage(
             *("modifyvm", NAME, "--memory", str(_MEMORY), "--cpus", str(_CPUS), "--firmware", "efi"),
             *("--rtc-use-utc", "on", "--audio-enabled", "off", "--graphicscontroller", "vmsvga"),
-            *_network(await _adapter()),
+            *_network(adapter),
         )
         await _manage("storagectl", NAME, "--name", "SATA", "--add", "sata", "--portcount", "1")
         await _manage("modifymedium", "disk", str(disk), "--resize", str(_DISK))

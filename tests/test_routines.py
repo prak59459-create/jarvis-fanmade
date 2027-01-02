@@ -311,7 +311,7 @@ async def test_what_is_not_possible_is_told(evening: Evening) -> None:
     evening.here = None
     for text, why in {
         "今日の朝9時に教えて": "もう過ぎています",
-        "日の入りに電気をつけて": "地域",
+        "日の入りに電気をつけて": "天気の場所",
         "明日の7時に書斎のエアコンをつけて": "ありません",
         "会議の10分前に教えて": "カレンダー",
     }.items():
@@ -548,8 +548,22 @@ async def test_how_long_it_takes(evening: Evening) -> None:
     assert await evening.says("パスタのタイマーはあと何分") == "「パスタ」のタイマーは、あと8分です。"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "妹の誕生日は5月3日、覚えておいて",
+        "明日の10時に歯医者って覚えといて",
+        "毎週金曜は燃えるゴミの日、覚えてね",
+    ],
+)
+def test_what_is_to_be_kept_is_for_the_memory(evening: Evening, text: str) -> None:
+    assert evening.routines.grasp(text) is None
+
+
 async def test_what_there_is(evening: Evening) -> None:
     assert await evening.says("アラームは何時？") == "アラームは、ありません。"
+    assert await evening.says("予約を見せて") == "予約は、ありません。"
+    assert evening.routines.grasp("レストランの予約を見せて") is None
     await evening.says("平日の7時に起こして")
     assert await evening.says("アラームは何時？") == "平日の7時のアラームがあります。"
     assert await evening.says("明日のアラームは何時") == "平日の7時のアラームがあります。"
@@ -738,6 +752,8 @@ async def test_the_expert_plans_something(evening: Evening) -> None:
         ("タイマーとか使って料理を手伝って", True),
         ("10分後に今日の予定をまとめて", True),
         ("毎朝おすすめの曲を流して", True),
+        ("1時間だけエアコンを24度にして", True),
+        ("5分だけ話を聞いて", True),
         ("Pythonのリストについて教えて", False),
         ("東京タワーの高さは", False),
     ],

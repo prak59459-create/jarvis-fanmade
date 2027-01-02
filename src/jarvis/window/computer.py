@@ -46,6 +46,7 @@ class ComputerPage(QWidget):
         self._disks = Table(("ディスク", "", "空き"))
         self._programs = Table(("よく使っているアプリ", "CPU", "メモリ"))
         self._network = words("", dim=True)
+        self._network.hide()
         self._ask = QPushButton("ネットワークを調べる")
         self._ask.setProperty("kind", "small")
         self._ask.clicked.connect(self._look_at_network)
@@ -129,14 +130,18 @@ class ComputerPage(QWidget):
         self._programs.show_rows([_program(program) for program in now.programs[:_PROGRAMS]])
 
     def show_network(self, text: str) -> None:
-        self._network.setText(text)
+        self._tell_of_network(text)
         self._ask.setText("もう一度調べる" if text else "ネットワークを調べる")
         self._ask.setEnabled(True)
 
     def _look_at_network(self) -> None:
-        self._network.setText("調べています…")
+        self._tell_of_network("調べています…")
         self._ask.setEnabled(False)
         self.wants_network.emit()
+
+    def _tell_of_network(self, text: str) -> None:
+        self._network.setText(text)
+        self._network.setVisible(bool(text))
 
 
 class Dial(QFrame):

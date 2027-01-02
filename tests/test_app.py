@@ -38,6 +38,7 @@ from jarvis.core.cloud import GROQ, Provider
 from jarvis.core.events import Aside, Event, EventBus, JarvisSaid, Problem
 from jarvis.core.hands import CannotDo
 from jarvis.home.link import Status
+from jarvis.pc import presence
 from jarvis.voice.sound import Samples
 from jarvis.voice.stt import Transcript
 
@@ -697,6 +698,10 @@ async def test_what_jarvis_says_by_itself(
     monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
     for wait in ("_SETTLES", "_CALM"):
         monkeypatch.setattr(f"jarvis.initiative.initiative.{wait}", 0)
+    # Somebody is there, whether or not anybody has touched the computer on which this runs.
+    monkeypatch.setattr(presence, "idle", lambda: 0.0)
+    monkeypatch.setattr(presence, "stage", lambda: (presence.Stage.FREE, 0))
+    monkeypatch.setattr(presence, "others_listen", lambda: False)
     async with HomeAssistant({**THINGS, **NOTICES}).running() as ha:
         app = App(replace(load(), home=HomeConfig(ha.url, "リビング")), voice=False, screen=Silent)
         happened: list[Event] = []

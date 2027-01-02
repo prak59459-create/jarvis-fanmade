@@ -188,7 +188,7 @@ def find(
     """
     if (found := _SUN.search(text)) and (found["up"] or found["down"]):
         if here is None:
-            raise NoSuchTime("設定の「全般」で地域を選ぶと、日の出と日の入りの時刻が分かります。")
+            raise NoSuchTime("設定の「全般」で「天気の場所」を選ぶと、日の出と日の入りの時刻が分かります。")
         shift = lasts(found.groupdict()) * (-1 if found["way"] == "前" else 1)
         return Found(Sun(bool(found["up"]), *here, shift, bool(found["daily"])), found.start(), found.end())
     for pattern, read in (

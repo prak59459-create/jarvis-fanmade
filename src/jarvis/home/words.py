@@ -499,6 +499,9 @@ class Reader:
     def _wishes(self, clause: _Clause, before: _Before | None) -> list[Wish]:
         """One wish for each thing that is done; usually that is one."""
         if clause.asks:
+            if not (clause.aims or clause.measure or clause.state or clause.aspect):
+                # 「調べて」 alone is about something else.
+                return []
             return [self._question(clause)]
         settings = _settings(clause)
         if settings is None:

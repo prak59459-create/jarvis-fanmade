@@ -262,10 +262,15 @@ class App:
 
     def _keep_rules(self, store: sqlite3.Connection) -> None:
         """What is to be done later. It is asked first: 「10分後に電気を消して」 is not about the light now."""
-        self._around = Around(lambda: self._home, self.computer.apps if ON_WINDOWS else None, self._sky)
+        self._around = Around(
+            lambda: self._home, self.computer.apps if ON_WINDOWS else None, self._sky, self._knows_the_place
+        )
         reader = Reader(self._gateway, self._around, here=self._where, plans=lambda: self._agenda.now)
         self._routines = Routines(Rules(store, self._rules_changed), reader, self._around)
         self._gateway.parts.append(self._routines)
+
+    def _knows_the_place(self) -> bool:
+        return bool(self._config.weather.place)
 
     def _where(self) -> tuple[float, float] | None:
         """Where the sun rises and sets, in degrees."""
@@ -315,7 +320,7 @@ class App:
             self._sky,
             self._agenda,
             self.computer if ON_WINDOWS else None,
-            knows_the_place=lambda: bool(self._config.weather.place),
+            knows_the_place=self._knows_the_place,
         )
         self.initiative = Initiative(
             *(store, self._bus, self._config.suggest, self._gateway, self._routines, eyes),
@@ -570,7 +575,7 @@ class App:
             self._gateway.parts.remove(self._home)
             self._home = None
         if config.machine:
-            self._spawn(self._start_machine(), "Home Assistant の起動")
+            self._spawn(self._start_machine(config.url), "Home Assistant の起動")
         key = keys.find(sign_in.KEY) if config.url else None
         if key:
             link = Link(config.url, key, self._home_changed)
@@ -579,9 +584,9 @@ class App:
             self._at_home = self._spawn(link.run(), "家電との接続")
         self._show_home()
 
-    async def _start_machine(self) -> None:
+    async def _start_machine(self, url: str) -> None:
         try:
-            await machine.start()
+            await machine.start(self._config.folders.home, url)
         except machine.NotBuilt as why:
             self._tell(f"このパソコンの Home Assistant を起動できません: {why}")
 

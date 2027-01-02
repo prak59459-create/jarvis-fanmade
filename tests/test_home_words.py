@@ -147,6 +147,14 @@ def test_music_goes_on_if_there_is_any() -> None:
     assert read("音楽をかけて", media_player__speaker="off") == []
 
 
+@pytest.mark.parametrize("text", ["次の曲にして", "曲を飛ばして", "音楽を止めて", "曲を止めて"])
+def test_buttons_are_for_what_plays(text: str) -> None:
+    """If nothing in the home does, the computer is meant."""
+    found = read(text, media_player__speaker="playing", media_player__tv="off")
+    assert [things for _, things, _ in found] == [("media_player.speaker",)]
+    assert read(text, media_player__speaker="off", media_player__tv="off") == []
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -187,6 +195,9 @@ def test_music_goes_on_if_there_is_any() -> None:
         "パソコンの音量を下げて",
         "パソコンを起動して",
         "昨日電気消した",
+        "調べて",
+        "教えて",
+        "確認して",
     ],
 )
 def test_what_is_not_clear_is_left_to_the_expert(text: str) -> None:

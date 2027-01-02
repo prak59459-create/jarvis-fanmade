@@ -270,7 +270,12 @@ class VirtualBox:
                     f"Name:            Realtek 2.5GbE\r\nIPAddress:       {self._card}\r\n"
                     "Status:          Up\r\n\r\n"
                 )
-            case "createvm", "--name", name, *_:
+            case "createvm", "--name", name, *_, folder:
+                written = Path(folder) / name / f"{name}.vbox"
+                if written.exists():
+                    raise NotBuilt(f"VBoxManage: error: Machine settings file '{written}' already exists")
+                written.parent.mkdir(parents=True, exist_ok=True)
+                written.write_text("how it is made", encoding="utf-8")
                 self.machines[name] = {}
             case "modifyvm", name, *rest:
                 options = [word for word in rest if word.startswith("--")]
@@ -347,6 +352,28 @@ async def test_a_machine_is_made(
     assert "もうあります" in capsys.readouterr().out
 
 
+async def test_the_folder_was_taken_somewhere_else(
+    home: Path, image: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All that Home Assistant knows is on the disk, so that is used again."""
+    box = VirtualBox(monkeypatch)
+    answering(monkeypatch, "http://homeassistant.local")
+    await machine.build(load().folders.home, OnTerminal())
+    await machine.stop()
+    (home / "data" / "home_assistant" / "home-assistant.vdi").write_bytes(b"what was set up")
+    new = home / "elsewhere"
+    (home / "data" / "home_assistant").rename(new)
+    # VirtualBox lists it as one that it can't find.
+    box.machines.clear()
+    with pytest.raises(NotBuilt, match="仮想のパソコンがありません"):
+        await machine.start(home / "data" / "home_assistant")
+    await machine.start(new, "http://127.0.0.1:8123")
+    assert len(image) == 1 and await machine.is_running()
+    # It can be reached where it was before.
+    assert box.machines[machine.NAME]["nic1"] == "nat"
+    assert (new / "home-assistant.vdi").read_bytes() == b"what was set up"
+
+
 async def test_the_home_network_does_not_let_it_in(
     image: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -389,13 +416,13 @@ async def test_the_machine_does_not_start(monkeypatch: pytest.MonkeyPatch, said:
     box.machines[machine.NAME] = {}
     box.broken["startvm"] = said
     with pytest.raises(NotBuilt, match=told):
-        await machine.start()
+        await machine.start(load().folders.home)
 
 
 async def test_a_machine_that_does_not_listen_is_put_to_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     box = VirtualBox(monkeypatch)
     box.machines[machine.NAME] = {}
-    await machine.start()
+    await machine.start(load().folders.home)
     box.deaf = True
     await machine.stop(patience=0.05)
     assert box.told[-1] == ("controlvm", machine.NAME, "savestate")
@@ -405,7 +432,7 @@ async def test_without_virtualbox(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(machine, "manager", lambda: None)
     assert not await machine.is_running()
     with pytest.raises(NotBuilt, match="VirtualBox がありません"):
-        await machine.start()
+        await machine.start(load().folders.home)
     monkeypatch.setattr("shutil.which", lambda name: None)
     with pytest.raises(NotBuilt, match=r"virtualbox\.org"):
         await machine.build(load().folders.home, OnTerminal())

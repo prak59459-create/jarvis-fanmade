@@ -241,7 +241,9 @@ def test_what_nothing_here_can_notice(text: str, why: str) -> None:
 def test_rain_takes_a_place() -> None:
     world = World()
     world.rains = None
-    with pytest.raises(CannotDo, match="地域"):
+    assert read("雨が降ったら教えて", world), "the forecast is on its way"
+    world.hears_of_rain = False
+    with pytest.raises(CannotDo, match="天気の場所"):
         read("雨が降ったら教えて", world)
 
 

@@ -361,11 +361,11 @@ def test_a_home_assistant_is_made_here(
             raise NotBuilt("VirtualBox を入れられませんでした。")
         return "http://homeassistant.local:8123"
 
-    async def start() -> None:
-        started.append(True)
+    async def start(folder: Path, url: str) -> None:
+        started.append(url)
 
     opened: list[str] = []
-    started: list[bool] = []
+    started: list[str] = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
     monkeypatch.setattr(machine, "trouble", lambda folder: "")
     monkeypatch.setattr(machine, "build", build)
@@ -379,7 +379,8 @@ def test_a_home_assistant_is_made_here(
     assert config.load().home.machine is works
     if works:
         assert opened == ["http://homeassistant.local:8123"]
-        desk.wait(lambda: started)
+        # Nobody has signed in yet, so that JARVIS does not know the address.
+        desk.wait(lambda: started == [""])
     dialog._stop.click()
     assert dialog._pages.currentIndex() == 0
     assert dialog._where.currentText() == ("http://homeassistant.local:8123" if works else "")

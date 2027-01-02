@@ -76,12 +76,46 @@ async def main(folder: Path, screens: Path) -> bool:
     await machine.stop()
     print(f"closed down after {time.monotonic() - began:.0f} s")
     began = time.monotonic()
-    await machine.start()
-    while not await sign_in.is_there(url):
-        await asyncio.sleep(1)
-        assert time.monotonic() - began < 600
+    await start(folder, url)
     print(f"there again after {time.monotonic() - began:.0f} s")
+    await move(folder, url, link)
     return True
+
+
+async def start(folder: Path, url: str) -> None:
+    await machine.start(folder, url)
+    async with asyncio.timeout(600):
+        while not await sign_in.is_there(url):
+            await asyncio.sleep(1)
+
+
+async def move(folder: Path, url: str, link: Link) -> None:
+    """The user takes the folder of JARVIS somewhere else, and starts it there."""
+    await machine.stop()
+    new = folder.with_name("新しい 家")
+    began = time.monotonic()
+    while True:
+        try:
+            await asyncio.to_thread(folder.rename, new)
+            break
+        except PermissionError:
+            # VirtualBox keeps the files open for a moment.
+            assert time.monotonic() - began < 120
+            await asyncio.sleep(2)
+    while await machine.is_built():
+        assert time.monotonic() - began < 180, await machine._manage("list", "vms")
+        await asyncio.sleep(2)
+    print(f"moved after {time.monotonic() - began:.0f} s: {await machine._manage('list', 'vms')}")
+    began = time.monotonic()
+    await start(new, url)
+    print(f"{url} answers again after {time.monotonic() - began:.0f} s")
+    # The user need not sign up again: the key from before still opens it.
+    running = asyncio.create_task(link.run())
+    async with asyncio.timeout(120):
+        while link.status is not Status.ONLINE:
+            await asyncio.sleep(0.1)
+    print(f"connected; {len(await link.everything())} things")
+    running.cancel()
 
 
 if __name__ == "__main__":

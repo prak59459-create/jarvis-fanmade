@@ -165,6 +165,8 @@ _ASKED_THEN = ("locks", "delete", "commands")
 _A_PLAN = re.compile(rf"(?P<what>.+?)(?:の|が始まる|がある|、)*{DURATION}前(?:に|になったら|、)*{_TELL}")
 _PLANS = re.compile(r"予定|用事|会議|打ち合わせ|ミーティング|授業|試験|面接|歯医者|病院|約束|アポ")
 _ANY_PLAN = re.compile(r"(?:私の|僕の|俺の)?(?:次の|今度の|今日の|明日の)*(?:予定|用事|約束)?")
+# 「妹の誕生日は5月3日、覚えておいて」 is done at once, whatever day it names.
+_TO_KEEP = re.compile(rf"(?:覚え|おぼえ|記憶し)(?:て|とい?て){PLEASE}$")
 # 「洗濯機が終わったら」, 「荷物が届いたとき」
 _ON_A_CONDITION = re.compile(r"(?:[ただ]ら|[たるい](?:とき|時)に?|たびに?|[えけげせてねべめれ]ば)$")
 
@@ -189,7 +191,7 @@ class Reader:
     def read(self, said: str, now: datetime) -> Later | Asks | None:
         """What is to be done later; None if it is nothing of that kind. Raises CannotDo."""
         text = times.tidy(said)
-        if not _WANTS.search(text):
+        if not _WANTS.search(text) or _TO_KEEP.search(text):
             return None
         begins = _FROM.search(text)
         if begins:

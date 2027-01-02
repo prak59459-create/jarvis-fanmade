@@ -189,7 +189,7 @@ def test_by_the_sun(text: str, rises: bool, shift: float, daily: bool) -> None:
 
 
 def test_the_sun_takes_a_place() -> None:
-    with pytest.raises(NoSuchTime, match="地域"):
+    with pytest.raises(NoSuchTime, match="天気の場所"):
         times.find("日の入りに教えて", AFTERNOON)
 
 
