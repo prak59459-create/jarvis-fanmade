@@ -1,5 +1,6 @@
 """When something is to be done, as it is said and heard. Now it is Wednesday, the sixth of January."""
 
+import re
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -57,6 +58,8 @@ def once(text: str, now: datetime = AFTERNOON, *, wakes: bool = False) -> str:
         ("金曜日の10時に教えて", "08 10:00"),
         ("来週の月曜日の9時に教えて", "11 09:00"),
         ("15日の10時に教えて", "15 10:00"),
+        ("今月の15日の10時に教えて", "15 10:00"),
+        ("15日くらいに教えて", "15 08:00"),
         ("今夜9時に教えて", "06 21:00"),
         ("今夜12時に教えて", "07 00:00"),
         ("深夜2時に教えて", "07 02:00"),
@@ -138,10 +141,59 @@ def test_again_and_again(text: str, time: times.Time) -> None:
         "電気を消して",
         "三つ教えて",
         "今日の天気を教えて",
+        "29日目、教えて",
+        "3日おきに教えて",
+        "15日以内に教えて",
+        "一日中、教えて",
+        "日の出町の天気を教えて",
+        "日の入りの時刻を教えて",
+        "夜明け前のあらすじを教えて",
     ],
 )
 def test_what_is_no_time_for_something(text: str) -> None:
     assert find(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "today", "day"),
+    [
+        ("31日", date(2027, 1, 6), date(2027, 1, 31)),
+        ("5日", date(2027, 1, 6), date(2027, 2, 5)),
+        # Not each month has one.
+        ("29日", date(2027, 2, 3), date(2027, 3, 29)),
+        ("30日", date(2027, 1, 31), date(2027, 3, 30)),
+        ("今月の29日", date(2027, 2, 3), None),
+        ("来月の31日", date(2027, 1, 6), None),
+        ("今月の3日", date(2027, 1, 6), date(2027, 1, 3)),
+        ("2月30日", date(2027, 1, 6), None),
+        ("45日", date(2027, 1, 6), None),
+        ("1月15日(金)", date(2027, 1, 6), date(2027, 1, 15)),
+    ],
+)
+def test_a_day_by_its_number(text: str, today: date, day: date | None) -> None:
+    found = re.fullmatch(rf"{days.DATE}|{days.WORD}|{days.WEEKDAY}", text)
+    assert found and days.named(found.groupdict(), today) == day
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "29日目",
+        "3日間",
+        "3日後",
+        "3日前",
+        "三日おき",
+        "3日ごと",
+        "15日分",
+        "二日酔い",
+        "三日月",
+        "四日市",
+        "明日香さん",
+        "今日子さん",
+    ],
+)
+def test_what_only_begins_like_a_day(text: str) -> None:
+    assert not re.match(rf"{days.DATE}|{days.WORD}|{days.WEEKDAY}", text)
 
 
 @pytest.mark.parametrize(

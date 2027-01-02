@@ -105,6 +105,14 @@ _ASKS = re.compile(
 _ANSWERS = re.compile(
     rf"(?:教え|調べ|聞かせ|話し|見せ|読ん|読み上げ|言っ|伝え|知らせ|報告し|まとめ|要約し|確認し)[てで]{PLEASE}$"
 )
+# Nobody wants to be reminded of these: 「英単語の意味を教えて」, but 「薬を教えて」.
+_INFORMATION = re.compile(
+    r"(?:意味|由来|語源|歴史|理由|原因|コツ|こつ|秘訣|方法|しかた|仕方|おすすめ|オススメ|お薦め|お勧め|レシピ|あらすじ|内容|結末|違い|特徴"
+    r"|主題歌|歌詞|曲|主演|キャスト|出演者|作者|著者|有名人|芸能人|名物|特産|名前|読み|英語|発音|時刻|値段|価格|料金|相場|場所|住所|お?店"
+    r"|カロリー|栄養|成分|材料|効果|効能|症状|対策|種類|一覧|ランキング|順位|結果|スコア|人口|面積|高さ|長さ|重さ|距離|速さ|深さ|広さ|大きさ"
+    r"|ニュース|情報|評判|口コミ|人気|流行|ルール|定義|概要|要点|例文|ことわざ|四字熟語|雑学|豆知識|名言|花言葉|誕生石|占い|運勢|天気|気温)"
+    rf"(?:を|は|って|、)*(?:教え|言っ|伝え|知らせ)[てで]{PLEASE}$"
+)
 # 「明日から毎日7時に」
 _FROM = re.compile(
     rf"(?P<first>{days.WORD}|{days.WEEKDAY}|{days.DATE}|今夜|今晩|明朝|来週|再来週|来月)から(?:は|ずっと|、)*(?=毎|平日|週末|土日|いつも)"
@@ -115,10 +123,14 @@ _ALWAYS = re.compile(r"^(?:これから|今後|以後|今度から|次から|い
 _OF_ONE = re.compile(rf"(?<=[時分半朝晩夜後日曜出り前])の(?={ALARM}|{_TIMER}|リマイン|お?知らせ|通知)")
 _SET_TO = re.compile(r"(?<=[時分半])で(?=、?(?:セット|設定|お願い|かけ|掛け|鳴ら))")
 # 「明日起こして」
+_PART_OF_IT = r"の?(?:朝|昼|夕方|夜|晩)"
+_GOES_ON = r"(?!から|まで|以)(?=[^のはもがをに、\d〇一二三四五六七八九十朝昼夕夜晩午正早深])"
 _BARE_DAY = re.compile(
-    rf"^(?:{days.WORD}|{days.WEEKDAY}|{days.DATE})(?:の?(?:朝|昼|夕方|夜|晩))?(?=[^のはもがをに、\d〇一二三四五六七八九十朝昼夕夜晩午正早深])"
-    r"|^(?:今夜|今晩|明朝|明晩)(?=[^のはもがをに、\d〇一二三四五六七八九十])"
+    rf"^(?:{days.WORD}(?:{_PART_OF_IT})?|今夜|今晩|明朝|明晩"
+    rf"|(?:{days.WEEKDAY}|{days.DATE})(?:{_PART_OF_IT}|(?={_WAKE}|{ALARM}|{_TIMER}|{_TELL}))){_GOES_ON}"
 )
+# What follows a day of the week or of the month may belong to it: 「日曜大工」, 「金曜ロードショー」, 「15日締め」.
+_BARE_DATE = re.compile(rf"^(?:{days.WEEKDAY}|{days.DATE}){_GOES_ON}")
 _UNTIL = re.compile(r"(?<=[時分半後前出り])まで(?!に)(?:の間)?(?:は|だけ|ずっと|、)*")
 _FOR = re.compile(rf"{DURATION}(?:間)?(?:だけ|ほど|くらい|ぐらい)?(?![後前ごお毎経たでのにもか以])(?:は|、)?")
 
@@ -221,6 +233,8 @@ class Reader:
 
     def _for_itself(self, text: str, now: datetime) -> Later | Asks | None:
         text = _BARE_DAY.sub(r"\g<0>、", _SET_TO.sub("に", _OF_ONE.sub("に", text)))
+        if _LINKED.search(text):
+            text = _BARE_DATE.sub(r"\g<0>、", text)
         for read in (
             self._when_it_happens,
             self._timer,
@@ -358,6 +372,10 @@ class Reader:
             if found.vague or (not soon and _ASKS.search(words)):
                 # 「明日、傘がいるか教えて」 wants to know it now.
                 return None
+        belongs = found.vague and words and text[found.end - 1] not in "に、"
+        if belongs and deed is None and not _LINKED.search(rest):
+            # 「毎日新聞の社説を教えて」, 「平日ランチのおすすめを教えて」
+            return None
         if kind is Kind.REMINDER and not words and isinstance(found.time, Once) and found.time.after:
             return Later(Rule(Kind.TIMER, found.time))
         return self._later(Rule(kind, found.time, words), deed)
@@ -411,7 +429,8 @@ class Reader:
             return Kind.TASK, rest, deed
         if not _WANTS.search(rest):
             return None
-        knows = self._hands.concerns(rest) or router.job_for(rest) is not Job.TALK or _ASKS.search(rest)
+        asks = _ASKS.search(rest) or _INFORMATION.search(rest)
+        knows = self._hands.concerns(rest) or router.job_for(rest) is not Job.TALK or asks
         said = None if knows else _TOLD.fullmatch(rest)
         if said and len(said["what"]) <= _LONGEST_NAME and not _NO_NAME.search(said["what"]):
             # 「7時に薬を教えて」

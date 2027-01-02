@@ -152,7 +152,9 @@ _SUN = re.compile(
     r"(?P<daily>毎日|毎朝|毎晩|毎夕|毎夜|いつも)?[の、]?(?:明日の?|今日の?)?"
     r"(?:(?P<up>日の出|夜明け|日が(?:昇っ|のぼっ|出)たら|明るくなったら)"
     r"|(?P<down>日の入り?|日没|日暮れ|日が(?:沈んだ|しずんだ|暮れた|落ちた)ら|暗くなったら))(?:の|から)?"
-    rf"(?:{DURATION}(?P<way>前|後))?(?:に?なったら|に|、|で)?"
+    rf"(?:{DURATION}(?P<way>前|後)|後)?"
+    # 「日の出町の天気」 and 「夜明け前のあらすじ」 are something else.
+    r"(?:(?<=[ら後前])(?![のはもがを])|(?:と同時|ちょうど|ごろ|頃|くらい|ぐらい)*(?:に?なったら|に|、|で|$))、?"
 )
 
 # What is meant by a part of the day alone
@@ -199,7 +201,8 @@ def find(
     ):
         for found in pattern.finditer(text):
             said = found.groupdict()
-            vague = "noon" in said and _clock(said) is None
+            # Who is to be woken in three days wants to be asked when.
+            vague = _clock(said) is None if "noon" in said else wakes and bool(said.get("count"))
             if not found[0].strip("に、,はで") or (vague and found[0].endswith("は")):
                 # 「明日は晴れるか教えて」 is to be answered now.
                 continue

@@ -186,6 +186,7 @@ async def test_again_and_again(evening: Evening, text: str, said: str, when: obj
         ("アラームをかけて", "6時半", "明日の6時30分に、アラームを鳴らします。"),
         ("明日起こして", "7時に", "明日の7時に、アラームを鳴らします。"),
         ("明日の朝起こして", "7時", "明日の7時に、アラームを鳴らします。"),
+        ("3日後に起こして", "7時", "土曜日の7時に、アラームを鳴らします。"),
     ],
 )
 async def test_what_was_left_out_is_asked_for(
@@ -234,10 +235,47 @@ async def test_something_else_is_no_answer(evening: Evening) -> None:
         "通知を見せて",
         "あと何分",
         "体温を測って",
+        # Names, and words of their own, in which there is a day or a time
+        "二日酔いに効くものを教えて",
+        "三日月の写真を見せて",
+        "四日市の天気を教えて",
+        "15日目の晩ご飯はカレーって教えて",
+        "3日おきに水やりを教えて",
+        "一日中雨か教えて",
+        "15日締めの意味を教えて",
+        "1月15日生まれの有名人を教えて",
+        "明日香さんの連絡先を教えて",
+        "日曜大工のコツを教えて",
+        "火曜サスペンス劇場の主題歌を教えて",
+        "毎日新聞の社説を教えて",
+        "平日ランチのおすすめを教えて",
+        "土日料金を教えて",
+        "日の出町の天気を教えて",
+        "夜明け前のあらすじを教えて",
+        "明日から本気を出すって言って",
     ],
 )
 def test_what_is_not_for_later(evening: Evening, text: str) -> None:
     assert evening.routines.grasp(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("日曜にゴミ出しを教えて", "日曜日の8時に、「ゴミ出し」とお知らせします。"),
+        ("日曜ゴミ出しって教えて", "日曜日の8時に、「ゴミ出し」とお知らせします。"),
+        ("土曜の朝ゴミ出しを教えて", "土曜日の7時に、「ゴミ出し」とお知らせします。"),
+        ("明日ゴミ出し教えて", "明日の8時に、「ゴミ出し」とお知らせします。"),
+        ("毎朝天気を教えて", "毎日7時に、「天気を教えて」にお答えします。"),
+        ("毎朝、ニュースを教えて", "毎日7時に、「ニュースを教えて」にお答えします。"),
+        ("15日リマインドして", "1月15日金曜日の8時にお知らせします。"),
+        ("7時に薬を教えて", "今日の19時に、「薬」とお知らせします。"),
+        # Not a word of which one could be reminded, but a question
+        ("明日の7時に英単語の意味を教えて", "明日の7時に、「英単語の意味を教えて」にお答えします。"),
+    ],
+)
+async def test_a_day_without_an_hour(evening: Evening, text: str, said: str) -> None:
+    assert await evening.says(text) == said
 
 
 @pytest.mark.parametrize(

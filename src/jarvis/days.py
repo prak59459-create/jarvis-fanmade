@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import date, datetime, timedelta
 
 WEEKDAYS = "月火水木金土日"
@@ -25,10 +26,16 @@ _DIGITS = {letter: value for value, letter in enumerate("〇一二三四五六�
 NUMBER = r"(?:\d+(?:\.\d+)?|[〇一二三四五六七八九十百]+)"
 _N = r"(?:\d{1,2}|[一二三四五六七八九十]{1,3})"
 
-DATE = (
-    rf"(?:(?:(?P<month>{_N})月|(?P<next_month>来月)の?|今月の?)?(?P<day>{_N})日)(?:\((?:[月火水木金土日])\))?"
+# 「29日目」, 「3日間」 and 「三日おき」 count days, and 「二日酔い」, 「三日月」 and 「四日市」 are words of their own.
+_NO_DATE = (
+    "目|間|前|後|分|以内|以上|以下|ごと|毎|おき|ぶり|連続|ずつ|中(?!に)|かけて?|がかり|坊主|酔|月|市|町"
 )
-WORD = rf"(?P<word>{'|'.join(sorted(DAY_WORDS, key=len, reverse=True))})"
+DATE = (
+    rf"(?:(?:(?P<month>{_N})月|(?P<next_month>来月)の?|(?P<this_month>今月)の?)?(?P<day>{_N})日(?!{_NO_DATE}))"
+    r"(?:\((?:[月火水木金土日])\))?"
+)
+# 「明日香さん」 and 「今日子さん」 are people.
+WORD = rf"(?P<word>{'|'.join(sorted(DAY_WORDS, key=len, reverse=True))})(?!香|葉|子(?!供|ども))"
 WEEKDAY = r"(?P<after>今週|来週|再来週|次|今度)?の?(?P<weekday>[月火水木金土日])曜日?"
 
 
@@ -66,10 +73,22 @@ def _dated(said: Mapping[str, str | None], today: date) -> date | None:
             return found if found >= today - timedelta(days=60) else found.replace(year=today.year + 1)
         if said["next_month"]:
             return next_month(today).replace(day=day)
-        found = today.replace(day=day)
-        return found if found >= today else next_month(today).replace(day=day)
+        if said["this_month"]:
+            return today.replace(day=day)
     except ValueError:
         return None
+    return _next(day, today)
+
+
+def _next(day: int, today: date) -> date | None:
+    """「31日」 said in February is in March."""
+    month = today
+    for _ in range(3):
+        with suppress(ValueError):
+            if (found := month.replace(day=day)) >= today:
+                return found
+        month = next_month(month)
+    return None
 
 
 def next_month(day: date) -> date:
