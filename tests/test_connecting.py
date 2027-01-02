@@ -251,12 +251,15 @@ class VirtualBox:
         self.broken: dict[str, str] = {}
         # It does not react to its button.
         self.deaf = False
+        # Its network hangs, until it is made anew.
+        self.mute = False
         # Where it notes down which machines there are
         self.file = config.home() / "VirtualBox" / "VirtualBox.xml"
         self._card = card
         monkeypatch.setenv("VBOX_USER_HOME", str(self.file.parent))
         monkeypatch.setattr(machine, "manager", lambda: "VBoxManage")
         monkeypatch.setattr(machine, "_run", self._run)
+        monkeypatch.setattr(machine, "_says_something", self._says_something)
         monkeypatch.setattr(pairing, "addresses", lambda: ["192.168.1.5"])
 
     async def _run(self, program: str, *what: str, limit: float) -> str:
@@ -302,6 +305,7 @@ class VirtualBox:
             case "startvm", name, *_:
                 self.running.add(name)
                 self.dead.discard(name)
+                self.mute = False
             case "controlvm", name, "acpipowerbutton" if self.deaf:
                 pass
             case "controlvm", name, "nic1" | "natpf1" as part, how:
@@ -314,6 +318,10 @@ class VirtualBox:
                 about = {**self.machines[name], "VMState": state}
                 return "\n".join(f'{what}="{how}"' for what, how in about.items())
         return ""
+
+    async def _says_something(self, url: str) -> bool:
+        assert url == "http://127.0.0.1:8123"
+        return not self.mute
 
     def die(self) -> None:
         self.dead |= self.running
@@ -489,6 +497,77 @@ async def test_a_machine_that_has_died_is_started_again(monkeypatch: pytest.Monk
             await asyncio.sleep(0.01)
     keeping.cancel()
     await asyncio.gather(keeping, return_exceptions=True)
+
+
+@pytest.mark.parametrize("sleeps", [True, False])
+async def test_a_machine_falls_silent(monkeypatch: pytest.MonkeyPatch, sleeps: bool) -> None:
+    """The network that VirtualBox plays hangs. A new one is made, and the machine goes on where it was."""
+    monkeypatch.setattr(machine, "_LOOKS", 0.01)
+    monkeypatch.setattr(machine, "_MUTE", 0.1)
+    box = VirtualBox(monkeypatch)
+    box.machines[machine.NAME] = {"nic1": "nat"}
+    keeping = asyncio.create_task(machine.keep_up(load().folders.home, "http://127.0.0.1:8123", lambda: True))
+    async with asyncio.timeout(10):
+        while not box.running:
+            await asyncio.sleep(0.01)
+        # Home Assistant is not ready yet, but something is there.
+        await asyncio.sleep(0.3)
+        assert [what[0] for what in box.told].count("startvm") == 1
+        if not sleeps:
+            fails, run = NotBuilt("VBoxManage が終わりません。"), box._run
+
+            async def _run(program: str, *what: str, limit: float) -> str:
+                if what[-1] == "savestate":
+                    raise fails
+                return await run(program, *what, limit=limit)
+
+            monkeypatch.setattr(machine, "_run", _run)
+        box.mute = True
+        while box.mute:
+            await asyncio.sleep(0.01)
+    keeping.cancel()
+    await asyncio.gather(keeping, return_exceptions=True)
+    assert ("controlvm", machine.NAME, "savestate" if sleeps else "poweroff") in box.told
+    assert box.running and [what[0] for what in box.told].count("startvm") == 2
+
+
+async def test_the_machine_falls_silent_while_it_is_set_up(
+    image: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box = VirtualBox(monkeypatch, card="169.254.1.1")
+    monkeypatch.setattr(machine, "_MUTE", -1.0)
+
+    async def is_there(url: str) -> bool:
+        started = [what[0] for what in box.told].count("startvm")
+        box.mute = started < 3
+        return started == 3
+
+    monkeypatch.setattr(machine, "is_there", is_there)
+    sleeping = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleeping(0))
+    assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
+    assert box.told.count(("controlvm", machine.NAME, "savestate")) == 2
+
+
+async def test_what_counts_as_a_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(machine, "_A_WORD", 0.2)
+    answers = b"HTTP/1.1 404 Not Found"
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if answers == b"nothing":
+            await asyncio.sleep(1)
+        writer.write(answers)
+        writer.close()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        assert await machine._says_something(url)
+        # The machine is there, but Home Assistant is not.
+        answers = b""
+        assert await machine._says_something(url)
+        answers = b"nothing"
+        assert not await machine._says_something(url)
+    assert not await machine._says_something(url)
 
 
 async def test_half_a_machine_is_taken_away(image: list[Path], monkeypatch: pytest.MonkeyPatch) -> None:

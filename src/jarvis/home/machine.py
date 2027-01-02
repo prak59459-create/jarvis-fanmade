@@ -58,6 +58,8 @@ _INSTALL_LIMIT = 1200.0
 _TRIES = 3
 # So often it is looked whether it has died. It takes ever longer if that happens again and again.
 _LOOKS, _LOOKS_RARELY = 60.0, 3600.0
+# How long it may say nothing at all before it gets a new network, and how long a word may take.
+_MUTE, _A_WORD = 180.0, 8.0
 
 
 class NotBuilt(Exception):
@@ -139,19 +141,69 @@ async def keep_up(folder: Path, url: str, missed: Callable[[], bool]) -> None:
     `missed`: whether nobody gets through to Home Assistant. Otherwise there is nothing to look after.
     """
     await start(folder, url)
-    pause = _LOOKS
+    pause, silence = _LOOKS, _Silence(url)
     while True:
         await asyncio.sleep(pause)
         if not missed():
-            pause = _LOOKS
+            pause, silence = _LOOKS, _Silence(url)
             continue
         try:
             if await _has_died():
                 log.warning("the machine has died; it is started again")
                 pause = min(2 * pause, _LOOKS_RARELY)
                 await start(folder, url)
+            elif await is_running() and await silence.is_too_long():
+                pause = min(2 * pause, _LOOKS_RARELY)
+                await _wake(folder, url)
         except NotBuilt as error:
             log.warning("the machine does not come back: %s", error)
+
+
+class _Silence:
+    """How long nothing at all has come from a machine that runs, not even that nobody is there.
+
+    That happens behind this PC, when the network that VirtualBox plays for it hangs.
+    """
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._heard = self._now()
+
+    async def is_too_long(self) -> bool:
+        if self._url != _BEHIND or await _says_something(self._url):
+            self._heard = self._now()
+        elif self._now() - self._heard > _MUTE:
+            self._heard = self._now()
+            return True
+        return False
+
+    def _now(self) -> float:
+        return asyncio.get_running_loop().time()
+
+
+async def _says_something(url: str) -> bool:
+    """Whether the machine does anything when somebody knocks, even if it only shuts the door."""
+    parts = urlsplit(url)
+    try:
+        async with asyncio.timeout(_A_WORD):
+            reader, writer = await asyncio.open_connection(parts.hostname, parts.port or 80)
+            with contextlib.closing(writer), contextlib.suppress(ConnectionError):
+                writer.write(b"GET / HTTP/1.0\r\n\r\n")
+                await reader.read(1)
+        return True
+    except (OSError, TimeoutError):
+        return False
+
+
+async def _wake(folder: Path, url: str) -> None:
+    """Gives the machine a new network. It sleeps for that, and then goes on where it was."""
+    log.warning("nothing comes from the machine any more; it goes on with a new network")
+    try:
+        await _manage("controlvm", NAME, "savestate")
+    except NotBuilt as error:
+        log.warning("it does not go to sleep: %s", error)
+        await _manage("controlvm", NAME, "poweroff")
+    await start(folder, url)
 
 
 async def _has_died() -> bool:
@@ -306,7 +358,7 @@ async def _wait(folder: Path, tell: Teller, first_sign: float) -> str:
         url = _BEHIND
     loop = asyncio.get_running_loop()
     end = loop.time() + _FIRST_START
-    tries = _TRIES
+    tries, silence = _TRIES, _Silence(url)
     while loop.time() < end:
         if await is_there(url):
             return url
@@ -316,6 +368,8 @@ async def _wait(folder: Path, tell: Teller, first_sign: float) -> str:
                 raise NotBuilt("仮想のパソコンが止まりました。もう一度始めてください。")
             log.warning("the machine has died; it is started again")
             await start(folder, url)
+        elif await silence.is_too_long():
+            await _wake(folder, url)
         await asyncio.sleep(3)
     raise NotBuilt(f"Home Assistant の準備が終わりません。あとで {url} を開いてみてください。")
 

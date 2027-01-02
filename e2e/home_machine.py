@@ -72,6 +72,7 @@ async def main(folder: Path, screens: Path) -> bool:
     print(f"connected; {len(await link.everything())} things")
     await link.call("persistent_notification.create", {"message": "JARVIS がつながりました。"})
     running.cancel()
+    await fall_silent(folder, url)
     began = time.monotonic()
     await machine.stop()
     print(f"closed down after {time.monotonic() - began:.0f} s")
@@ -80,6 +81,25 @@ async def main(folder: Path, screens: Path) -> bool:
     print(f"there again after {time.monotonic() - began:.0f} s")
     await move(folder, url, link)
     return True
+
+
+async def fall_silent(folder: Path, url: str) -> None:
+    """Nothing comes from the machine any more, as if its network hung, which happens with VirtualBox."""
+    if url != machine._BEHIND:
+        return
+    usual = machine._LOOKS, machine._MUTE
+    machine._LOOKS, machine._MUTE = 5.0, 20.0
+    began = time.monotonic()
+    await machine._manage("controlvm", machine.NAME, "pause")
+    assert not await machine._says_something(url)
+    keeping = asyncio.create_task(machine.keep_up(folder, url, lambda: True))
+    async with asyncio.timeout(600):
+        while not await sign_in.is_there(url):
+            assert not keeping.done(), keeping.exception()
+            await asyncio.sleep(1)
+    keeping.cancel()
+    machine._LOOKS, machine._MUTE = usual
+    print(f"fell silent, and answers again after {time.monotonic() - began:.0f} s")
 
 
 async def start(folder: Path, url: str) -> None:
