@@ -182,6 +182,7 @@ struct Things: View {
             }
         }
         .listStyle(.insetGrouped)
+        .ringing()
     }
 }
 

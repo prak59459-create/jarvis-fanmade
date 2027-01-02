@@ -21,6 +21,9 @@ nonisolated struct News: Decodable {
     var computer: Computer?
     var weather: Weather?
     var home: Home?
+    var later: Later?
+    var rings: Rings?
+    var suggest: Suggest?
 
     init(_ json: Data) throws {
         let decoder = JSONDecoder()
@@ -34,6 +37,8 @@ nonisolated struct Hello: Decodable {
     let `protocol`: Int
     let version: String
     let addresses: [String]
+    /// What time it is on the PC.
+    let clock: Date?
 }
 
 nonisolated struct Doing: Decodable, Equatable {

@@ -72,6 +72,12 @@ class Host(Protocol):
 
     def pause_rule(self, number: int, now: bool) -> None: ...
 
+    def hush(self, now: bool) -> None:
+        """Whether it is not to speak by itself any more today."""
+
+    def allow_again(self, about: str) -> None:
+        """What the user did not want to hear of may be told again."""
+
     def turn_microphone(self, mode: str) -> None: ...
 
     def choose(self, wish: str) -> bool: ...
@@ -208,6 +214,10 @@ class Door:
                 self._host.drop_rule(number)
             case {"later": {"pause": int(number), "now": bool(now)}}:
                 self._host.pause_rule(number, now)
+            case {"suggest": {"hush": bool(now)}}:
+                self._host.hush(now)
+            case {"suggest": {"again": str(about)}}:
+                self._host.allow_again(about)
             case {"microphone": "off" | "standby" | "open" as mode}:
                 self._host.turn_microphone(mode)
             case {"home": {"id": str(id), "action": str(action), **more}}:

@@ -15,6 +15,7 @@ struct Cards: View {
         TimeOfDay()
         Forecast()
         Plans()
+        Coming()
         AtHome()
         Work()
         Load()

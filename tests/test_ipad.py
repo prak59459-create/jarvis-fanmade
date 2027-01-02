@@ -175,6 +175,12 @@ class Host:
     def pause_rule(self, number: int, now: bool) -> None:
         self.done.append(("pause", number, now))
 
+    def hush(self, now: bool) -> None:
+        self.done.append(("hush", now))
+
+    def allow_again(self, about: str) -> None:
+        self.done.append(("again", about))
+
     def turn_microphone(self, mode: str) -> None:
         self.done.append(("microphone", mode))
 
@@ -296,6 +302,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         await ipad.wants(later={"add": "平日の7時に起こして"})
         await ipad.wants(later={"pause": 3, "now": True})
         await ipad.wants(later={"drop": 3})
+        await ipad.wants(suggest={"hush": True})
+        await ipad.wants(suggest={"again": "downloads"})
         # A model of any name would be loaded, and so on.
         for unknown in (
             "nonsense",
@@ -306,6 +314,7 @@ async def test_what_the_ipad_can_do(house: House) -> None:
             '{"put_off": 1e9}',
             '{"later": {"drop": "all"}}',
             '{"later": {"add": ""}}',
+            '{"suggest": {"hush": "yes"}}',
         ):
             await ipad.link.send(unknown)
         await ipad.wants(say="おわり")
@@ -324,6 +333,8 @@ async def test_what_the_ipad_can_do(house: House) -> None:
         ("add", "平日の7時に起こして"),
         ("pause", 3, True),
         ("drop", 3),
+        ("hush", True),
+        ("again", "downloads"),
         "おわり",
     ]
 

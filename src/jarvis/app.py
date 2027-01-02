@@ -339,6 +339,10 @@ class App:
         """JARVIS does not speak by itself any more today, or may again."""
         self.initiative.hush(self.initiative.next_morning if now else None)
 
+    def allow_again(self, about: str) -> None:
+        """What the user did not want to hear of may be told again."""
+        self.initiative.allow_again(about)
+
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
             why = "起動しませんでした" if server.command else "入っていません"

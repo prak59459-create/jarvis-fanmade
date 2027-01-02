@@ -10,7 +10,7 @@ final class DisplayTests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
-        try await tell(["code": "", "microphone": "standby", "talking": false])
+        try await tell(["code": "", "microphone": "standby", "talking": false, "later": ""])
     }
 
     @MainActor func testTheFirstTime() async throws {
@@ -80,6 +80,46 @@ final class DisplayTests: XCTestCase {
         try comes(rooms)
     }
 
+    @MainActor func testWhatIsToCome() async throws {
+        let app = try connected()
+        let card = app.buttons["coming"]
+        try comes(card)
+        card.tap()
+        let five = app.buttons["5分のタイマーを始める"]
+        try comes(five)
+        five.tap()
+        let timer = app.staticTexts["タイマー"].firstMatch
+        try comes(timer)
+        let promise = app.staticTexts["毎日23時に、「薬を飲む」とお知らせします。"].firstMatch
+        try write(app, "毎晩11時に薬を飲むように言って", into: "例: 平日の7時に起こして") {
+            promise.waitForExistence(timeout: 5)
+        }
+        let use = app.switches["薬を飲むを使う"].firstMatch
+        try comes(use)
+        take("later")
+        // It is put to rest, and stays there.
+        use.tap()
+        try comes(app.staticTexts["止めているもの"].firstMatch)
+        XCTAssertEqual(use.value as? String, "0")
+        timer.swipeLeft()
+        app.buttons["消す"].firstMatch.tap()
+        try goes(timer)
+        app.buttons["完了"].tap()
+
+        try await tell(["say": "2秒タイマー"])
+        let rings = app.otherElements["rings"]
+        try comes(rings)
+        try comes(rings.staticTexts["2秒経ちました。"].firstMatch)
+        take("rings")
+        rings.buttons["あと1分"].tap()
+        try goes(rings)
+        try await tell(["later": ""])
+        try await tell(["say": "1秒後に教えて"])
+        try comes(rings)
+        rings.buttons["止める"].tap()
+        try goes(rings)
+    }
+
     @MainActor func testThePictures() async throws {
         let app = try connected()
         try ask(app, "今日の大阪の天気を教えて")
@@ -89,6 +129,9 @@ final class DisplayTests: XCTestCase {
         try comes(app.staticTexts["明日の予定は、12時から映画です。"].firstMatch)
         try ask(app, "PythonでCSVを読み込むコードを書いて")
         try comes(app.staticTexts["1 行目を見出しとして使います。"].firstMatch)
+        for plan in ["パスタのタイマーを8分で", "平日の7時に起こして", "玄関のドアが開いたら寝室の電気をつけて"] {
+            try await tell(["later": plan])
+        }
         // Everything is there again after a start, and the keyboard is gone.
         app.terminate()
         try await tell(["microphone": "open", "talking": true])
@@ -153,10 +196,17 @@ final class DisplayTests: XCTestCase {
         try comes(app.buttons["カメラを使わずに入力する…"])
     }
 
-    /// Types it, and waits until JARVIS has it. The first keyboard after the start of the iPad takes its time,
-    /// and what is typed meanwhile gets lost.
     @MainActor private func ask(_ app: XCUIApplication, _ text: String, line: UInt = #line) throws {
-        let name = "JARVIS に話しかける"
+        try write(app, text, into: "JARVIS に話しかける", line: line) {
+            app.staticTexts[text].firstMatch.waitForExistence(timeout: 5)
+        }
+    }
+
+    /// Types it into the field with this name, until JARVIS has it. The first keyboard after the start of the iPad
+    /// takes its time, and what is typed meanwhile gets lost.
+    @MainActor private func write(
+        _ app: XCUIApplication, _ text: String, into name: String, line: UInt = #line, until hasArrived: () -> Bool
+    ) throws {
         let field = app.textFields[name]
         try comes(field, line: line)
         for _ in 1...5 {
@@ -169,7 +219,7 @@ final class DisplayTests: XCTestCase {
             field.typeText(text)
             guard field.value as? String == text, isReady(field) else { continue }
             field.typeText("\n")
-            if app.staticTexts[text].firstMatch.waitForExistence(timeout: 5) { return }
+            if hasArrived() { return }
         }
         take("not typed")
         XCTFail("「\(text)」 does not get to JARVIS", line: line)
@@ -180,6 +230,14 @@ final class DisplayTests: XCTestCase {
         if !element.waitForExistence(timeout: 15) {
             take("missing")
             XCTFail("\(element) does not come", line: line)
+            throw Stop()
+        }
+    }
+
+    @MainActor private func goes(_ element: XCUIElement, line: UInt = #line) throws {
+        if !element.waitForNonExistence(timeout: 15) {
+            take("still there")
+            XCTFail("\(element) does not go away", line: line)
             throw Stop()
         }
     }

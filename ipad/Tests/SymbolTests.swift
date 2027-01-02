@@ -17,4 +17,8 @@ struct SymbolTests {
         #expect(UIImage(systemName: thing.symbol) != nil, "\(thing.symbol)")
         #expect((thing.symbol == "powerplug") == (kind == "plug"))
     }
+
+    @Test(arguments: Rule.Kind.allCases) func everythingForLaterHasASymbol(kind: Rule.Kind) {
+        #expect(UIImage(systemName: kind.symbol) != nil, "\(kind.symbol)")
+    }
 }

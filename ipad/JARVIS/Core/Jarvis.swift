@@ -125,6 +125,23 @@ final class Jarvis {
     /// Has something done at home.
     func touch(_ touch: Touch) { wish(["home": touch]) }
 
+    /// What rings is to ring again later.
+    func putOff(_ seconds: Double) { wish(["put_off": Int(seconds)]) }
+
+    /// Something is to be done later, such as 「平日の7時に起こして」. What came of it is told in the conversation.
+    func plan(_ text: String) { wish(["later": Change(add: text)]) }
+
+    func drop(_ rule: Rule) { wish(["later": Change(drop: rule.id)]) }
+
+    /// Puts it to rest, or has it go on.
+    func pause(_ rule: Rule, _ now: Bool) { wish(["later": Change(pause: rule.id, now: now)]) }
+
+    /// Whether JARVIS is to be silent for the rest of the day unless it is asked.
+    func hush(_ now: Bool) { wish(["suggest": ["hush": now]]) }
+
+    /// What the user did not want to hear of may be told again.
+    func allow(_ refused: Suggest.Refused) { wish(["suggest": ["again": refused.about]]) }
+
     /// Lets the PC know what is planned, or that it is not to know any more.
     func tellPlans() {
         guard contact == .there else { return }
@@ -210,6 +227,15 @@ extension UserDefaults {
             return jarvis
         }
 
+        /// The same while the alarm goes off.
+        static var ringing: Jarvis {
+            let jarvis = sample
+            let alarm = #"{"rings": {"tone": "alarm", "text": "7時です。", "later": 300}}"#
+            if let news = try? News(Data(alarm.utf8)) { jarvis.board.take(news) }
+            return jarvis
+        }
+
+        private static let now = Int(Date.now.timeIntervalSince1970)
         private static let whatThePCTells = """
             {"state": {"doing": "GENERATING", "talking": true, "microphone": "open", "asks": false},
              "experts": {"here": "gemma4:12b-it-qat", "services": [["groq", "Groq"]], "first": "local"},
@@ -244,7 +270,21 @@ extension UserDefaults {
                       {"id": "lock.entrance", "name": "スマートロック", "kind": "lock", "on": false, "text": "施錠",
                        "tap": "unlock", "asks": true}]}],
                 "scenes": [{"id": "scene.movie", "name": "映画モード", "action": "run_scene"},
-                           {"id": "script.bed", "name": "寝る準備", "action": "run_scene"}]}}
+                           {"id": "script.bed", "name": "寝る準備", "action": "run_scene"}]},
+             "later": {"rules": [
+                {"id": 1, "kind": "timer", "what": "パスタ", "when": "", "due": \(now + 277), "length": 480,
+                 "active": true, "pauses": false},
+                {"id": 2, "kind": "reminder", "what": "洗濯物を取り込む", "when": "", "due": \(now + 5400), "length": 0,
+                 "active": true, "pauses": false},
+                {"id": 3, "kind": "alarm", "what": "アラーム", "when": "平日の7時", "due": \(now + 56000), "length": 0,
+                 "active": true, "pauses": true},
+                {"id": 4, "kind": "task", "what": "リビングの電気をつける", "when": "玄関のドアが開いたら", "due": null,
+                 "length": 0, "active": true, "pauses": true},
+                {"id": 5, "kind": "alarm", "what": "アラーム", "when": "土日の9時", "due": null, "length": 0,
+                 "active": false, "pauses": true}]},
+             "rings": {"tone": "", "text": "", "later": 0},
+             "suggest": {"quiet": false, "until": null,
+                         "refused": [{"about": "downloads", "text": "ダウンロードのフォルダに、30GBたまっています。"}]}}
             """
     }
 #endif

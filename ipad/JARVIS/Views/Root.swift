@@ -11,7 +11,7 @@ struct Root: View {
             if jarvis.invitation == nil {
                 Welcome()
             } else {
-                Display()
+                Display().ringing()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

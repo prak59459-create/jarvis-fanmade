@@ -109,7 +109,7 @@ class Views(QWidget):
         page.dropped.connect(lambda number: self._do(lambda app: app.drop_rule(number)))
         page.paused.connect(lambda number, now: self._do(lambda app: app.pause_rule(number, now)))
         page.hushed.connect(lambda now: self._do(lambda app: app.hush(now)))
-        page.allowed_again.connect(lambda about: self._do(lambda app: app.initiative.allow_again(about)))
+        page.allowed_again.connect(lambda about: self._do(lambda app: app.allow_again(about)))
         page.wants_settings.connect(lambda: self.wants_settings.emit(_SETTINGS))
 
     def _listen_to_memory(self) -> None:

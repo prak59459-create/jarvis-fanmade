@@ -126,6 +126,7 @@ async def serve(app: App, settings: config.Config) -> None:
     """Does what the tests ask for, one after the other."""
     loop = asyncio.get_running_loop()
     port = settings.ipad.port
+    plans: set[asyncio.Task[str]] = set()
 
     def do(what: str, how: Any) -> None:
         match what:
@@ -140,6 +141,11 @@ async def serve(app: App, settings: config.Config) -> None:
                 app._bus.publish(Talking(how))
             case "say":
                 app.say(how)
+            case "later" if how:
+                plans.add(loop.create_task(app.plan_later(how)))
+            case "later":
+                for rule in app.rules:
+                    app._routines.rules.drop(rule.id)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
