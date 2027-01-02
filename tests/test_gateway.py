@@ -225,6 +225,20 @@ def test_the_record_stays(home: Path) -> None:
     store.close()
 
 
+async def test_what_was_done_in_a_while(
+    gateway: Gateway, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = 1000.0
+    monkeypatch.setattr("jarvis.gateway.record.time.time", lambda: clock)
+    deed = gateway.grasp("つけて")
+    assert deed
+    for late in (False, True, False):
+        clock += 60
+        await gateway.perform(deed, wish="電気をつけて", agreed=False, late=late)
+    assert [(entry.at, entry.late) for entry in gateway.record.since(1120)] == [(1120, True), (1180, False)]
+    assert [entry.at for entry in gateway.record.latest()] == [1180, 1120, 1060]
+
+
 def test_the_settings_for_it(home: Path) -> None:
     file = home / "config.toml"
     file.write_text('[allow]\nlocks = "auto"\n', encoding="utf-8")

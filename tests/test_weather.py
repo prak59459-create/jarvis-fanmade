@@ -75,6 +75,22 @@ def test_what_the_weather_is_called(code: int, words: str) -> None:
     assert weather.words(code) == words
 
 
+def test_what_falls() -> None:
+    assert [weather.falls(code) for code in (0, 3, 48)] == ["", "", ""]
+    assert [weather.falls(code) for code in (51, 61, 67, 80, 95, 99)] == ["雨"] * 6
+    assert [weather.falls(code) for code in (71, 77, 85, 86)] == ["雪"] * 4
+
+
+def test_the_weather_of_the_day_in_a_sentence() -> None:
+    now = weather.Weather(
+        "東京都 渋谷区", 53, 6.6, weather.Day(55, 7.8, 2.3, 98), weather.Day(0, 14.2, 1.0, None)
+    )
+    assert weather.brief(now, "今日") == (
+        "今日の渋谷区は霧雨、最高8度、最低2度です。傘を持って行くとよいです。"
+    )
+    assert weather.brief(now, "明日") == "明日の渋谷区は快晴、最高14度、最低1度です。"
+
+
 @pytest.mark.parametrize(
     ("text", "said"),
     [

@@ -22,6 +22,10 @@ from jarvis.store import open_store
 # A Wednesday
 NOW = datetime(2027, 1, 6, 15, 20)
 LIVING_LIGHTS = ("light.ceiling", "light.stand")
+_BECOMES = {
+    **{"turn_on": "on", "turn_off": "off", "lock": "locked", "unlock": "unlocked"},
+    **{"open_cover": "open", "close_cover": "closed"},
+}
 
 
 class Link:
@@ -41,7 +45,7 @@ class Link:
         self.told.append(f"{service} {', '.join(things)}")
         does = service.partition(".")[2]
         for thing in (self.house.things[id] for id in things):
-            thing.state = {"turn_on": "on", "turn_off": "off"}.get(does, data.get("hvac_mode", thing.state))
+            thing.state = _BECOMES.get(does, data.get("hvac_mode", thing.state))
             thing.about = {**thing.about, **data}
         return ""
 
@@ -65,10 +69,11 @@ class Evening:
         reader = Reader(self.gateway, self.world, here=lambda: self.here, plans=lambda: self.plans.now)
         self.rules = Rules(self.store)
         self.routines = Routines(self.rules, reader, self.world, now=lambda: self.now)
-        sky = weather.Sky()
+        self.sky = weather.Sky()
         day = weather.Day(61, 12, 4, 70)
-        sky.now = weather.Weather("東京都 渋谷区", 3, 9.5, day, day)
-        self.gateway.parts += [self.routines, Home(self.link, "リビング"), sky, self.plans]  # type: ignore[arg-type]
+        self.sky.now = weather.Weather("東京都 渋谷区", 3, 9.5, day, day)
+        self.home = Home(self.link, "リビング")  # type: ignore[arg-type]
+        self.gateway.parts += [self.routines, self.home, self.sky, self.plans]
 
     def deed(self, text: str) -> Deed | None:
         return self.gateway.grasp(text)

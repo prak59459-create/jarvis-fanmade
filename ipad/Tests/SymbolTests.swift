@@ -9,7 +9,7 @@ struct SymbolTests {
         arguments: [
             "light", "climate", "curtain", "blind", "shutter", "awning", "garage", "gate", "door", "window", "lock",
             "tv", "speaker", "fan", "vent", "purifier", "humidifier", "dehumidifier", "heater", "boiler", "vacuum",
-            "plug", "valve", "alarm", "motion", "leak", "smoke", "measure",
+            "plug", "valve", "alarm", "person", "motion", "leak", "smoke", "gas", "measure",
         ], [true, false])
     func everyKindHasASymbol(kind: String, on: Bool) {
         let thing = Home.Thing(

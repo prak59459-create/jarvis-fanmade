@@ -37,6 +37,8 @@ class Turn:
     by_hand: str = ""
     # It is not to be written down.
     hushed: bool = False
+    # The user has said it some time ago, for now.
+    late: bool = False
     on_reply: "Callable[[Turn], None]" = field(default=lambda turn: None, repr=False)
 
     def finish(self, reply: str, source: Source) -> None:

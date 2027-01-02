@@ -28,8 +28,9 @@ class Computer:
         self.apps = Apps()
         self.allowed = Allowed(folders, own)
         self.machine = Machine(gauges)
+        self.files = Files(self.allowed)
         # The files come first: 「ダウンロードを開いて」 is about the folder, whatever apps there are.
-        self.parts = (Files(self.allowed), Desk(self.apps), self.machine, Work(self.allowed))
+        self.parts = (self.files, Desk(self.apps), self.machine, Work(self.allowed))
 
     async def keep_up(self) -> None:
         """Knows at any time which apps there are."""

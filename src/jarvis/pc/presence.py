@@ -1,8 +1,14 @@
 """Whether somebody is at the computer, and what has the whole screen."""
 
 import ctypes
+import re
 import sys
+from collections.abc import Iterator
+from contextlib import suppress
 from enum import StrEnum
+from itertools import count
+
+import psutil
 
 from . import windows
 
@@ -11,13 +17,27 @@ class Stage(StrEnum):
     """What the screen is used for."""
 
     FREE = "free"
-    # One app has all of it: a film, a presentation …
+    # One app has all of it, as with a film.
     FILLED = "filled"
     GAME = "game"
+    # Others are looking at it.
+    PRESENTS = "presents"
     # The computer is locked, or the screen saver runs.
     NOBODY = "nobody"
 
 
+_PRESENTS = frozenset(["powerpnt", "impress", "soffice.bin"])
+# What has the microphone all the time, and is no talk with anybody
+_ONLY_PASS_ON = (
+    "nvidia",
+    "broadcast",
+    "voicemeeter",
+    "steelseries",
+    "krisp",
+    "rtxvoice",
+    "wavelink",
+    "voiceaccess",
+)
 # What fills the screen now and then, and is no game
 _NO_GAMES = frozenset(
     [
@@ -75,8 +95,15 @@ _NO_GAMES = frozenset(
 )
 
 if sys.platform == "win32":
+    import winreg
     from ctypes import wintypes
 
+    _USERS = tuple(
+        rf"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone{part}"
+        for part in ("", r"\NonPackaged")
+    )
+    # From the year in which the clock of Windows begins to the one in which that of Python does, in seconds
+    _SINCE_1601 = 11_644_473_600
     _user = ctypes.WinDLL("user32")
     _kernel = ctypes.WinDLL("kernel32")
     _shell = ctypes.WinDLL("shell32")
@@ -111,11 +138,43 @@ if sys.platform == "win32":
             return Stage.FREE, 0
         handle = windows.in_front()
         front = next((window for window in windows.windows() if window.handle == handle), None)
-        pid = front.pid if front else 0
-        plays = state.value == _WHOLE_SCREEN_IN_3D or (
-            state.value == _BUSY and front is not None and front.program.lower() not in _NO_GAMES
-        )
+        pid, program = (front.pid, front.program.lower()) if front else (0, "")
+        if state.value == _PRESENTATION or program in _PRESENTS:
+            return Stage.PRESENTS, pid
+        plays = state.value == _WHOLE_SCREEN_IN_3D or bool(program and program not in _NO_GAMES)
         return Stage.GAME if plays else Stage.FILLED, pid
+
+    def others_listen() -> bool:
+        """Whether another program has the microphone, as it is in a call. Windows keeps a list of them."""
+        own = {path.replace("\\", "#").lower() for path in (sys.executable, _real_python())}
+        return any(name.lower() not in own and _has_it(key, name) for key in _USERS for name in _names(key))
+
+    def _names(key: str) -> Iterator[str]:
+        with suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as users:
+            for index in count():
+                yield winreg.EnumKey(users, index)
+
+    def _has_it(key: str, name: str) -> bool:
+        with suppress(OSError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{key}\{name}") as user:
+            if winreg.QueryValueEx(user, "LastUsedTimeStop")[0] != 0:
+                return False
+            # A program that has crashed stays there as if it still listened.
+            began = winreg.QueryValueEx(user, "LastUsedTimeStart")[0] / 1e7 - _SINCE_1601
+            bare = re.sub(r"[\W_]", "", name.rpartition("#")[2]).lower()
+            return (
+                began > psutil.boot_time()
+                and not any(one in bare for one in _ONLY_PASS_ON)
+                and ("#" not in name or _runs(name.replace("#", "\\")))
+            )
+        return False
+
+    def _runs(path: str) -> bool:
+        wanted = path.lower()
+        return any((one.info["exe"] or "").lower() == wanted for one in psutil.process_iter(["exe"]))
+
+    def _real_python() -> str:
+        """In a virtual environment python.exe only starts this one."""
+        return str(getattr(sys, "_base_executable", ""))
 
 else:
 
@@ -124,3 +183,6 @@ else:
 
     def stage() -> tuple[Stage, int]:
         return Stage.FREE, 0
+
+    def others_listen() -> bool:
+        return False

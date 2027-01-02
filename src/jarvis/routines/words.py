@@ -212,6 +212,14 @@ class Reader:
         rule = replace(rule, asked=f"{when}、{text}" if text else when)
         return self._later(rule, self._hands.grasp(text) if kind is Kind.TASK else None)
 
+    def timed(self, when: Every, text: str) -> Later | None:
+        """Something that is done at once if somebody says it, and is to be done at these times."""
+        try:
+            deed = self._hands.grasp(text)
+            return self._later(Rule(Kind.TASK, when, text, asked=text), deed) if deed else None
+        except CannotDo:
+            return None
+
     def _find(self, text: str, now: datetime, *, wakes: bool = False) -> Found | None:
         """The time in a text. The day and the hour may stand apart: 「明日のアラームは7時に」."""
         always = _ALWAYS.match(text)

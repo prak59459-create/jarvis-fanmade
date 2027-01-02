@@ -26,6 +26,8 @@ class Entry:
     agreed: bool
     outcome: Outcome
     said: str
+    # A rule has done it, and the user has not just asked for it.
+    late: bool = False
 
 
 class Record:
@@ -33,11 +35,14 @@ class Record:
         self._store = store
         self._tidy()
 
-    def add(self, what: str, sort: str, wish: str, agreed: bool, outcome: Outcome, said: str) -> int:
+    def add(
+        self, what: str, sort: str, wish: str, agreed: bool, outcome: Outcome, said: str, late: bool = False
+    ) -> int:
         with self._store:
             made = self._store.execute(
-                "INSERT INTO deeds (at, what, sort, wish, agreed, outcome, said) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (time.time(), what, sort, wish, agreed, outcome, said),
+                "INSERT INTO deeds (at, what, sort, wish, agreed, outcome, said, late)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (time.time(), what, sort, wish, agreed, outcome, said, late),
             )
         return made.lastrowid or 0
 
@@ -45,6 +50,12 @@ class Record:
         """The last ones, the newest first."""
         found = self._store.execute("SELECT * FROM deeds ORDER BY id DESC LIMIT ?", (count,))
         return [_entry(row) for row in found]
+
+    def since(self, at: float) -> Sequence[Entry]:
+        """What was done from then on, the oldest first."""
+        return [
+            _entry(row) for row in self._store.execute("SELECT * FROM deeds WHERE at >= ? ORDER BY id", (at,))
+        ]
 
     def clear(self) -> None:
         with self._store:
@@ -69,4 +80,5 @@ def _entry(row: Any) -> Entry:
         bool(row["agreed"]),
         Outcome(row["outcome"]),
         row["said"],
+        bool(row["late"]),
     )

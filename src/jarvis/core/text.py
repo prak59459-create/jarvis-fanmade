@@ -143,6 +143,17 @@ def cut(text: str) -> list[Segment]:
     return [*splitter.feed(text), *splitter.flush()]
 
 
+def beginning(answer: str, longest: int = 200) -> str:
+    """So much of an answer as somebody may want to hear once more: whole sentences, and no code."""
+    said = ""
+    for segment in cut(answer):
+        text = "" if segment.code else speakable(segment.text)
+        if said and len(said) + len(text) > longest:
+            break
+        said += text
+    return said
+
+
 def gap(before: str, text: str, *, new_line: bool) -> str:
     """What belongs between two sentences that are shown one after the other."""
     if not before:

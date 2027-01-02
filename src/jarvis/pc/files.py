@@ -363,9 +363,19 @@ class Files:
 
     async def _use_tidy(self, filled_in: Mapping[str, Any]) -> Deed | str:
         folder, by_month = self._folder(filled_in.get("folder")), filled_in.get("by") == "month"
-        loose = [item for item in await asyncio.to_thread(entries, folder) if kinds.can_be_tidied(item)]
+        deed = await asyncio.to_thread(self.tidy, folder, by_month=by_month)
+        return deed or "ばらばらのファイルはありません。もう片付いています。"
+
+    def clutter(self) -> tuple[Path, int] | None:
+        """Where the downloads are, and how many files lie about in there."""
+        found = self.allowed.named("ダウンロード")
+        return (found[1], len(_loose(found[1]))) if found else None
+
+    def tidy(self, folder: Path, *, by_month: bool = False) -> Deed | None:
+        """Sorts what lies about in a folder into others. None if there is nothing to sort."""
+        loose = _loose(folder)
         if len(loose) < 2:
-            return "ばらばらのファイルはありません。もう片付いています。"
+            return None
         pairs: list[Pair] = []
         for item in loose:
             group = f"{datetime.fromtimestamp(item.at):%Y-%m}" if by_month else kinds.kind_of(item.path)
@@ -436,6 +446,10 @@ _ABOUT = re.compile(
     r"|\.(?:txt|md|csv|docx?|xlsx?|pptx?|zip|png|jpe?g|mp[34])|(?:写真|画像|動画|音楽).*(?:整理|探|さが|移|消|削除|どこ|まとめ)"
     r"|めも.*(?:書|かい|残|作|保存|追記|足し|読)|(?:保存|書き出)し"
 )
+
+
+def _loose(folder: Path) -> list[Item]:
+    return [item for item in entries(folder) if kinds.can_be_tidied(item)]
 
 
 def _opens(what: str, called: str) -> Deed:

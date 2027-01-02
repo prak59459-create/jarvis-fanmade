@@ -92,7 +92,9 @@ struct AtHome: View {
 }
 
 extension Home.Thing {
-    private static let warnings: Set = ["lock", "door", "window", "garage", "gate", "leak", "smoke", "alarm"]
+    private static let warnings: Set = [
+        "lock", "door", "window", "garage", "gate", "leak", "smoke", "gas", "alarm",
+    ]
 
     /// What stands open is worth a second look.
     fileprivate var color: Color {

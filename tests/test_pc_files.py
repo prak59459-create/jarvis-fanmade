@@ -348,6 +348,16 @@ async def test_a_folder_is_tidied_up(files: Files, user: Path) -> None:
     assert (user / "Downloads" / "2025-03" / "setup.exe").exists()
 
 
+async def test_what_lies_about_in_the_downloads(files: Files, user: Path) -> None:
+    downloads = user / "Downloads"
+    assert files.clutter() == (downloads, 4)
+    deed = files.tidy(downloads)
+    assert deed
+    await do(deed)
+    assert files.clutter() == (downloads, 0)
+    assert files.tidy(downloads) is None
+
+
 # To throw away
 
 

@@ -50,6 +50,8 @@ NOT_SENT = "わかりました。外には送りません。"
 LEFT_ALONE = "わかりました。やめておきます。"
 NO_ANSWER = "お返事がありませんでした。"
 ITS_TIME = "予約の時間です。"
+# What stands for the user in the conversation when JARVIS speaks by itself. It is not shown.
+UNASKED = "（気づいたことがあれば、教えて。）"
 NOT_ALLOWED = "それは、しない設定になっています。"
 DEED_FAILED = "すみません。うまくいきませんでした。"
 SEARCH_FAILED = "すみません。今は Web で調べられませんでした。"

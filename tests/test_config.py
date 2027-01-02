@@ -1,3 +1,4 @@
+import json
 import re
 import tomllib
 from dataclasses import asdict, is_dataclass
@@ -49,6 +50,8 @@ def test_values_from_the_file(home: Path) -> None:
         ('[pc]\nfolders = ["仕事"]', "pc.folders の「仕事」は使えません"),
         ('[memory]\nfolders = ["書類"]', "memory.folders の「書類」は使えません"),
         ("[memory]\ndays = 0", "memory.days は 1 から"),
+        ('[suggest]\nsubjects = ["home", "gossip"]', "suggest.subjects に使えるのは danger"),
+        ("[suggest]\nquiet_from = 24", "suggest.quiet_from は 0 から 23"),
     ],
 )
 def test_mistakes_are_explained(home: Path, text: str, message: str) -> None:
@@ -67,10 +70,7 @@ def test_the_example_shows_every_setting_with_its_default() -> None:
     sections = [name for name, value in vars(Config()).items() if is_dataclass(value)]
     assert tomllib.loads(example) == {name: {} for name in sections}
     switched_on = re.sub(r"^# (\w+ = )", r"\1", example, flags=re.MULTILINE)
-    defaults = asdict(Config())
-    defaults["cloud"]["services"] = list(defaults["cloud"]["services"])
-    defaults["pc"]["folders"] = list(defaults["pc"]["folders"])
-    defaults["memory"]["folders"] = list(defaults["memory"]["folders"])
+    defaults = json.loads(json.dumps(asdict(Config())))
     assert tomllib.loads(switched_on) == defaults
 
 

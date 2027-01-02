@@ -118,7 +118,7 @@ class Gateway:
         # What has no tools only tells how things are, and that in a few words.
         return [p for p in self.parts if id(p) in meant or (p.own and (not meant or not p.tools()))]
 
-    async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
+    async def perform(self, deed: Deed, *, wish: str, agreed: bool, late: bool = False) -> Done:
         """Does it, if it may be done, and writes it down."""
         deed = self.guarded(deed)
         if deed.leave is Leave.REFUSED:
@@ -143,7 +143,7 @@ class Gateway:
             if not deed.looks or deed.sends:
                 if deed.hushed:
                     wish = said = ""
-                number = self.record.add(deed.what, deed.sort, wish, agreed, outcome, said)
+                number = self.record.add(deed.what, deed.sort, wish, agreed, outcome, said, late)
                 self._remember(number, done)
                 self._noted()
 

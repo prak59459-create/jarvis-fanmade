@@ -372,6 +372,9 @@ class Memory:
             self.talks.drop_all()
             self.history.drop_all()
             self._library.drop_all(Sort.RESEARCH)
+            # What JARVIS has told by itself may hold plans. What the user does not want to hear of stays.
+            self._store.execute("DELETE FROM hints WHERE answer != 'never'")
+            self._store.commit()
             self._start_afresh()
             self._changed()
             return Done("全部忘れました。")

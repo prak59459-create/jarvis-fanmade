@@ -92,6 +92,13 @@ class Weather:
         }
 
 
+def falls(code: int) -> str:
+    """「雨」 or 「雪」, if anything comes down."""
+    if 71 <= code <= 77 or code in (85, 86):
+        return "雪"
+    return "雨" if code >= 51 else ""
+
+
 def words(code: int) -> str:
     """What the weather is called: 「くもり」."""
     return _WORDS[max(known for known in _WORDS if known <= max(0, code))]
@@ -161,11 +168,12 @@ class Sky:
 
     @property
     def now(self) -> Weather | None:
-        return self._now if time.monotonic() - self._since < _FRESH else None
+        return self._now if 0 <= time.time() - self._since < _FRESH else None
 
     @now.setter
     def now(self, weather: Weather) -> None:
-        self._now, self._since = weather, time.monotonic()
+        # Not the clock that stands still while the computer sleeps.
+        self._now, self._since = weather, time.time()
 
     @property
     def can(self) -> Sequence[str]:
@@ -197,6 +205,16 @@ class Sky:
             for name, day in (("今日", now.today), ("明日", now.tomorrow))
         )
         return f"天気（{now.near}）: 今は{now.words}で{now.temperature:.0f}度。{days}"
+
+
+_UMBRELLA = "傘を持って行くとよいです。"
+
+
+def brief(now: Weather, when: str) -> str:
+    """The day in a sentence or two, for somebody who has not asked for more. `when`: 「今日」 or 「明日」"""
+    day = now.tomorrow if when == "明日" else now.today
+    said = f"{when}の{now.near}は{day.words}、最高{day.high:.0f}度、最低{day.low:.0f}度です。"
+    return said + (_UMBRELLA if day.rain is not None and day.rain >= 50 else "")
 
 
 def _look(said: str) -> Deed:
@@ -237,18 +255,16 @@ def _degrees(now: Weather, when: str, asked: re.Match[str]) -> str:
 def _rain(now: Weather, when: str, asked: re.Match[str]) -> str:
     day = now.tomorrow if when == "明日" else now.today
     when = "明日" if when == "明日" else "今日"
-    wet = day.code >= 51
     if day.rain is None:
         return f"{now.near}の{when}の天気は{day.words}です。"
     if asked["umbrella"]:
         if day.rain >= 50:
-            return f"傘を持って行くとよいです。{when}の降水確率は{day.rain}%です。"
+            return f"{_UMBRELLA}{when}の降水確率は{day.rain}%です。"
         if day.rain >= 30:
             return f"折りたたみ傘があると安心です。{when}の降水確率は{day.rain}%です。"
         return f"傘はいらないと思います。{when}の降水確率は{day.rain}%です。"
     if asked["what"] is None:
         return f"{now.near}の{when}の降水確率は{day.rain}%です。"
-    falls = "雪" if 71 <= day.code <= 77 or day.code in (85, 86) else "雨"
-    if wet and day.rain >= 30:
-        return f"{when}は{falls}が降りそうです。降水確率は{day.rain}%です。"
+    if (what := falls(day.code)) and day.rain >= 30:
+        return f"{when}は{what}が降りそうです。降水確率は{day.rain}%です。"
     return f"{when}の天気は{day.words}で、降水確率は{day.rain}%です。"

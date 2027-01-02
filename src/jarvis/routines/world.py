@@ -14,10 +14,7 @@ from ..pc import presence, windows
 from ..pc.apps import Apps, belongs
 from ..pc.presence import Stage
 from ..pc.windows import Window
-from ..weather import Sky
-
-# What the weather services call rain and snow: 51 is a drizzle, 95 a thunderstorm.
-_FALLS = frozenset((*range(51, 68), *range(71, 78), *range(80, 87), *range(95, 100)))
+from ..weather import Sky, falls
 
 
 class Around:
@@ -69,4 +66,4 @@ class Around:
     @property
     def rains(self) -> bool | None:
         now = self._sky.now
-        return None if now is None else now.code in _FALLS
+        return None if now is None else bool(falls(now.code))

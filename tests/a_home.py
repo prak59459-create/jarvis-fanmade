@@ -150,11 +150,11 @@ class HomeAssistant:
 
     KEY = "the-key"
 
-    def __init__(self) -> None:
-        self.states = told()
-        self.entities = entities()
+    def __init__(self, things: Mapping[str, Any] = THINGS) -> None:
+        self.states = told(things)
+        self.entities = entities(things)
         self.areas = [dict(area) for area in AREAS]
-        self.open = set(THINGS)
+        self.open = set(things)
         # All that it was told to do: service, things, data
         self.calls: list[tuple[str, tuple[str, ...], dict[str, Any]]] = []
         # What does not react, and what fails with which message.

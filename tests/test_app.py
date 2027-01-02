@@ -17,14 +17,23 @@ import httpx
 import numpy as np
 import pytest
 from a_computer import APPS, Played, pc
-from a_home import HomeAssistant
+from a_home import NOTICES, THINGS, HomeAssistant
 from conftest import Cloud, StubServer, events
 from test_ipad import Ipad, unlocked
 from websockets.asyncio.client import connect
 
 from jarvis import places, system, team, weather
 from jarvis.app import App
-from jarvis.config import AllowConfig, Config, HomeConfig, IpadConfig, PcConfig, WeatherConfig, load
+from jarvis.config import (
+    AllowConfig,
+    Config,
+    HomeConfig,
+    IpadConfig,
+    PcConfig,
+    SuggestConfig,
+    WeatherConfig,
+    load,
+)
 from jarvis.core.cloud import GROQ, Provider
 from jarvis.core.events import Aside, Event, EventBus, JarvisSaid, Problem
 from jarvis.core.hands import CannotDo
@@ -650,6 +659,55 @@ async def test_what_is_to_be_done_later(
         assert [rule.active for rule in again.rules] == [False]
         again.pause_rule(again.rules[0].id, False)
         assert again.rules[0].due and again.rules[0].due > datetime.now()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_what_jarvis_says_by_itself(
+    ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The garage stands open, and then water runs out."""
+    monkeypatch.setenv("HOME_ASSISTANT_TOKEN", HomeAssistant.KEY)
+    for wait in ("_SETTLES", "_CALM"):
+        monkeypatch.setattr(f"jarvis.initiative.initiative.{wait}", 0)
+    async with HomeAssistant({**THINGS, **NOTICES}).running() as ha:
+        app = App(replace(load(), home=HomeConfig(ha.url, "リビング")), voice=False, screen=Silent)
+        happened: list[Event] = []
+        app._bus.subscribe(happened.append)
+
+        def said() -> list[str]:
+            return [event.text for event in happened if isinstance(event, JarvisSaid)]
+
+        async def until(true: Callable[[], object]) -> None:
+            async with asyncio.timeout(10):
+                while not true():
+                    await asyncio.sleep(0.01)
+
+        running = asyncio.create_task(app.run())
+        await until(lambda: app._home and app._home.link.status is Status.ONLINE)
+        # Whatever the time is where this runs
+        noon = datetime(2027, 1, 6, 15, 20)
+        app.initiative.now = lambda: noon
+        app.say("状況報告")
+        await until(lambda: any(text.startswith("特に問題はありません。") for text in said()))
+        await ha.change("cover.garage", "open")
+        await until(lambda: app._home and app._home.link.house.things["cover.garage"].state == "open")
+        app.say("状況は？")
+        await until(lambda: any(text.startswith("ガレージが開いています。") for text in said()))
+        await until(lambda: "left open cover.garage" in app.initiative._since)
+        noon += timedelta(minutes=10)
+        app.initiative.stir()
+        await until(lambda: "ガレージが、しばらく開いたままです。閉めましょうか。" in said())
+        app.say("はい")
+        await until(lambda: ha.states["cover.garage"]["state"] == "closing")
+
+        # What is told can be chosen while it runs, but danger is told now.
+        app.set_suggest(SuggestConfig(subjects=("danger",)))
+        await ha.change("binary_sensor.leak", "on")
+        leaks = "キッチンの水漏れセンサーが、水漏れを知らせています。"
+        await until(lambda: app._door._board.everything()["rings"]["text"] == leaks)
+        assert app.quiet()
+        await until(lambda: not app._door._board.everything()["rings"]["tone"])
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
 

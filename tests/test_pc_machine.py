@@ -134,7 +134,8 @@ def test_the_network(machine: Machine, now: Now, network: Network, said: str) ->
 
 def test_what_is_not_as_it_should_be() -> None:
     hot = Load(97, 31 * 1024, 32 * 1024, GpuLoad("GPU", 99, 1, 2, 91))
-    told = state.worries(hot, [Disk("C:", 500 * GIB, 20 * GIB), Disk("D:", 4000 * GIB, 300 * GIB)], None)
+    disks = [Disk("C:", 500 * GIB, 20 * GIB), Disk("D:", 4000 * GIB, 300 * GIB)]
+    told = list(state.worries(hot, disks, None).values())
     assert told == [
         "C ドライブの空きが少なく、残りは20GBです。",
         "メモリがほとんど空いていません（96%を使用中）。",

@@ -10,7 +10,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, aclosing, suppress
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import httpx
@@ -18,7 +18,16 @@ import numpy as np
 
 from . import agenda, commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
-from .config import AllowConfig, Config, HomeConfig, IpadConfig, LaterConfig, PcConfig, VoiceConfig
+from .config import (
+    AllowConfig,
+    Config,
+    HomeConfig,
+    IpadConfig,
+    LaterConfig,
+    PcConfig,
+    SuggestConfig,
+    VoiceConfig,
+)
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
@@ -46,6 +55,10 @@ from .home import machine, sign_in, view
 from .home.home import REFUSED, Home
 from .home.link import Link, Status
 from .home.things import House
+from .initiative.eyes import Eyes
+from .initiative.initiative import Initiative
+from .initiative.status import Status as WhatGoesOn
+from .initiative.wishes import Wishes
 from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
@@ -77,6 +90,7 @@ log = logging.getLogger(__name__)
 _HEARTBEAT = 60.0
 # A forecast is made every hour or so. If there is none, it is worth another try sooner.
 _NEXT_FORECAST, _NEXT_TRY = 900.0, 300.0
+_LOOKS_AT_THE_CLOCK = 20.0
 # What there is to do on this computer takes Windows.
 ON_WINDOWS = sys.platform == "win32"
 # After a new start within this time the conversation goes on where it was.
@@ -152,6 +166,7 @@ class App:
         self._around: Around
         self._routines: Routines
         self._runner: Runner | None = None
+        self.initiative: Initiative
         self.archive: Archive
         self._rack: Rack | None = None
         self._pool: Pool
@@ -190,6 +205,7 @@ class App:
         models = team.models(http, config)
         self._expert_model = models.expert
         self._remember(at_end, store, models)
+        self._look_around(store)
         at_end.push_async_callback(self._unload, models.quick)
         pool = team.pool(config, models, await team.connect(at_end, config), self._tell)
         phrases = instant.fixed_phrases(provider.spoken for provider in pool.services)
@@ -250,8 +266,10 @@ class App:
             wakes=lambda: self._later.wake,
             loud=lambda: loud.at_least(self._later.volume),
             idle=presence.idle,
+            woken=self.initiative.woken,
         )
         self._spawn(self._runner.run(), "予約の見張り")
+        self._spawn(self.initiative.run(core), "気づいたことのお知らせ")
         self._show_rules()
 
     def _rules_changed(self) -> None:
@@ -275,6 +293,33 @@ class App:
         )
         at_end.push_async_callback(self.archive.close)
         self._gateway.parts += self.archive.parts
+
+    def _look_around(self, store: sqlite3.Connection) -> None:
+        """What JARVIS tells by itself, and what it answers if somebody asks how things are."""
+        eyes = Eyes(
+            lambda: self._home,
+            self._sky,
+            self._agenda,
+            self.computer if ON_WINDOWS else None,
+            knows_the_place=lambda: bool(self._config.weather.place),
+        )
+        self.initiative = Initiative(
+            *(store, self._bus, self._config.suggest, self._gateway, self._routines, eyes),
+            name=lambda: self.archive.memory.name,
+            working=lambda: bool(self._core.tasks.active),
+            loud=lambda: loud.at_least(self._later.volume),
+        )
+        status = WhatGoesOn(
+            lambda: self._core.tasks.active,
+            lambda: self.archive.memory.history.latest(1),
+            self.initiative.report,
+        )
+        # 「状況は？」 is about everything, and not only about the home.
+        self._gateway.parts.insert(0, Wishes(self.initiative, status))
+
+    def set_suggest(self, config: SuggestConfig) -> None:
+        self.initiative.config = config
+        self.initiative.stir()
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
@@ -481,15 +526,16 @@ class App:
                 try:
                     now = await weather.forecast(http, place)
                 except weather.WeatherError:
-                    await asyncio.sleep(_NEXT_TRY)
+                    await _pass(_NEXT_TRY)
                     continue
                 self._sky.now = now
                 self._bus.publish(Panel("weather", now.shown()))
-                await asyncio.sleep(_NEXT_FORECAST)
+                await _pass(_NEXT_FORECAST)
 
     def plan(self, plans: list[Any] | None) -> None:
         """The iPad has told what the user has planned."""
         self._agenda.now = None if plans is None else agenda.read(plans)
+        self.initiative.stir()
 
     # The home
 
@@ -521,6 +567,7 @@ class App:
         """Something is different at home. The screens hear of it, but not of every little step."""
         if self._runner:
             self._runner.stir()
+        self.initiative.stir()
         if self._home_news is None:
             later = asyncio.get_running_loop().call_later
             self._home_news = later(_HOME_EVERY, self._show_home)
@@ -788,6 +835,13 @@ class App:
 
     def _tell(self, text: str) -> None:
         self._bus.publish(Problem(text))
+
+
+async def _pass(seconds: float) -> None:
+    """Waits so long by the clock on the wall, for it goes on while the computer sleeps; and no longer than today."""
+    begun = datetime.now()
+    while (now := datetime.now()) - begun < timedelta(seconds=seconds) and now.date() == begun.date():
+        await asyncio.sleep(min(_LOOKS_AT_THE_CLOCK, seconds))
 
 
 async def _hold(model: OllamaModel) -> str:

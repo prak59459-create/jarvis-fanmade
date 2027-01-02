@@ -67,10 +67,11 @@ class Runner:
         wakes: Callable[[], bool] = lambda: True,
         loud: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
         idle: Callable[[], float] = lambda: 0.0,
+        woken: Callable[[], None] = lambda: None,
         now: Callable[[], datetime] = datetime.now,
     ) -> None:
         """`wakes`: whether the computer may be woken from sleep; `loud`: makes sure that it can be heard;
-        `idle`: for how many seconds nobody has used the computer."""
+        `idle`: for how many seconds nobody has used the computer; `woken`: an alarm has got the user up."""
         self.rules = rules
         self._world = world
         self._core = core
@@ -78,6 +79,7 @@ class Runner:
         self._wakes = wakes
         self._loud = loud
         self._idle = idle
+        self._woken = woken
         self._now = now
         self._news = asyncio.Event()
         self._watches: dict[int, Watch] = {}
@@ -259,6 +261,8 @@ class Runner:
             self._calling.discard(rule.id)
         if reaction and reaction.later:
             self._once_more(rule, happened, reaction.later)
+        elif reaction and rule.kind is Kind.ALARM:
+            self._woken()
 
     def _once_more(self, rule: Rule, happened: str, seconds: float) -> None:
         """「あと5分」. What comes every day stays as it is, and this is another one."""

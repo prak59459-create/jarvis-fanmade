@@ -3,7 +3,7 @@
 from datetime import datetime
 
 import pytest
-from a_home import THINGS
+from a_home import NOTICES, THINGS
 from a_world import World
 
 from jarvis.core.hands import CannotDo
@@ -211,11 +211,25 @@ def test_what_is_no_condition(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "text", ["ガス漏れしたら教えて", "一酸化炭素を検知したら教えて", "キッチンでガスが漏れたら教えて"]
+)
+def test_gas(text: str) -> None:
+    alarm = ("kitchen", "警報器", "off", {"device_class": "gas"})
+    world = World({**THINGS, **NOTICES, "binary_sensor.gas": alarm})
+    found = read(text, world)
+    assert found
+    assert found.condition == Becomes(("binary_sensor.gas",), Act.ON)
+    said = conditions.happened(found.condition, found.called, ["binary_sensor.gas"], world)
+    assert said in ("ガスを検知しました。", "キッチンでガスを検知しました。")
+
+
+@pytest.mark.parametrize(
     ("text", "why"),
     [
         ("帰ってきたら電気をつけて", "「人」"),
         ("人が来たら教えて", "センサーがつながっていません"),
         ("水漏れしたら教えて", "水漏れのセンサー"),
+        ("ガスが漏れたら教えて", "ガスのセンサー"),
         ("書斎の窓が開いたら教えて", "ありません"),
     ],
 )

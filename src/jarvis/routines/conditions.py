@@ -285,6 +285,9 @@ _LEAK = re.compile(r"(?:(?P<where>.+?)(?:に|で|の))?水漏れ(?:が|を)?(?:�
 _SMOKE = re.compile(
     r"(?:(?P<where>.+?)(?:に|で|の|から))?(?:煙|火災|火事)(?:が|を)?(?:出|し|あっ|検知し|起き|に?なっ)"
 )
+_GAS = re.compile(
+    r"(?:(?P<where>.+?)(?:に|で|の|から))?(?:がす(?:漏れ)?|一酸化炭素)(?:が|を)?(?:漏れ|出|し|あっ|検知し|起き|に?なっ)"
+)
 _NOBODY = re.compile(
     rf"(?:(?P<where>.+?)(?:に|から|で|の))?(?:{DURATION})?(?:人|誰|だれ)(?:も|が)(?:いなくなっ|いなかっ|動かなかっ)"
 )
@@ -424,6 +427,8 @@ def _danger(said: str, folded: str, world: World) -> tuple[Condition, str] | Non
         return _noticed(Kind.LEAK, found["where"] or "", "水漏れがあったら", "水漏れのセンサー", world)
     if found := _SMOKE.fullmatch(folded):
         return _noticed(Kind.SMOKE, found["where"] or "", "煙を検知したら", "煙のセンサー", world)
+    if found := _GAS.fullmatch(folded):
+        return _noticed(Kind.GAS, found["where"] or "", "ガスを検知したら", "ガスのセンサー", world)
     return None
 
 
@@ -435,7 +440,10 @@ def _noticed(kind: Kind, where: str, called: str, what: str, world: World) -> tu
     if not there:
         raise CannotDo(f"{f'{where}に、' if where else ''}{what}がつながっていません。")
     place = there[0].place.name if where and there[0].place else ""
-    return Becomes(tuple(thing.id for thing in there), Act.ON), f"{f'{place}に' if place else ''}{called}"
+    particle = "に" if kind is Kind.MOTION else "で"
+    return Becomes(
+        tuple(thing.id for thing in there), Act.ON
+    ), f"{f'{place}{particle}' if place else ''}{called}"
 
 
 def _all_names(thing: Thing) -> tuple[str, ...]:

@@ -177,6 +177,14 @@ class Routines:
         sort = first.sort if first else ""
         return Deed(talk.setting(rule, now), do, sort, later.leave, question)
 
+    def every(self, when: Every, text: str) -> Deed | None:
+        """What lets JARVIS do this by itself from now on. None if it does so already, or can't."""
+        with self._reading():
+            later = self._reader.timed(when, text)
+        if later is None or any(rule.repeats and rule.deed == later.rule.deed for rule in self.rules.all):
+            return None
+        return self._make(later, self._now())
+
     def add(self, rule: Rule, now: datetime) -> Rule:
         """Keeps it, and works out when it is due."""
         if isinstance(rule.when, Once) and rule.when.after:

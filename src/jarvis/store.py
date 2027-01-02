@@ -95,6 +95,9 @@ _STEPS = (
         value TEXT NOT NULL
     );
     """,
+    """
+    ALTER TABLE deeds ADD COLUMN late INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 

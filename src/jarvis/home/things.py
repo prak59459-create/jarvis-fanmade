@@ -42,6 +42,7 @@ class Kind(StrEnum):
     MOTION = "人の動き"
     LEAK = "水漏れ"
     SMOKE = "煙"
+    GAS = "ガス"
     MEASURE = "センサー"
 
 
@@ -82,6 +83,7 @@ WORDS: dict[Kind, tuple[str, ...]] = {
     Kind.MOTION: ("人感せんさー", "人の動き"),
     Kind.LEAK: ("水漏れ",),
     Kind.SMOKE: ("煙", "火災"),
+    Kind.GAS: ("がす", "がす漏れ", "一酸化炭素"),
 }
 
 
@@ -154,6 +156,8 @@ _CONTACTS = {
     "presence": Kind.MOTION,
     "moisture": Kind.LEAK,
     "smoke": Kind.SMOKE,
+    "gas": Kind.GAS,
+    "carbon_monoxide": Kind.GAS,
 }
 _DOMAINS = {
     "light": Kind.LIGHT,

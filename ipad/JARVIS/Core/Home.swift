@@ -137,6 +137,7 @@ extension Home.Thing {
         case "motion": "figure.walk.motion"
         case "leak": "drop.triangle"
         case "smoke": "smoke"
+        case "gas": "carbon.monoxide.cloud"
         case "measure": "gauge.with.dots.needle.50percent"
         default: "powerplug"
         }

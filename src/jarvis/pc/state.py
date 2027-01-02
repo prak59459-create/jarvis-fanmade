@@ -219,21 +219,22 @@ def _ping(where: str) -> float | None:
     return min(times) if times else None
 
 
-def worries(load: Load, there: Sequence[Disk], power: Battery | None) -> list[str]:
-    """What is not as it should be, each in a sentence."""
-    told = [
-        f"{disk.name.rstrip(':')} ドライブの空きが少なく、残りは{disk.free / GIB:.0f}GBです。"
+def worries(load: Load, there: Sequence[Disk], power: Battery | None) -> dict[str, str]:
+    """What is not as it should be, each in a sentence, by what it is about."""
+    told = {
+        f"disk {disk.name}": f"{disk.name.rstrip(':')} ドライブの空きが少なく、残りは{disk.free / GIB:.0f}GBです。"
         for disk in there
         if disk.is_full
-    ]
+    }
     if load.memory > load.memory_total * _FULL:
-        told.append(f"メモリがほとんど空いていません（{100 * load.memory // load.memory_total}%を使用中）。")
+        used = 100 * load.memory // load.memory_total
+        told["memory"] = f"メモリがほとんど空いていません（{used}%を使用中）。"
     if load.gpu and load.gpu.temperature >= _HOT:
-        told.append(f"GPU の温度が{load.gpu.temperature}度と、高めです。")
+        told["gpu"] = f"GPU の温度が{load.gpu.temperature}度と、高めです。"
     if load.cpu >= _BUSY:
-        told.append(f"CPU がいっぱいに働いています（{load.cpu:.0f}%）。")
+        told["cpu"] = f"CPU がいっぱいに働いています（{load.cpu:.0f}%）。"
     if power and not power.plugged and power.percent <= _LOW:
-        told.append(f"バッテリーの残りが{power.percent}%です。")
+        told["battery"] = f"バッテリーの残りが{power.percent}%です。"
     return told
 
 

@@ -4,6 +4,7 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -225,7 +226,7 @@ class Hands(NoHands):
     def surroundings(self, wish: str = "") -> str:
         return "照明: " + ("オン" if self.lit else "オフ")
 
-    async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
+    async def perform(self, deed: Deed, *, wish: str, agreed: bool, late: bool = False) -> Done:
         self.done.append((deed.what, wish, agreed))
         return await deed.do()
 
@@ -1708,3 +1709,90 @@ async def test_what_was_changed_last_is_taken_back(cloud: Cloud) -> None:
     assert not hands.lit and table.core.first == "groq"
     await table.say("モデルを元に戻して")
     assert table.core.first == "local"
+
+
+# What JARVIS says without having been asked
+
+DARK = "もう暗くなりました。"
+
+
+async def offers(table: Table, hands: Hands) -> asyncio.Task[bool | None]:
+    """JARVIS says that it is dark, and offers to do something about it."""
+    deed = replace(hands.light(True), question="照明をつけましょうか。")
+    offering = asyncio.create_task(table.core.suggest(DARK, deed))
+    await table.is_asked()
+    return offering
+
+
+async def test_jarvis_says_something_by_itself(cloud: Cloud) -> None:
+    table = Table()
+    ready(cloud, table, GEMINI)
+    assert await table.core.suggest(DARK) is None
+    assert table.heard == [(Source.NOTICE, DARK)]
+    assert table.mouth.replies == [["♪", DARK]]
+    assert not table.core.asks
+    # The expert knows what is meant by that, and that nobody had asked. The services outside do not hear of it.
+    table.expert.scripts = [["さきほどの話です。"]]
+    await table.say("それはどういう意味ですか")
+    await table.quiet()
+    _, asked, told, *_ = table.expert.asked[0]
+    assert (asked["content"], told["content"]) == (instant.UNASKED, DARK)
+    await table.say("ジェミニに聞いて、空はなぜ青いの")
+    await table.quiet()
+    (request,) = cloud.asked(GEMINI)
+    assert DARK not in str(request)
+
+
+async def test_it_is_said_without_a_tone_if_that_is_wanted() -> None:
+    """As when it goes on after a greeting."""
+    table = Table()
+    await table.say("おはよう")
+    await table.core.suggest(DARK, tone=None)
+    assert table.mouth.replies == [["おはようございます。"], [DARK]]
+
+
+async def test_an_offer_is_taken() -> None:
+    table, hands = with_hands()
+    offering = await offers(table, hands)
+    assert table.heard == [(Source.NOTICE, f"{DARK}照明をつけましょうか。")]
+    assert not hands.lit
+    await table.say("お願い")
+    assert await offering is True
+    await table.quiet()
+    assert hands.lit and hands.done == [("照明をつける", DARK, True)]
+    assert table.heard == [(Source.HANDS, "照明をつけました。")]
+    await table.say("元に戻して")
+    assert not hands.lit
+
+
+async def test_an_offer_is_declined() -> None:
+    table, hands = with_hands()
+    offering = await offers(table, hands)
+    await table.say("いいえ")
+    assert await offering is False
+    assert not hands.lit and table.heard[-1] == (Source.INSTANT, instant.LEFT_ALONE)
+
+
+async def test_who_goes_on_with_something_else_has_not_answered() -> None:
+    table, hands = with_hands()
+    offering = await offers(table, hands)
+    table.expert.scripts = [["散乱のためです。"]]
+    await table.say("なぜ空は青いの")
+    assert await offering is None
+    await table.quiet()
+    await table.say("はい")
+    await table.quiet()
+    assert not hands.lit
+
+
+async def test_an_offer_waits_until_another_question_is_answered() -> None:
+    table, hands = with_hands()
+    hands.leave = Leave.ASK
+    await table.say("電気をつけて")
+    assert table.core.asks
+    offering = asyncio.create_task(table.core.suggest(DARK))
+    await asyncio.sleep(0.01)
+    assert DARK not in str(table.heard)
+    await table.say("いいえ")
+    assert await offering is None
+    assert table.heard[-1] == (Source.NOTICE, DARK)

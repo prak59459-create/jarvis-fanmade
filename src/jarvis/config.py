@@ -13,6 +13,7 @@ from typing import Any, get_type_hints
 from . import places
 from .core.cloud import PROVIDERS
 from .gateway.permissions import PERMISSIONS
+from .initiative.subjects import SUBJECTS
 from .pc.folders import KNOWN
 
 
@@ -153,6 +154,18 @@ class LaterConfig:
 
 
 @dataclass(frozen=True)
+class SuggestConfig:
+    """What JARVIS says without having been asked, and when it does not."""
+
+    subjects: tuple[str, ...] = tuple(subject.id for subject in SUBJECTS)
+    # From which hour to which it does not speak by itself, whatever the subject. Only danger is always told.
+    quiet_from: int = 22
+    quiet_to: int = 7
+    # How often a day at most, not counting plans and greetings
+    most: int = 8
+
+
+@dataclass(frozen=True)
 class WeatherConfig:
     # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
     place: str = ""
@@ -193,6 +206,7 @@ class Config:
     allow: AllowConfig = field(default_factory=AllowConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     later: LaterConfig = field(default_factory=LaterConfig)
+    suggest: SuggestConfig = field(default_factory=SuggestConfig)
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -389,6 +403,9 @@ def _check(config: Config) -> None:
         ("ipad.port", config.ipad.port, 1024, 65535),
         ("memory.days", config.memory.days, 1, 36500),
         ("later.volume", config.later.volume, 0, 100),
+        ("suggest.quiet_from", config.suggest.quiet_from, 0, 23),
+        ("suggest.quiet_to", config.suggest.quiet_to, 0, 23),
+        ("suggest.most", config.suggest.most, 0, 100),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:
@@ -398,6 +415,7 @@ def _check(config: Config) -> None:
         ("cloud.use", (cloud.use,), ("ask", "auto", "off")),
         ("cloud.first", (cloud.first,), ("local", "cloud", *PROVIDERS)),
         ("cloud.services", cloud.services, tuple(PROVIDERS)),
+        ("suggest.subjects", config.suggest.subjects, tuple(subject.id for subject in SUBJECTS)),
         *((f"allow.{p.id}", (getattr(config.allow, p.id),), p.choices) for p in PERMISSIONS),
     ]
     for name, chosen, allowed in choices:

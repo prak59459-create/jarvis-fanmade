@@ -1,6 +1,6 @@
 import pytest
 
-from jarvis.core.text import Segment, SentenceSplitter, speakable, without_label
+from jarvis.core.text import Segment, SentenceSplitter, beginning, speakable, without_label
 
 
 def split(text: str, size: int = 1) -> list[Segment]:
@@ -62,6 +62,15 @@ def test_first_sentence_comes_at_once() -> None:
     splitter = SentenceSplitter()
     assert splitter.feed("結論から言うと、はいです") == []
     assert splitter.feed("。理由は") == [Segment("結論から言うと、はいです。")]
+
+
+def test_the_beginning_of_an_answer() -> None:
+    answer = "**391**です。\n```python\nprint(17 * 23)\n```\nほかの求め方もあります。"
+    assert beginning(answer) == "391です。ほかの求め方もあります。"
+    assert beginning(answer, 10) == "391です。"
+    # One sentence at least
+    assert beginning(answer, 2) == "391です。"
+    assert beginning("") == ""
 
 
 def test_endless_sentence_is_cut_at_a_comma() -> None:

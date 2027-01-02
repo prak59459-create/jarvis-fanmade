@@ -100,8 +100,9 @@ class Hands(Protocol):
     def surroundings(self, wish: str = "") -> str:
         """How everything is just now that these tools can reach, for the expert to read."""
 
-    async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
-        """Does it and writes it down. `wish`: what the user has said; `agreed`: they were asked and said yes."""
+    async def perform(self, deed: Deed, *, wish: str, agreed: bool, late: bool = False) -> Done:
+        """Does it and writes it down. `wish`: what the user has said; `agreed`: they were asked and said yes;
+        `late`: they have said it some time ago, for now."""
 
 
 class NoHands:
@@ -122,5 +123,5 @@ class NoHands:
     def surroundings(self, wish: str = "") -> str:
         return ""
 
-    async def perform(self, deed: Deed, *, wish: str, agreed: bool) -> Done:
+    async def perform(self, deed: Deed, *, wish: str, agreed: bool, late: bool = False) -> Done:
         return await deed.do()

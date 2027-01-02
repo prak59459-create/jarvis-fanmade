@@ -2,9 +2,11 @@
 
 import asyncio
 import sys
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
+import psutil
 import pytest
 from a_computer import apps
 from a_world import World
@@ -164,3 +166,59 @@ def test_who_is_at_the_computer() -> None:
     assert stage in Stage and pid >= 0
     if sys.platform != "win32":
         assert (stage, pid) == (Stage.FREE, 0)
+
+
+def test_who_else_has_the_microphone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody has it where these tests run, unless the list of Windows says so."""
+    assert not presence.others_listen()
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    listening = (int((time.time() + 11_644_473_600) * 10**7), 0)
+
+    def user(path: str, began: int, over: int) -> None:
+        key = rf"Software\JARVIS test\microphone\{path}"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as made:
+            winreg.SetValueEx(made, "LastUsedTimeStart", 0, winreg.REG_QWORD, began)
+            winreg.SetValueEx(made, "LastUsedTimeStop", 0, winreg.REG_QWORD, over)
+
+    def forget(path: str) -> None:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, rf"Software\JARVIS test\microphone\{path}")
+
+    monkeypatch.setattr(
+        presence,
+        "_USERS",
+        (r"Software\JARVIS test\microphone", r"Software\JARVIS test\microphone\NonPackaged"),
+    )
+    runs = psutil.Process().exe()
+    running = (process.info["exe"] for process in psutil.process_iter(["exe"]))
+    others = next(exe for exe in running if exe and "python" not in exe.lower())
+    try:
+        # JARVIS itself, somebody who has stopped, one that has crashed, and a program that only passes it on
+        user(rf"NonPackaged\{runs.replace(chr(92), '#')}", *listening)
+        user(r"NonPackaged\C:#Program Files#Zoom#Zoom.exe", listening[0], listening[0])
+        user(r"NonPackaged\C:#Nowhere#Gone.exe", *listening)
+        user("NVIDIABroadcast_1", *listening)
+        user("Old_App", 1, 0)
+        assert not presence.others_listen()
+        user("MSTeams_8wekyb3d8bbwe", *listening)
+        assert presence.others_listen()
+        forget("MSTeams_8wekyb3d8bbwe")
+        assert not presence.others_listen()
+        user(rf"NonPackaged\{others.replace(chr(92), '#')}", *listening)
+        assert presence.others_listen()
+    finally:
+        _forget_all(winreg.HKEY_CURRENT_USER, r"Software\JARVIS test")
+
+
+def _forget_all(root: int, path: str) -> None:
+    """Takes away a key with all that is in it."""
+    if sys.platform == "win32":
+        import winreg
+
+        with winreg.OpenKey(root, path) as key:
+            names = [winreg.EnumKey(key, index) for index in range(winreg.QueryInfoKey(key)[0])]
+        for name in names:
+            _forget_all(root, rf"{path}\{name}")
+        winreg.DeleteKey(root, path)

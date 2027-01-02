@@ -62,8 +62,12 @@ class Machine:
     def snapshot(self) -> Snapshot:
         """For somebody who watches it."""
         load, disks, power = self._gauges.read(), state.disks(), state.battery()
-        worries = state.worries(load, disks, power)
+        worries = tuple(state.worries(load, disks, power).values())
         return Snapshot(load, disks, power, self._busy.look(), state.running_for(), worries)
+
+    def worries(self) -> dict[str, str]:
+        """What is not as it should be, by what it is about."""
+        return state.worries(self._gauges.read(), state.disks(), state.battery())
 
     def report(self) -> str:
         """All of it in a few lines."""
@@ -83,7 +87,9 @@ class Machine:
         if power:
             plugged = "電源につながっている" if power.plugged else "電源につながっていない"
             lines.append(f"バッテリー: {power.percent}%（{plugged}）")
-        return "\n".join([*lines, *(f"注意: {worry}" for worry in state.worries(load, disks, power))])
+        return "\n".join(
+            [*lines, *(f"注意: {worry}" for worry in state.worries(load, disks, power).values())]
+        )
 
     def network(self) -> str:
         """How it is connected, in a sentence or two. Takes a few seconds."""
@@ -124,7 +130,8 @@ class Machine:
             told.append(f"GPUは{load.gpu.percent}%で、{load.gpu.temperature}度です。")
         if disks:
             told.append(_room(disks[:1]))
-        return "".join([*told, *(state.worries(load, disks, state.battery()) or ["特に問題はありません。"])])
+        worries = state.worries(load, disks, state.battery()).values()
+        return "".join([*told, *(worries or ["特に問題はありません。"])])
 
     def _busiest(self, order: Order) -> str:
         by_memory = order.what == "memory"

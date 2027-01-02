@@ -280,7 +280,8 @@ def _all_of_them(things: list[Thing]) -> str:
 
 
 _ORDER = (
-    *(Kind.DOOR, Kind.LOCK, Kind.GARAGE, Kind.GATE, Kind.WINDOW, Kind.LEAK, Kind.SMOKE, Kind.MEASURE),
+    *(Kind.DOOR, Kind.LOCK, Kind.GARAGE, Kind.GATE, Kind.WINDOW, Kind.LEAK, Kind.SMOKE, Kind.GAS),
+    Kind.MEASURE,
     *(Kind.CLIMATE, Kind.LIGHT, Kind.CURTAIN, Kind.BLIND, Kind.SHUTTER, Kind.TV, Kind.SPEAKER),
 )
 
@@ -350,6 +351,8 @@ def _noticed(kind: Kind, on: bool) -> str:
             return "水漏れがあります" if on else "水漏れはありません"
         case Kind.SMOKE:
             return "煙を検知しています" if on else "異常はありません"
+        case Kind.GAS:
+            return "ガスを検知しています" if on else "異常はありません"
         case Kind.LOCK:
             return "鍵が開いています" if on else "鍵がかかっています"
         case _:
@@ -402,7 +405,7 @@ def brief(thing: Thing) -> str:
             match thing.kind:
                 case Kind.MOTION:
                     return "人あり" if on else "人なし"
-                case Kind.LEAK | Kind.SMOKE:
+                case Kind.LEAK | Kind.SMOKE | Kind.GAS:
                     return "検知" if on else "異常なし"
                 case Kind.LOCK:
                     return "解錠" if on else "施錠"
