@@ -57,12 +57,17 @@ async def main(folder: Path, screens: Path) -> bool:
     if why := machine.trouble(folder):
         print(why)
         return False
-    began = time.monotonic()
     watching = asyncio.create_task(watch(screens))
     try:
-        url = await machine.build(folder, OnTerminal(), first_sign=60)
+        await try_out(folder)
     finally:
         watching.cancel()
+    return True
+
+
+async def try_out(folder: Path) -> None:
+    began = time.monotonic()
+    url = await machine.build(folder, OnTerminal(), first_sign=60)
     print(f"{url} answers after {time.monotonic() - began:.0f} s")
     link = Link(url, await sign_in._long_lived(url, await user_signs_up(url)))
     running = asyncio.create_task(link.run())
@@ -80,7 +85,6 @@ async def main(folder: Path, screens: Path) -> bool:
     await start(folder, url)
     print(f"there again after {time.monotonic() - began:.0f} s")
     await move(folder, url, link)
-    return True
 
 
 async def fall_silent(folder: Path, url: str) -> None:
@@ -92,21 +96,21 @@ async def fall_silent(folder: Path, url: str) -> None:
     began = time.monotonic()
     await machine._manage("controlvm", machine.NAME, "pause")
     assert not await machine._says_something(url)
-    keeping = asyncio.create_task(machine.keep_up(folder, url, lambda: True))
-    async with asyncio.timeout(600):
-        while not await sign_in.is_there(url):
-            assert not keeping.done(), keeping.exception()
-            await asyncio.sleep(1)
-    keeping.cancel()
+    await start(folder, url)
     machine._LOOKS, machine._MUTE = usual
     print(f"fell silent, and answers again after {time.monotonic() - began:.0f} s")
 
 
 async def start(folder: Path, url: str) -> None:
-    await machine.start(folder, url)
-    async with asyncio.timeout(600):
-        while not await sign_in.is_there(url):
-            await asyncio.sleep(1)
+    """Starts it the way JARVIS does, which looks after it until somebody gets through."""
+    keeping = asyncio.create_task(machine.keep_up(folder, url, lambda: True))
+    try:
+        async with asyncio.timeout(1200):
+            while not await sign_in.is_there(url):
+                assert not keeping.done(), keeping.exception()
+                await asyncio.sleep(1)
+    finally:
+        keeping.cancel()
 
 
 async def move(folder: Path, url: str, link: Link) -> None:
