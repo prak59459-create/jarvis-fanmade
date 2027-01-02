@@ -694,6 +694,7 @@ AI モデルなどの約 12 GB は、好きなドライブに置けます。何�
 | 「JARVIS が何度も急に止まったので、起動し直すのをやめました。」と出る | パソコンを再起動してから、JARVIS を起動する。また止まるなら、`data\logs` の `crash.log` と `jarvis.log` に理由が残っています |
 | 「JARVIS が止まりました: …」と出る | 「:」のあとの理由を取り除いて、「今すぐ起動する」を押す。詳しいことは `data\logs` の `jarvis.log` にあります |
 | 画面が開かない | `data\logs` の `jarvis.log` と `crash.log` に理由が残ります。直るまでは `jarvis.bat --console` でも使えます |
+| 何日も動かしていると、だんだん遅くなる | 「点検する」の「続けて動かしたとき」を見る。✗ が付いていたら、メモリが増え続けています。JARVIS を起動し直すと減ります |
 
 ### 聞こえ方がおかしい
 
@@ -800,7 +801,7 @@ AI モデルなどの約 12 GB は、好きなドライブに置けます。何�
 | `data\jarvis.db` | 覚えたこと、会話、頼んだことと答え、予約、操作の記録、選んだフォルダの書類の文 |
 | `data\backup` | 上の 2 つと `mcp.json` の控え。書類の文は入りません |
 | `mcp.json`、`data\mcp` | 足した道具と、そのサインインの記録（暗号化されています） |
-| `data\logs` | 動作の記録。思わぬエラーが起きたときは、頼んだ文も残ることがあります |
+| `data\logs` | 動作の記録。思わぬエラーが起きたときは、頼んだ文も残ることがあります。`health.csv` は、10 分ごとのメモリと CPU の使用量です（1 か月分） |
 | `data\cloud` | クラウドの AI を使った日時、サービス、秒数、料金。話した内容は入りません |
 | `data\bench` | 測定の結果 |
 | `data\voice` | よく使う返事の声 |
@@ -828,6 +829,13 @@ AI モデルなどの約 12 GB は、好きなドライブに置けます。何�
 ```bash
 uv sync
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
+```
+
+長く動かし続けても大丈夫かは、次の 2 つで確かめます。1 つめは、人も家も AI も演じさせて、1 か月分を十数分で過ごします。2 つめは、JARVIS を終了してから実行します。本物のモデルを相手に、声と文字と iPad で 1 時間話しかけ続けます（音の出口をマイクにつなぐ、仮想のオーディオ機器が要ります）。
+
+```bash
+uv run python e2e/weeks.py 30
+uv run python e2e/long_run.py 60
 ```
 
 この README の画像は、`uv run python e2e/pictures.py docs/images` で作り直せます。iPad の画像だけは、GitHub Actions の「iPad」が作る `pictures-iPad` から取ります。
@@ -867,7 +875,7 @@ jarvis-fanmade/
 │  ├─ store.py / keys.py / config.py   覚えておくもの、キー、設定の読み書き
 │  ├─ backup/ / disk.py     記憶と設定の控え、途中で切れても壊れないファイルの書き方
 │  ├─ server.py / services.py / winjob.py   Ollama と VOICEVOX の起動、見張り、後始末
-│  ├─ guard.py              JARVIS が急に止まったり固まったりしたときに、起動し直す
+│  ├─ guard.py / health.py  急に止まったり固まったりしたときの起動し直し、メモリなどの記録
 │  ├─ team.py               AI をそろえる
 │  ├─ install.py / downloads.py / moving.py   準備の中身
 │  └─ doctor.py / hearing.py / bench.py / compare.py   点検、聞こえ方の確認、測定、比較

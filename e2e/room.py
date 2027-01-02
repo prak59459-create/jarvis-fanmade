@@ -27,10 +27,14 @@ _USER_VOICE = 2
 
 def say(text: str) -> None:
     """Says something out loud, in a voice made by VOICEVOX."""
+    play(voice(text), 24000)
+
+
+def voice(text: str, rate: int = 24000) -> Samples:
     query = json.loads(_ask("/audio_query", {}, text=text, speaker=_USER_VOICE))
-    query |= {"outputSamplingRate": 24000, "outputStereo": False}
+    query |= {"outputSamplingRate": rate, "outputStereo": False}
     sound = _ask("/synthesis", query, speaker=_USER_VOICE)
-    play(np.frombuffer(sound[44:], np.int16).astype(np.float32) / np.float32(32768), 24000)
+    return np.frombuffer(sound[44:], np.int16).astype(np.float32) / np.float32(32768)
 
 
 def clap_twice() -> None:

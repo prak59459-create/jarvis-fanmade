@@ -28,7 +28,14 @@ jarvis = "jarvis.__main__:main"
 jarvisw = "jarvis.__main__:main"
 
 [dependency-groups]
-dev = ["mypy>=2.0", "pytest>=9.0", "pytest-asyncio>=1.3", "ruff>=0.15", "types-psutil>=7.0"]
+dev = [
+    "mypy>=2.0",
+    "pytest>=9.0",
+    "pytest-asyncio>=1.3",
+    "ruff>=0.15",
+    "time-machine>=3.6",
+    "types-psutil>=7.0",
+]
 
 [build-system]
 requires = ["hatchling"]

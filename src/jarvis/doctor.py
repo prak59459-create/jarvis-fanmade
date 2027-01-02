@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import autostart, downloads, firewall, guard, services, store, system, team
+from . import autostart, downloads, firewall, guard, health, services, store, system, team
 from . import config as settings
 from .backup import copies
 from .config import Config
@@ -36,7 +36,7 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             found = await check
             tell.show(found)
             findings += found
-    tell.show([_autostart(), *_ipad(config), stability()])
+    tell.show([_autostart(), *_ipad(config), stability(), endurance()])
     found = memory(config)
     tell.show(found)
     findings += found
@@ -151,6 +151,19 @@ def stability() -> Finding:
         detail = f"この 7 日間で {len(lately)} 回（最後は {last.month}月{last.day}日 {last:%H:%M}）"
     advice = "data\\logs の crash.log と jarvis.log に手がかりがあります。"
     return Finding("急な停止", not lately, detail, advice, needed=False)
+
+
+def endurance() -> Finding:
+    """For how long JARVIS has been able to run, and whether it needs more and more memory."""
+    what = "続けて動かしたとき"
+    run = health.longest_run()
+    if not run:
+        return Finding(what, True, "6 時間以上続けて動かすと分かります", needed=False)
+    detail = f"この 7 日間で最長 {run.hours:.0f} 時間。メモリは {run.before:,} → {run.after:,} MiB"
+    advice = (
+        "JARVIS を起動し直すと減ります。続くなら、data\\logs の health.csv で、いつ増えたかを見てください。"
+    )
+    return Finding(what, not run.grows, detail, advice, needed=False)
 
 
 def memory(config: Config) -> list[Finding]:

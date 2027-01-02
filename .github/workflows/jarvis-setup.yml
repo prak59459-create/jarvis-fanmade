@@ -75,6 +75,8 @@ jobs:
         run: |
           pipx run uv sync --locked
           pipx run uv run pytest e2e -s -rs --log-level=INFO
+      - name: It runs for a while, and takes up no more
+        run: pipx run uv run python e2e/long_run.py 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:

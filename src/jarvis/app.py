@@ -15,7 +15,7 @@ from typing import Any, Protocol
 import httpx
 import numpy as np
 
-from . import agenda, commands, downloads, keys, places, services, system, team, weather
+from . import agenda, commands, downloads, health, keys, places, services, system, team, weather
 from . import config as settings
 from .backup import copies
 from .backup.daily import Daily
@@ -248,6 +248,8 @@ class App:
         self._spawn(pool.look_around(), "クラウドの AI の確認")
         self._keep(self.archive.run, "記憶の整理")
         self._keep(self._daily.run, "毎日の控え")
+        helpers = lambda: [one for one in (server, self._studio.engine) if one]  # noqa: E731
+        self._keep(health.Diary(helpers).run, "稼働の記録")
         if self._with_voice:
             self._keep(self._studio.keep_up, "VOICEVOX の見守り")
             self._keep(self._studio.read, "読み上げ")

@@ -5,6 +5,7 @@ import json
 import platform
 import sqlite3
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -442,21 +443,26 @@ class Days:
         monkeypatch.setattr(daily, "_FIRST_LOOK", 0.0)
         monkeypatch.setattr(daily, "_LOOK_AGAIN", 0.01)
 
-    async def go_by(self, seconds: float = 0.3) -> None:
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(seconds):
-                await self.daily.run()
+    async def go_by(self, until: Callable[[], object] = lambda: True) -> None:
+        """Until it is so, and a little longer, for there may come more than there should."""
+        looking = asyncio.create_task(self.daily.run())
+        async with asyncio.timeout(20):
+            while not await asyncio.to_thread(until):
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        async with self.daily._one_at_a_time:
+            looking.cancel()
 
 
 async def test_there_is_one_of_each_day(file: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     learn(file, "大事なこと")
     days = Days(monkeypatch, also=str(elsewhere))
-    await days.go_by()
+    await days.go_by(lambda: copies.there_are(elsewhere))
     (made,) = copies.there_are()
     assert [copy.file.name for copy in copies.there_are(elsewhere)] == [made.file.name]
     for one in (made.file, elsewhere / made.file.name):
         date(one, datetime.now() - timedelta(days=1))
-    await days.go_by()
+    await days.go_by(lambda: len(copies.there_are(elsewhere)) == 2)
     assert len(copies.there_are()) == 2 and len(copies.there_are(elsewhere)) == 2
     assert days.told == []
 
@@ -464,11 +470,11 @@ async def test_there_is_one_of_each_day(file: Path, elsewhere: Path, monkeypatch
 async def test_a_day_without_a_copy(file: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     learn(file, "大事なこと")
     days = Days(monkeypatch, daily=False, also=str(elsewhere / "nowhere" / "JARVIS"))
-    await days.go_by(0.1)
+    await days.go_by()
     assert copies.there_are() == [] and days.told == []
     spoil(file)
     days.daily.config = BackupConfig(also=str(elsewhere / "nowhere" / "JARVIS"))
-    await days.go_by()
+    await days.go_by(lambda: days.told)
     # Once is enough, and a drive that is not there is nothing to speak of.
     assert len(days.told) == 1 and "今日の控えを作れません" in days.told[0]
 
