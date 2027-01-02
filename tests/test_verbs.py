@@ -36,6 +36,26 @@ def test_forms(plain: str, polite: str, please: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("polite", "negative", "plain"),
+    [
+        ("電気を消し", "電気を消さ", "電気を消す"),
+        ("電話し", "電話し", "電話する"),
+        ("掃除をし", "掃除をし", "掃除をする"),
+        ("コピーし", "コピーし", "コピーする"),
+        ("薬を飲み", "薬を飲ま", "薬を飲む"),
+        ("買い物に行き", "買い物に行か", "買い物に行く"),
+        ("友達と会い", "友達と会わ", "友達と会う"),
+        ("早く起き", "早く起き", "早く起きる"),
+        ("ご飯を食べ", "ご飯を食べ", "ご飯を食べる"),
+        ("映画を見", "映画を見", "映画を見る"),
+        ("また来", "また来", "また来る"),
+    ],
+)
+def test_back_to_the_plain_form(polite: str, negative: str, plain: str) -> None:
+    assert (verbs.from_polite(polite), verbs.from_not(negative)) == (plain, plain)
+
+
+@pytest.mark.parametrize(
     ("text", "is_one"),
     [
         ("薬を飲む", True),

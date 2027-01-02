@@ -119,11 +119,11 @@ _DURATION = (
 _SOME = rf"(?=(?:{NUMBER})(?:時間|分|秒))"
 DURATION = _SOME + _DURATION
 _LONGER = rf"(?P<count>{NUMBER})(?P<unit>日|週間)後"
-_CLOCK = (
+CLOCK = (
     rf"(?:(?P<hour>{NUMBER})時(?!間|停止|的|代|期)(?:(?P<half>半)|(?P<minute>{NUMBER})分)?(?:の?(?P<before>{NUMBER})分前)?"
     r"|(?<!\d)(?P<digits>\d{1,2}):(?P<digits2>\d{2})(?!\d)|(?P<noon>正午|お昼ちょうど|零時))"
 )
-_PART = r"(?P<part>早朝|明け方|朝方?|午前中?|お昼|昼間?|午後|夕方|夜中|深夜|未明|夜|晩|am|pm|AM|PM)"
+PART = r"(?P<part>早朝|明け方|朝方?|午前中?|お昼|昼間?|午後|夕方|夜中|深夜|未明|夜|晩|am|pm|AM|PM)"
 _NIGHTS = r"(?P<tonight>今夜|今晩|今朝|明朝|明日の?朝|明晩|翌朝)"
 _JOINS = r"(?:の|は|、|に)?"
 _DAY = rf"(?:{_LONGER}|{days.DATE}|{_NIGHTS}|{days.WORD}|{days.WEEKDAY})"
@@ -142,8 +142,8 @@ _RELATIVE = re.compile(
     rf"(?:今から|いまから|これから|あと|後)?(?:{DURATION}(?:後|あと|経っ(?:たら|て)|たっ?(?:たら|て)|し(?:たら|て)から?|したら|で(?=教え|知らせ|呼ん|起こし))|{_LONGER})"
     r"(?:くらい|ぐらい|ごろ|頃)?(?:に|、|で(?=[^はも])|(?![のはがまもと以]))"
 )
-_ABSOLUTE = re.compile(rf"(?:{_DAY}{_JOINS})?(?:{_PART}{_JOINS})?(?:{_CLOCK})?{_AT}")
-_REPEATED = re.compile(rf"(?:{_OFTEN}){_JOINS}(?:{_PART}{_JOINS})?(?:{_CLOCK})?{_AT}?")
+_ABSOLUTE = re.compile(rf"(?:{_DAY}{_JOINS})?(?:{PART}{_JOINS})?(?:{CLOCK})?{_AT}")
+_REPEATED = re.compile(rf"(?:{_OFTEN}){_JOINS}(?:{PART}{_JOINS})?(?:{CLOCK})?{_AT}?")
 _INTERVAL = re.compile(
     rf"(?:{DURATION}|(?P<hourly>毎時|1時間|一時間))(?:ごと|毎|おき)に?、?|(?P<each>毎時)(?:に|、)?"
 )
@@ -284,7 +284,11 @@ def _absolute(said: Mapping[str, str | None], now: datetime, wakes: bool) -> Tim
         if hour >= 24 and (early := at - timedelta(days=1)) > now:
             at = early
         return Once(at if at > now else at + timedelta(days=1))
-    return _still_ahead(_at(datetime.combine(day, now.time()), hour, minute), now)
+    at = _at(datetime.combine(day, now.time()), hour, minute)
+    if at <= now and said["weekday"] and not said["after"]:
+        # 「水曜の朝7時に」 on a Wednesday afternoon
+        at += timedelta(days=7)
+    return _still_ahead(at, now)
 
 
 def _still_ahead(at: datetime, now: datetime) -> Once:

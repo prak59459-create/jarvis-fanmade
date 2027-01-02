@@ -7,6 +7,7 @@ from datetime import datetime
 from .. import days, verbs
 from . import times
 from .conditions import Hours
+from .events import HAPPENS
 from .rules import Kind, Rule
 from .times import Every, Interval, Once, Sun, length
 
@@ -131,14 +132,11 @@ def sentence(text: str) -> str:
     if text.endswith(("て", "で")):
         return f"{text}ください。"
     if verbs.is_verb(text):
-        # 「荷物が届く」 happens by itself; 「薬を飲む」 somebody has to do.
-        return f"{verbs.polite(text)}。" if _HAPPENS.search(text) else f"{text}時間です。"
+        # 「薬を飲む」 somebody has to do.
+        return f"{verbs.polite(text)}。" if HAPPENS.search(text) else f"{text}時間です。"
     if text.endswith(("日", "です", "ます", "よ", "ね", "だ", "時間")):
         return f"{text.removesuffix('だ')}{'です' if text.endswith(('日', 'だ', '時間')) else ''}。"
     return f"{text}の時間です。"
-
-
-_HAPPENS = re.compile(r"[^、]が[^をに]*$")
 
 
 def at_its_time(rule: Rule, now: datetime, happened: str = "") -> str:

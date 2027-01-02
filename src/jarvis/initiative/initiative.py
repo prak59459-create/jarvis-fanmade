@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
+from ..agenda import NO_IPAD
 from ..config import SuggestConfig
 from ..core import instant
 from ..core.calls import Call, Calls, Tone
@@ -60,6 +61,7 @@ ALWAYS = datetime.max
 
 _GOOD_MORNING = re.compile(r"おはよう(?:ございます)?")
 _GOOD_NIGHT = re.compile(r"おやすみ(?:なさい)?")
+_NO_GREETING = "設定の「記憶と提案」で「朝と夜のあいさつ」に印を付けると、お伝えできます。"
 
 
 class Core(Protocol):
@@ -349,6 +351,25 @@ class Initiative:
         hint = Hint("greeting", "night", said, offer, again=3600, outside=bool(seen.plans))
         if said and self._core and self.told.may_come(hint, self.now()):
             await self._tell(hint, None)
+
+    async def says_every_morning(self, what: str) -> str:
+        """What somebody may expect who wants to be told this when they are up."""
+        if "greeting" not in self.config.subjects:
+            return _NO_GREETING
+        seen = await self._eyes.look(self.now())
+        missing = ""
+        if "予報" in what or "天気" in what:
+            unknown = seen.weather is None and not self._eyes.awaits_the_weather
+            missing += "天気は、設定の「全般」で地域を選ぶと、分かります。" if unknown else ""
+        if ("予定" in what or "スケジュール" in what) and seen.plans is None:
+            missing += NO_IPAD
+        when = "朝、「おはよう」と言われたときか、パソコンの前に来られたとき"
+        return f"はい。{when}に、天気と予定をお伝えします。{missing}"
+
+    def says_at_night(self) -> str:
+        if "greeting" not in self.config.subjects:
+            return _NO_GREETING
+        return "はい。「おやすみ」と言われたときに、開いているところがあれば、お伝えします。"
 
     async def _until_it_is_quiet(self, after: float) -> None:
         await asyncio.sleep(after)

@@ -18,6 +18,7 @@ iPad には `.ipa` で入れるアプリを使います。Web ページでも Sw
 | CPU、GPU、RAM | 使用率、メモリ、GPU の温度（2 秒ごと） | `system.py` |
 | スマートホーム表示 | 部屋ごとの家電の一覧。押すと操作できる（中身は Phase 5） | `Views/AtHome.swift` |
 | 音声入力、会話履歴 | iPad のマイクで話す、文字で話しかける、答えを読む、プログラムをコピーする | `Views/Talk.swift`、`Core/Microphone.swift` |
+| （予約） | タイマーやアラームの一覧。鳴っているものを止める（中身は Phase 7） | `Views/Coming.swift`、`Core/Later.swift` |
 
 パソコンの画面では「メニュー」→「iPad をつなぐ…」、文字の画面では `jarvis.bat ipad` で QR コードを出します。
 
@@ -36,10 +37,11 @@ JSON の短い文を送り合います。最初の 1 通に全部が入り、そ
 
 | 向き | 中身 |
 |---|---|
-| パソコン → iPad | `hello`（版と、つなぎ先の候補）、`state`、`experts`、`tasks`、`entries`、`weather`、`home`、`computer`、`levels` |
-| iPad → パソコン | `say`（文字）、`voice`（録音の始まりと終わり。間に 16 kHz の音を送る）、`do`（黙る、止める）、`microphone`、`prefer`（答える AI）、`home`（家電の操作）、`agenda`（予定） |
+| パソコン → iPad | `hello`（版、つなぎ先の候補、パソコンの時計）、`state`、`experts`、`tasks`、`entries`、`weather`、`home`、`computer`、`levels`、`later`（予約の一覧）、`rings`（今鳴っているもの）、`suggest`（自分から話しかけるか） |
+| iPad → パソコン | `say`（文字）、`voice`（録音の始まりと終わり。間に 16 kHz の音を送る）、`do`（黙る、止める）、`microphone`、`prefer`（答える AI）、`home`（家電の操作）、`agenda`（予定）、`later`（予約を足す、消す、止めておく）、`put_off`（あとでもう一度鳴らす）、`suggest`（話しかけない、やめた話題を元に戻す） |
 
 - パソコンのアドレスは変わることがあります。覚えたアドレスを順に試し、最後に `パソコン名.local` を試します。
+- 残り時間は、パソコンの時計で数えます。iPad の時計が少しずれていても、同じ数字になります。
 - つながるのは 4 台までです。10 秒ごとに確かめ、2 回返事がなければ切れたとみなします。
 
 ## 採用した技術と測定結果
@@ -73,7 +75,7 @@ TLS 1.3 では、iPadOS の側で同じことができません（2026 年 12 �
 
 ### 天気と地名
 
-- 天気は [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）です。API キーは要りません。送るのは、選んだ市区町村のおおよその場所だけで、30 分に 1 回です。
+- 天気は [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）です。API キーは要りません。送るのは、選んだ市区町村のおおよその場所だけで、15 分に 1 回です。
 - 市区町村の名前と場所は、Geolonia の住所データ（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.ja)、デジタル庁の「アドレス・ベース・レジストリ」を加工したもの）から作った表を同梱しています。どこを選んでいるかは、外のだれにも尋ねません。
 
 ## できないこと

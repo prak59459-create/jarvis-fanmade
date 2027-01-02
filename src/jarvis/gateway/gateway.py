@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
+from .. import reasons
 from ..core import instant
 from ..core.events import Outcome
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
@@ -90,6 +91,13 @@ class Gateway:
     def grasp(self, text: str) -> Deed | None:
         if _UNDO.fullmatch(text.strip("。、.,!！ ")):
             return self._last_undo()
+        if deed := self._grasp(text):
+            return deed
+        # 「暑いから、冷房をつけて」
+        wish = reasons.beside(text)
+        return self._grasp(wish) if wish else None
+
+    def _grasp(self, text: str) -> Deed | None:
         for part in self.parts:
             if deed := part.grasp(text):
                 return self.guarded(deed)

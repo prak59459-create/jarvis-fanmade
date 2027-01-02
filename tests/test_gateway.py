@@ -194,6 +194,23 @@ async def test_only_what_was_done_just_now_is_taken_back(
     assert can_undo and gateway.undo_of(entry.id)
 
 
+@pytest.mark.parametrize(
+    ("text", "understood"),
+    [
+        ("暗いからつけて", True),
+        ("もう寝るので、つけて", True),
+        ("ちょっと電話が来たんだけど、 つけて", True),
+        # Which lamp is meant may be in there.
+        ("寝室が暗いからつけて", False),
+        ("暗いから何とかして", False),
+        ("つけてくれたから、つけて", False),
+    ],
+)
+def test_why_it_is_wanted_makes_no_difference(gateway: Gateway, text: str, understood: bool) -> None:
+    deed = gateway.grasp(text)
+    assert (deed is not None and deed.what == "つけて") is understood
+
+
 def test_all_parts_together(gateway: Gateway) -> None:
     assert (gateway.can, gateway.cannot) == (["照明の操作"], ["買い物"])
     assert gateway.surroundings() == "照明: オフ"

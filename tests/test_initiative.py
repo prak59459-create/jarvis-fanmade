@@ -488,6 +488,23 @@ async def test_the_user_says_good_morning_first(day: Day) -> None:
     assert await day.later(minutes=1) == []
 
 
+async def test_who_wants_to_be_told_every_morning(day: Day, monkeypatch: pytest.MonkeyPatch) -> None:
+    """That is what the greeting is for, if it can tell it."""
+    wish = "毎朝起きたら今日の天気と予定を教えて"
+    day.plans.now = ()
+    said = "はい。朝、「おはよう」と言われたときか、パソコンの前に来られたときに、天気と予定をお伝えします。"
+    assert await day.says(wish) == said
+    day.plans.now = None
+    monkeypatch.setattr(day.sky, "_now", None)
+    assert await day.says(wish) == (
+        f"{said}天気は、設定の「全般」で地域を選ぶと、分かります。"
+        "予定は、iPad の JARVIS とつないで、カレンダーの利用を許可すると、分かります。"
+    )
+    day.another(subjects=("home",))
+    no = "設定の「記憶と提案」で「朝と夜のあいさつ」に印を付けると、お伝えできます。"
+    assert await day.says(wish) == no == await day.says("寝る前に戸締まりを教えて")
+
+
 async def test_an_alarm_has_got_the_user_up(day: Day) -> None:
     """That has said good morning already. It is so early that nobody would be spoken to otherwise."""
     await sleeps(day, "5:30")

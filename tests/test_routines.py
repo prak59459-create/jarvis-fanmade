@@ -13,6 +13,8 @@ from jarvis.routines import conditions, talk, view
 from jarvis.routines.rules import Kind, Rule, Rules
 from jarvis.routines.times import Every, Interval, Once, Sun
 
+ONLY_ONCE = "一度だけです。毎回なら「毎回」と言ってください。"
+
 
 @pytest.fixture
 def evening(home: Path) -> Evening:
@@ -317,6 +319,177 @@ async def test_what_is_not_possible_is_told(evening: Evening) -> None:
             evening.routines.grasp(text)
 
 
+@pytest.mark.parametrize(
+    ("text", "said", "told"),
+    [
+        ("明日は早いから6時に起こして", "明日の6時に、アラームを鳴らします。", ""),
+        ("明日は朝から会議なので、7時に起こしてください", "明日の7時に、アラームを鳴らします。", ""),
+        ("今から寝るから、30分後に起こして", "30分後に、アラームを鳴らします。", ""),
+        ("カレーを煮込むから20分のタイマーをかけて", "20分のタイマーを始めました。", ""),
+        ("お湯を沸かしてるから3分後に教えて", "3分のタイマーを始めました。", ""),
+        (
+            "電話しないといけないから10分後に教えて",
+            "10分後に、「電話する」とお知らせします。",
+            "電話する時間です。",
+        ),
+        (
+            "明日の朝、燃えるゴミを出すの忘れそうだから、8時ごろに声かけてくれない？",
+            "明日の8時に、「燃えるゴミを出す」とお知らせします。",
+            "燃えるゴミを出す時間です。",
+        ),
+        (
+            "薬を飲むのを忘れるから、毎日21時に教えて",
+            "毎日21時に、「薬を飲む」とお知らせします。",
+            "薬を飲む時間です。",
+        ),
+        (
+            "電気を消し忘れるから23時に言って",
+            "今日の23時に、「電気を消す」とお知らせします。",
+            "電気を消す時間です。",
+        ),
+        (
+            "傘を忘れがちだから、明日の8時に言って",
+            "明日の8時に、「傘を忘れないでください」とお知らせします。",
+            "傘を忘れないでください。",
+        ),
+        (
+            "洗濯物を取り込みたいから17時に教えて",
+            "今日の17時に、「洗濯物を取り込む」とお知らせします。",
+            "洗濯物を取り込む時間です。",
+        ),
+        ("会議があるから20時に教えて", "今日の20時に、「会議がある」とお知らせします。", "会議があります。"),
+        ("20時に会議があるから教えて", "今日の20時に、「会議がある」とお知らせします。", "会議があります。"),
+        ("寝るから23時に教えて", "今日の23時にお知らせします。", "23時になりました。"),
+        ("23時に寝るから教えて", "今日の23時に、「寝る」とお知らせします。", "寝る時間です。"),
+        ("疲れたから17時に教えて", "今日の17時にお知らせします。", "17時になりました。"),
+        # When it is, as it is called at that time
+        (
+            "明日はゴミの日だから7時に教えて",
+            "明日の7時に、「ゴミの日です」とお知らせします。",
+            "ゴミの日です。",
+        ),
+        (
+            "明日はゴミの日だから今夜21時に教えて",
+            "今日の21時に、「明日はゴミの日です」とお知らせします。",
+            "明日はゴミの日です。",
+        ),
+        (
+            "明日歯医者に行くから、今日の21時に教えて",
+            "今日の21時に、「明日、歯医者に行く予定です」とお知らせします。",
+            "明日、歯医者に行く予定です。",
+        ),
+        (
+            "来週の水曜の10時に歯医者があるから、前の日の夜に教えて",
+            "火曜日の21時に、「明日の10時に歯医者があります」とお知らせします。",
+            "明日の10時に歯医者があります。",
+        ),
+        (
+            "20日が締め切りだから、3日前の朝に教えて",
+            "1月17日日曜日の7時に、「水曜日が締め切りです」とお知らせします。",
+            "水曜日が締め切りです。",
+        ),
+        (
+            "明日、会議なんだけど、当日の8時に教えて",
+            "明日の8時に、「会議です」とお知らせします。",
+            "会議です。",
+        ),
+        # So long before it
+        (
+            "17時から会議があるから、10分前に教えて",
+            "今日の16時50分に、「17時から会議がある」とお知らせします。",
+            "17時から会議があります。",
+        ),
+        (
+            "明日の10時の電車に乗るので30分前になったら教えて",
+            "明日の9時30分に、「10時の電車に乗る」とお知らせします。",
+            "10時の電車に乗る時間です。",
+        ),
+        (
+            "30分後に出かけるから、10分前に教えて",
+            "今日の15時40分に、「出かける」とお知らせします。",
+            "出かける時間です。",
+        ),
+        (
+            "会議は明日の10時からだから、30分前に教えて",
+            "明日の9時30分に、「会議は明日の10時からです」とお知らせします。",
+            "会議は明日の10時からです。",
+        ),
+        (
+            "あと30分で出なきゃいけないから、25分後に教えて",
+            "25分後に、「出る」とお知らせします。",
+            "出る時間です。",
+        ),
+        (
+            "友達の誕生日が25日だから、その日の朝に教えて",
+            "1月25日月曜日の7時に、「友達の誕生日が25日です」とお知らせします。",
+            "友達の誕生日が25日です。",
+        ),
+        # Again and again
+        ("毎日薬を飲むから21時に教えて", "毎日21時に、「薬を飲む」とお知らせします。", "薬を飲む時間です。"),
+        (
+            "毎週水曜は燃えないゴミの日だから、水曜の朝7時に教えて",
+            "毎週水曜日の7時に、「燃えないゴミの日です」とお知らせします。",
+            "燃えないゴミの日です。",
+        ),
+        ("平日は早いから6時に起こして", "平日の6時に、アラームを鳴らします。", ""),
+        ("明日6時に起きなきゃいけないから起こして", "明日の6時に、アラームを鳴らします。", ""),
+        ("7時に起きたいから6時50分に起こして", "明日の6時50分に、アラームを鳴らします。", ""),
+        (
+            "定例会議があるから10分前に教えて",
+            "今日の16時50分に、「10分後に、定例会議です」とお知らせします。",
+            "10分後に、定例会議です。",
+        ),
+        # What is done then, and why
+        ("寝るから30分後にテレビを消して", "30分後に、リビングのテレビを消します。", ""),
+        (
+            "友達に会うから、明日の9時に駅までの行き方を教えて",
+            "明日の9時に、「友達に会うから、駅までの行き方を教えて」にお答えします。",
+            "",
+        ),
+        ("危ないから、玄関のドアが開いたら教えて", "玄関のドアが開いたら、お知らせします。", ""),
+        ("明日から毎日7時に起こして", "毎日7時に、アラームを鳴らします。", ""),
+    ],
+)
+async def test_for_a_reason(evening: Evening, text: str, said: str, told: str) -> None:
+    evening.plans.now = (Appointment("定例会議", NOW.replace(hour=17, minute=0), NOW.replace(hour=18)),)
+    assert (await evening.says(text)).removesuffix(ONLY_ONCE) == said
+    if told:
+        assert evening.rule.due
+        assert talk.at_its_time(evening.rule, evening.rule.due) == told
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("面接があるから10分前に教えて", "見つかりません"),
+        ("飛行機に乗るから前の日の夜に教えて", ""),
+        ("来週から毎日7時に起こして", "決められません"),
+    ],
+)
+def test_nobody_knows_when_that_is(evening: Evening, text: str, why: str) -> None:
+    evening.plans.now = ()
+    if why:
+        with pytest.raises(CannotDo, match=why):
+            evening.deed(text)
+    else:
+        assert evening.deed(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "洗濯機が終わったら教えてほしいのと、10分後に加湿器もつけてくれる？",
+        "毎朝起きたら今日の天気を教えてくれるようにして",
+        "朝が苦手だから、毎朝7時と7時10分に起こして",
+        "毎朝7時と7時10分に起こして",
+        "8時から毎時間教えて",
+        "毎日寝る前に今日の予定をまとめて",
+    ],
+)
+def test_what_is_understood_by_half_is_left_to_the_expert(evening: Evening, text: str) -> None:
+    assert evening.deed(text) is None and evening.gateway.concerns(text)
+
+
 async def test_before_something_that_is_planned(evening: Evening) -> None:
     evening.plans.now = (
         Appointment("定例会議", NOW.replace(hour=17, minute=0), NOW.replace(hour=18)),
@@ -444,6 +617,9 @@ async def test_an_alarm_has_a_day_off(evening: Evening) -> None:
         "明日の7時のアラームは、お休みにします。次は、明後日の7時です。"
     )
     assert evening.rule.due == datetime(2027, 1, 8, 7)
+    assert await evening.says("明後日は休みだから、アラームを止めて") == (
+        "明後日の7時のアラームは、お休みにします。次は、月曜日の7時です。"
+    )
 
 
 async def test_another_time(evening: Evening) -> None:
@@ -552,6 +728,8 @@ async def test_the_expert_plans_something(evening: Evening) -> None:
     assert "書いてください" in await use(evening, "schedule", when="", kind="tell", text="何か")
     with pytest.raises(CannotDo, match="分かりません"):
         await use(evening, "schedule", when="そのうち", kind="tell", text="何か")
+    with pytest.raises(CannotDo, match=r"食洗機が終わったら.*つながっていない"):
+        await use(evening, "schedule", when="食洗機が終わったら", kind="tell", text="終わりました")
 
 
 @pytest.mark.parametrize(

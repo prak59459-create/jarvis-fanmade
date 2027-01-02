@@ -35,6 +35,12 @@ class Initiative:
     def hush(self, until: datetime | None) -> None:
         self.hushed = until
 
+    async def says_every_morning(self, what: str) -> str:
+        return f"朝: {what}"
+
+    def says_at_night(self) -> str:
+        return "夜"
+
 
 class Talk:
     def __init__(self) -> None:
@@ -223,3 +229,32 @@ def test_what_means_something_else(talk: Talk, text: str) -> None:
     talk.works("東京の人口を調べて")
     talk.has_done("富士山の高さを調べて", "3776メートルです。")
     assert not talk.deed(re.sub(r"\s", "", text))
+
+
+# What the greetings are for
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("毎朝起きたら今日の天気を教えて", "朝: 今日の天気"),
+        ("朝起きたら、天気と予定を教えてほしい", "朝: 天気と予定"),
+        ("毎朝起きたら今日の天気を教えてくれるようにして", "朝: 今日の天気"),
+        ("毎朝、おはようって言ったら、今日の予定を読み上げて", "朝: 今日の予定"),
+        ("朝起きたときにその日の天気を教えて", "朝: その日の天気"),
+        ("目が覚めたら今日の予定と天気を言って", "朝: 今日の予定と天気"),
+        ("寝る前に戸締まりを確認して", "夜"),
+        ("毎晩寝る前に家の戸締りをチェックするようにして", "夜"),
+        ("おやすみって言ったら、窓が開いてないか教えて", "夜"),
+    ],
+)
+async def test_what_the_greetings_tell_anyway(talk: Talk, text: str, said: str) -> None:
+    assert await talk.says(text) == said
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["毎朝起きたらコーヒーメーカーをつけて", "朝起きたら腰が痛い", "寝る前に明日の予定を教えて", "寝る前に電気を消して", "毎朝7時に天気を教えて"],
+)  # fmt: skip
+def test_what_they_do_not_tell(talk: Talk, text: str) -> None:
+    assert talk.deed(text) is None

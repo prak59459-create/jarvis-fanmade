@@ -36,6 +36,18 @@ _SPEAK = re.compile(
     re.IGNORECASE,
 )
 
+# What the greetings are for: 「毎朝起きたら今日の天気を教えて」, 「寝る前に戸締まりを確認して」
+_EACH_TIME = r"(?:毎(?:日|朝|晩)|朝|夜|いつも)*(?:は)?"
+_TELLS = r"(?:を|も|は)?(?:教え|知らせ|伝え|言|話し|聞かせ|読|確認|チェック)[ぁ-ん上]*"
+_ONCE_UP = re.compile(
+    rf"{_EACH_TIME}(?:起きたら|起きた(?:とき|時)に?|目(?:が|を)覚(?:め|まし)たら|おはよう(?:って|と)言ったら)"
+    rf"(?P<what>(?:(?:今日|その日|一日|1日)の?|(?:天気(?:予報)?|予報|予定|スケジュール|日付|曜日)(?:と|や|も)?)+){_TELLS}"
+)
+_BEFORE_BED = re.compile(
+    rf"{_EACH_TIME}(?:寝る(?:前|とき|時)に?|おやすみ(?:って|と)言ったら)"
+    rf"(?:(?:家|玄関|窓|ドア|鍵|全部|ちゃんと|の|と|や|が)*(?:戸締ま?り|開いて(?:い)?ないか))+{_TELLS}"
+)
+
 
 class Wishes:
     """A part of the gateway (see `gateway.Part`). It has no tools: nobody but the user decides about this."""
@@ -57,6 +69,10 @@ class Wishes:
             return self._speak_again()
         if found := _HUSH.fullmatch(said):
             return self._keep_quiet(found)
+        if found := _ONCE_UP.fullmatch(said):
+            return self._with_the_greeting(found["what"])
+        if _BEFORE_BED.fullmatch(said):
+            return self._with_the_greeting("")
         return self._status.grasp(text)
 
     def _tell_no_more(self, number: int) -> Deed:
@@ -94,6 +110,17 @@ class Wishes:
             return Done(f"わかりました。{when}、こちらからは話しかけません。{again}", self._speak_again())
 
         return Deed("自分からは話しかけない", do)
+
+    def _with_the_greeting(self, what: str) -> Deed:
+        """`what` is to be told every morning. Empty if it is about the night."""
+
+        async def do() -> Done:
+            said = (
+                await self._initiative.says_every_morning(what) if what else self._initiative.says_at_night()
+            )
+            return Done(said)
+
+        return Deed("あいさつのときに伝える", do, looks=True)
 
     def concerns(self, text: str) -> bool:
         return False

@@ -6,15 +6,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from .. import days, verbs
-from ..agenda import Appointment
+from .. import days, reasons, verbs
+from ..agenda import NO_IPAD, Appointment
 from ..core import instant, router
 from ..core.hands import CannotDo, Deed, Leave
 from ..core.router import Job
-from . import conditions, times
+from . import conditions, events, times
 from .conditions import World
+from .events import Event
 from .rules import Kind, Rule
-from .times import DURATION, Every, Found, NoSuchTime, Once, lasts, length
+from .times import DURATION, Every, Found, NoSuchTime, Once, Time, lasts, length
 
 
 class Hands(Protocol):
@@ -62,7 +63,7 @@ ALARM = r"(?:アラーム|目覚まし(?:時計)?|めざまし(?:時計)?|モー
 _WAKE = r"(?:起こし)(?:て|とい?て)"
 _MEASURE = r"(?:時間を)?(?:測っ|計っ|はかっ|図っ|カウント(?:ダウン)?し)(?:て|とい?て)"
 _TELL = (
-    r"(?:(?:また|もう一度|忘れずに|ちゃんと|必ず|一声|ひと声|声で|音で|私に|僕に|俺に|すぐに?|、)*)"
+    r"(?:(?:また|もう一度|もう一回|忘れずに|ちゃんと|必ず|一声|ひと声|声で|音で|私に|僕に|俺に|すぐに?|、)*)"
     r"(?:(?:お?知らせ(?:し)?|教え|言っ|伝え|リマインド(?:し)?|思い出させ|通知(?:し)?|声(?:を)?(?:かけ|掛け)|呼ん|アナウンスし|話しかけ|喋っ|しゃべっ"
     rf"|(?:{ALARM}|音|ベル|チャイム|タイマー)(?:を|で)?鳴らし)(?:て|で|とい?て|どい?て){PLEASE}"
     r"|(?:リマインド|リマインダー|お知らせ|通知)(?:を)?(?:お願い(?:します)?|頼む|よろしく)?)"
@@ -86,6 +87,14 @@ _LINKED = re.compile(
 _REMINDER = re.compile(
     rf"(?P<what>.+?)(?:の|を|って|、)*(?:リマインド|リマインダー|お知らせ|通知)(?:を|の)*(?:{_SET}{PLEASE})?"
 )
+# 「10分後に加湿器もつけてほしいのと、洗濯機が終わったら教えて」: more than one thing, or something that has to happen
+# first. What is not understood to the last word is left to the expert.
+_MORE = re.compile(
+    r"^(?:と|や|か|・|、)*\d+(?:時|分)|前の日|前日|当日|翌日|次の日|その(?:前|後|あと)|(?<!だっ)(?:たら|だら)|れば"
+    r"|(?:の|る|い)と、|それと|それから|ついでに|(?:から|ので|けど|し)、|(?:前|後|あと|とき)に"
+)
+# 「教えてほしいのと、…」
+_TWO = re.compile(r"(?:ほしい|欲しい|くれる|もらえる)の?と、")
 # A word of the user's own, and not what JARVIS would say
 _LITERALLY = re.compile(r"(?:って|と)(?:、)?(?:言っ|伝え|話しかけ|喋っ|しゃべっ|声(?:を)?(?:かけ|掛け))")
 
@@ -95,6 +104,10 @@ _ASKS = re.compile(
 )
 _ANSWERS = re.compile(
     rf"(?:教え|調べ|聞かせ|話し|見せ|読ん|読み上げ|言っ|伝え|知らせ|報告し|まとめ|要約し|確認し)[てで]{PLEASE}$"
+)
+# 「明日から毎日7時に」
+_FROM = re.compile(
+    rf"(?P<first>{days.WORD}|{days.WEEKDAY}|{days.DATE}|今夜|今晩|明朝|来週|再来週|来月)から(?:は|ずっと|、)*(?=毎|平日|週末|土日|いつも)"
 )
 _ALWAYS = re.compile(r"^(?:これから|今後|以後|今度から|次から|いつも)(?:ずっと)?(?:は|も|、)*")
 
@@ -118,9 +131,13 @@ _BEHIND_A_NAME = re.compile(
     r"(?:の|で|に|を|は|が|と|、|です|だ|よ|ね|用|用の|用に|ため|ための|ために|間|だけ|ほど|くらい|ぐらい|ぶん|後)+$"
 )
 _NO_NAME = re.compile(
-    r"を|が(?!ら)|から$|けど|ので$|[?？]|何|なに|どう|いくつ|誰|どこ|いつ|なぜ|っけ|[しっいえけげせべめれきじ]て|[んい]で(?!す)|ます|です|まし|った$|した$|する$|ない$|作り方|使い方"
+    r"\d(?:時|分)|を|が(?!ら)|から$|けど|ので$|[?？]|何|なに|どう|いくつ|誰|どこ|いつ|なぜ|っけ|[しっいえけげせべめれきじ]て|[んい]で(?!す)|ます|です|まし|った$|した$|する$|ない$|[いきぎしちにびみりえけげせぜてでねべめれ]方"
 )
 _LONGEST_NAME = 12
+
+_GETS_UP = re.compile(
+    r"に?起き(?:たい|る|な(?:いと|きゃ|くちゃ|ければ|くては)(?:いけない|だめ|ならない|まずい)?)$"
+)
 
 # What ends a deed: 「30分だけ暖房をつけて」
 _ENDED_BY = [
@@ -148,7 +165,8 @@ _ASKED_THEN = ("locks", "delete", "commands")
 _A_PLAN = re.compile(rf"(?P<what>.+?)(?:の|が始まる|がある|、)*{DURATION}前(?:に|になったら|、)*{_TELL}")
 _PLANS = re.compile(r"予定|用事|会議|打ち合わせ|ミーティング|授業|試験|面接|歯医者|病院|約束|アポ")
 _ANY_PLAN = re.compile(r"(?:私の|僕の|俺の)?(?:次の|今度の|今日の|明日の)*(?:予定|用事|約束)?")
-_NO_IPAD = "予定は、iPad の JARVIS とつないで、カレンダーの利用を許可すると、分かります。"
+# 「洗濯機が終わったら」, 「荷物が届いたとき」
+_ON_A_CONDITION = re.compile(r"(?:[ただ]ら|[たるい](?:とき|時)に?|たびに?|[えけげせてねべめれ]ば)$")
 
 
 class Reader:
@@ -173,6 +191,33 @@ class Reader:
         text = times.tidy(said)
         if not _WANTS.search(text):
             return None
+        begins = _FROM.search(text)
+        if begins:
+            text = text[: begins.start()] + text[begins.end() :]
+        try:
+            found = self._read(text, now)
+            if begins and isinstance(found, Later):
+                _check_the_first(found.rule, begins["first"], now)
+        except NoSuchTime as why:
+            raise CannotDo(str(why)) from why
+        return replace(found, rule=replace(found.rule, asked=said)) if isinstance(found, Later) else found
+
+    def _read(self, text: str, now: datetime) -> Later | Asks | None:
+        if parts := reasons.split(text):
+            event = events.read(parts[0], now)
+            wish = event.place(parts[1])
+            if not wish:
+                # It counts from something of which nobody has said when it is.
+                return None
+            found = self._for_a_reason(parts[0], event, wish, now)
+            if isinstance(found, Asks) and (up := _GETS_UP.search(parts[0])):
+                # 「7時に起きたいから起こして」
+                found = self._for_itself(f"{parts[0][: up.start()]}に{parts[1]}", now) or found
+            if found:
+                return found
+        return self._for_itself(text, now)
+
+    def _for_itself(self, text: str, now: datetime) -> Later | Asks | None:
         text = _BARE_DAY.sub(r"\g<0>、", _SET_TO.sub("に", _OF_ONE.sub("に", text)))
         for read in (
             self._when_it_happens,
@@ -182,17 +227,27 @@ class Reader:
             self._for_a_while,
             self._at_its_time,
         ):
-            try:
-                found = read(text, now)
-            except NoSuchTime as why:
-                raise CannotDo(str(why)) from why
-            if found:
-                return (
-                    replace(found, rule=replace(found.rule, asked=said))
-                    if isinstance(found, Later)
-                    else found
-                )
+            if found := read(text, now):
+                return found
         return None
+
+    def _for_a_reason(self, why: str, event: Event, wish: str, now: datetime) -> Later | Asks | None:
+        """「明日は早いから、6時に起こして」, 「10時から会議があるから、10分前に教えて」"""
+        found = self._for_itself(wish, now)
+        if not isinstance(found, Later):
+            return found
+        rule = found.rule
+        if rule.kind is Kind.TASK and not rule.deed:
+            # Whoever does it then should know why.
+            return replace(found, rule=replace(rule, text=f"{why}から、{rule.text}"))
+        if rule.text or rule.waits_for_something:
+            return found
+        today = rule.when.at.date() if isinstance(rule.when, Once) else None
+        if rule.kind is Kind.TIMER and (duty := event.duty(today)):
+            return replace(found, rule=replace(rule, kind=Kind.REMINDER, text=duty))
+        if rule.kind is Kind.REMINDER:
+            return replace(found, rule=replace(rule, text=event.told(today)))
+        return found
 
     def planned(self, when: str, kind: Kind, text: str, always: bool, now: datetime) -> Later:
         """The same from its parts, as the expert has put it. Raises CannotDo."""
@@ -204,6 +259,10 @@ class Reader:
                 at = self._find(said if said.endswith("に") else f"{said}に", now, wakes=kind is Kind.ALARM)
             except NoSuchTime as why:
                 raise CannotDo(str(why)) from why
+            if at is None and _ON_A_CONDITION.search(said):
+                raise CannotDo(
+                    f"「{when}」は、分かりません。それを知らせてくれる家電やセンサーが、つながっていないからです。"
+                )
             if at is None:
                 raise CannotDo(
                     f"「{when}」がいつのことか、分かりません。「10分後」「明日の7時」のように書いてください。"
@@ -287,7 +346,8 @@ class Reader:
         if found is None:
             return None
         once = isinstance(found.time, Once)
-        what = self._what(found.without(text))
+        rest = found.without(text)
+        what = self._of_what_comes(rest, found.time, now) or self._what(rest)
         if what is None:
             return None
         kind, words, deed = what
@@ -339,6 +399,8 @@ class Reader:
     def _what(self, rest: str) -> tuple[Kind, str, Deed | None] | None:
         """What is to be done then; None if it is nothing that JARVIS is told to do."""
         rest = rest.strip("、")
+        if _TWO.search(rest):
+            return None
         if _JUST_TELL.fullmatch(rest):
             return Kind.REMINDER, "", None
         if _LINKED.search(rest) and (said := _TOLD.fullmatch(rest) or _REMINDER.fullmatch(rest)):
@@ -352,7 +414,17 @@ class Reader:
         if said and len(said["what"]) <= _LONGEST_NAME and not _NO_NAME.search(said["what"]):
             # 「7時に薬を教えて」
             return Kind.REMINDER, said["what"], None
-        return (Kind.TASK, rest, None) if knows or _ANSWERS.search(rest) else None
+        return (
+            (Kind.TASK, rest, None) if (knows or _ANSWERS.search(rest)) and not _MORE.search(rest) else None
+        )
+
+    def _of_what_comes(self, rest: str, when: Time, now: datetime) -> tuple[Kind, str, Deed | None] | None:
+        """「(明日の7時に) ゴミの日だから教えて」"""
+        parts = reasons.split(rest.strip("、"))
+        if parts is None or not _JUST_TELL.fullmatch(parts[1]):
+            return None
+        today = when.at.date() if isinstance(when, Once) else None
+        return Kind.REMINDER, events.read(parts[0], now).told(today, later=True), None
 
     def _for_a_while(self, text: str, now: datetime) -> Later | None:
         """Something is done now, and the opposite of it later."""
@@ -389,7 +461,7 @@ class Reader:
         what, seconds = found["what"], lasts(found.groupdict())
         if (plans := self._plans()) is None:
             if _PLANS.search(what):
-                raise CannotDo(_NO_IPAD)
+                raise CannotDo(NO_IPAD)
             return None
         tomorrow = now.date() + timedelta(days=1)
         about = re.sub(r"^(?:私の|僕の|俺の|次の|今度の|今日の|明日の)+", "", what)
@@ -409,6 +481,16 @@ class Reader:
         if at <= now:
             raise CannotDo(f"{ahead[0].title}は、もうすぐ始まります。")
         return Later(Rule(Kind.REMINDER, Once(at), f"{length(seconds)}後に、{ahead[0].title}です。"))
+
+
+def _check_the_first(rule: Rule, day: str, now: datetime) -> None:
+    """Nothing here begins later than the next time."""
+    due, first = rule.next(now), times.find(f"{day}の夜に", now)
+    begins = first.time.at.date() if first and not first.begin and isinstance(first.time, Once) else None
+    if due and (begins is None or due.date() < begins):
+        raise CannotDo(
+            f"いつから始めるかは、決められません。次は{days.called(due.date(), now.date())}になります。"
+        )
 
 
 def _without(text: str, span: tuple[int, int], gap: str = "|") -> str:
@@ -437,6 +519,8 @@ _GREETING = re.compile(
 def _reminds_of(what: str, said: str) -> str:
     """What a reminder is about. What the user wants to hear word for word ends with a full stop."""
     what = what.strip('「」『』"、')
-    if verbs.is_verb(what) or not _LITERALLY.search(said):
+    if verbs.is_verb(what):
         return what
-    return f"{what}。"
+    if "忘れ" in said[len(what) :]:
+        return f"{what}を忘れないでください。"
+    return f"{what}。" if _LITERALLY.search(said) else what

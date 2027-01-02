@@ -7,10 +7,10 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from .. import days
+from .. import days, reasons
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
 from ..core.text import fold
-from . import conditions, talk, times
+from . import conditions, events, talk, times
 from .conditions import World
 from .rules import Kind, Rule, Rules
 from .times import DURATION, Every, NoSuchTime, Once, lasts, length
@@ -79,7 +79,8 @@ _DAY = re.compile(rf"{days.WORD}|{days.WEEKDAY}|{days.DATE}|今夜|今晩|明朝
 
 _ABOUT_LATER = re.compile(
     rf"(?:タイマー|{ALARM}|リマインド|リマインダー).*|起こして|(?:予約|自動化)(?:を|し)|(?:分|時間|秒|日|週間)後に.+[てで]{PLEASE}$"
-    r"|(?:毎(?:日|朝|晩|週|月|時)|ごとに|たびに|たら|[時分半]に).*(?:教え|知らせ|言っ|伝え|起こし|つけ|消し|閉め|開け|流し|止め|開い|閉じ)"
+    r"|(?:毎(?:日|朝|晩|週|月|時)|ごとに|たびに|たら|[時分半]に|(?:前|前日|前の日|当日)の?(?:朝|昼|夜|晩)?に)"
+    r".*(?:教え|知らせ|言っ|伝え|起こし|つけ|消し|閉め|開け|流し|止め|開い|閉じ|まとめ|読ん|鳴らし|かけ|(?:よう|こと)に(?:し|頼ん))"
     rf"[てで]{PLEASE}$"
 )
 
@@ -122,7 +123,11 @@ class Routines:
                 except CannotDo:
                     # It was no answer.
                     pass
-            return self._of_what_there_is(times.tidy(text), now) or self._new(text, now)
+            return (
+                self._of_what_there_is(times.tidy(text), now)
+                or self._new(text, now)
+                or self._for_a_reason(text, now)
+            )
 
     def concerns(self, text: str) -> bool:
         return not self._busy and bool(_ABOUT_LATER.search(times.tidy(text)))
@@ -233,6 +238,13 @@ class Routines:
         return None
 
     # What there is already
+
+    def _for_a_reason(self, text: str, now: datetime) -> Deed | None:
+        """「明日は休みだから、アラームを止めて」"""
+        parts = reasons.split(times.tidy(text))
+        if parts is None:
+            return None
+        return self._of_what_there_is(events.read(parts[0], now).place(parts[1]), now)
 
     def _of_what_there_is(self, text: str, now: datetime) -> Deed | None:
         for pattern, does in (

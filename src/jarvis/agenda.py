@@ -15,6 +15,7 @@ from typing import Any
 from . import days
 from .core.hands import Deed, Done, Tool
 
+NO_IPAD = "予定は、iPad の JARVIS とつないで、カレンダーの利用を許可すると、分かります。"
 # What the iPad has told longer ago than this may no longer be true.
 _FRESH = 24 * 3600.0
 _LONGEST_TITLE = 60
@@ -91,7 +92,7 @@ class Agenda:
         if question is None:
             return None
         if (now := self.now) is None:
-            return _look("予定は、iPad の JARVIS とつないで、カレンダーの利用を許可すると、答えられます。")
+            return _look(NO_IPAD)
         return _look(question.answer(now), outside=True)
 
     def concerns(self, text: str) -> bool:
