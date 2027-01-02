@@ -204,6 +204,7 @@ class Folders:
 class Config:
     ollama_url: str = "http://127.0.0.1:11435"
     models_path: str = ""
+    comes_back: bool = True
     quick: QuickConfig = field(default_factory=QuickConfig)
     expert: ExpertConfig = field(default_factory=ExpertConfig)
     cloud: CloudConfig = field(default_factory=CloudConfig)

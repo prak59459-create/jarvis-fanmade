@@ -28,6 +28,7 @@ from websockets.asyncio.client import connect
 
 from jarvis import config, firewall, install, keys, register, services
 from jarvis.__main__ import main
+from jarvis.app import App
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
 from jarvis.core.model import ModelError
@@ -192,11 +193,47 @@ def test_a_jarvis_that_breaks_can_be_started_again(
         desk.wait(lambda: len(bubbles(window)) == 2)
     assert bubbles(window)[0] == (
         "problem",
-        "JARVIS が止まりました: no team\n詳しくは data/logs/jarvis.log にあります。",
+        "JARVIS が止まったので、5 秒後に起動し直します: no team\n詳しくは data/logs/jarvis.log にあります。",
     )
     assert window._side._state.text() == "止まっています"
     window._follow("jarvis:again")
     desk.wait(is_ready(window))
+    # There is nothing left to be done then.
+    app = window._app
+    window._begin_again()
+    assert window._app is app
+
+
+def test_a_jarvis_that_breaks_begins_again_by_itself(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("jarvis.window.main._BEGINS_AGAIN", (0.05, 0.05))
+    begun: list[bool] = []
+
+    class Broken(App):
+        def __init__(self, *arguments: Any, standby: bool, **more: Any) -> None:
+            super().__init__(*arguments, standby=standby, **more)
+            begun.append(standby)
+
+        async def _start(self, at_end: Any) -> None:
+            if len(begun) in breaks:
+                raise RuntimeError("no luck")
+            await super()._start(at_end)
+
+    breaks = {1}
+    monkeypatch.setattr("jarvis.window.main.App", Broken)
+    window = open_window()
+    desk.wait(is_ready(window))
+    assert begun == [False, False]
+    # If it goes on like this, the user is asked.
+    breaks |= {2, 3, 4}
+    window._stops.clear()
+    begun[:] = []
+    window._waits = True
+    window._after(window.start_jarvis)
+    desk.wait(lambda: any("止まりました" in text for kind, text in bubbles(window) if kind == "problem"))
+    desk.rest(0.2)
+    assert begun == [False, True, True] and not window._app
 
 
 def test_whoever_types_talks_to_jarvis(desk: Desk, ollama: StubServer, open_window: Open) -> None:
@@ -549,6 +586,7 @@ def test_every_setting_in_the_window_can_be_written(
         "expert.model": "qwen3.5:9b",
         "expert.context": 16384,
         "expert.max_tokens": 2048,
+        "comes_back": False,
         "expert.keep_loaded": False,
         "cloud.use": "auto",
         "cloud.first": "cloud",

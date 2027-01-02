@@ -7,8 +7,11 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from ..core.events import ErrandOver, Outcome
-from ..store import Store
+from ..store import Store, mark, set_mark
 from . import letters
+
+# Under this name stands what JARVIS is at.
+_AT_WORK = "at work"
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,20 @@ class Past:
 class History:
     def __init__(self, store: Store) -> None:
         self._store = store
+        self._at_work: Sequence[str] = ()
+
+    def left_undone(self) -> list[str]:
+        """What JARVIS was at when it ended without warning. It is told once."""
+        left = json.loads(mark(self._store, _AT_WORK) or "[]")
+        if left:
+            set_mark(self._store, _AT_WORK, "")
+        return [str(asked) for asked in left]
+
+    def note_work(self, now: Sequence[str]) -> None:
+        """What JARVIS is at from now on, so that nobody waits for it in vain should JARVIS crash meanwhile."""
+        if now != self._at_work:
+            self._at_work = now
+            set_mark(self._store, _AT_WORK, json.dumps(now, ensure_ascii=False) if now else "")
 
     def add(self, over: ErrandOver) -> int:
         """Its number; 0 if it could not be written down."""

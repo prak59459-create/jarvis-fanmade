@@ -46,6 +46,8 @@ class Errand:
     who: str
     # On the clock that `time.perf_counter` reads.
     since: float
+    # Whether it is only a part of another one
+    part: bool = False
 
 
 @dataclass(frozen=True)

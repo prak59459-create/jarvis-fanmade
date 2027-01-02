@@ -4,10 +4,12 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 from collections.abc import AsyncGenerator, Callable
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -648,6 +650,47 @@ async def test_what_is_told_is_known_after_a_new_start(
     lines = await converse(monkeypatch, capsys, cloud, "うちの猫の名前、何だっけ？", "覚えてることを教えて")
     assert "猫の名前はモモ" in seen[-1] and "17かける23は" in seen[-1]
     assert "JARVIS  覚えているのは、1件です。猫の名前はモモ。" in lines
+
+
+async def test_nobody_waits_in_vain_after_a_crash(
+    ollama: StubServer,
+    home: Path,
+    cloud: Cloud,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    file, at_work = home / "data" / "jarvis.db", list[str]()
+
+    def answer(request: dict[str, Any]) -> Any:
+        if request["model"] == "big" and request["messages"]:
+            with closing(sqlite3.connect(file)) as there:
+                at_work.extend(
+                    row[0] for row in there.execute("SELECT value FROM marks WHERE name = 'at work'")
+                )
+        return chat(request)
+
+    ollama.routes["POST /api/chat"] = answer
+    lines = await converse(monkeypatch, capsys, cloud, "17かける23は？")
+    assert at_work == ['["17かける23は？"]'.replace("？", "?")] and "JARVIS  391です。" in lines
+    # This time it did not get so far.
+    with closing(sqlite3.connect(file)) as there, there:
+        there.execute("UPDATE marks SET value = ? WHERE name = 'at work'", (at_work[0],))
+    lines = await converse(monkeypatch, capsys, cloud)
+    told = "    [!] 「17かける23は?」の途中で止まってしまいました。もう一度頼んでください。".strip()
+    assert any(told in line for line in lines)
+    assert not any("途中で止まって" in line for line in await converse(monkeypatch, capsys, cloud))
+
+
+async def test_a_command_that_fails_ends_nothing(
+    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(self: App) -> str:
+        raise RuntimeError("壊れています")
+
+    monkeypatch.setattr(App, "usage", broken)
+    lines = await converse(monkeypatch, capsys, cloud, "/usage", "おはよう")
+    assert any("うまくいきませんでした: 壊れています" in line for line in lines)
+    assert "JARVIS  おはようございます。" in lines
 
 
 async def test_what_is_to_be_done_later(

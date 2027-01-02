@@ -204,6 +204,9 @@ class Settings(QDialog):
         self._autostart = QCheckBox("Windows と一緒に起動する（最小化して待機）")
         self._autostart.setChecked(autostart.is_on(settings.home()))
         form.addRow("起動", self._autostart)
+        back = QCheckBox("急に止まったり固まったりしたら、起動し直す")
+        self._fields["comes_back"] = back.isChecked, back.setChecked
+        form.addRow("", back)
         where = Where()
         self._fields["weather.place"] = where.name, where.choose
         form.addRow("天気の場所", where)

@@ -318,6 +318,8 @@ class App:
         )
         at_end.push_async_callback(self.archive.close)
         self._gateway.parts += self.archive.parts
+        for title in self.archive.memory.history.left_undone():
+            self._tell(f"「{title}」の途中で止まってしまいました。もう一度頼んでください。")
 
     def _look_around(self, store: Store) -> None:
         """What JARVIS tells by itself, and what it answers if somebody asks how things are."""
@@ -475,7 +477,13 @@ class App:
                     return
                 if found := commands.find(line):
                     command, rest = found
-                    if said := await command.run(self, rest):
+                    try:
+                        said = await command.run(self, rest)
+                    except Exception as error:
+                        log.exception("a command failed: %s", line.partition(" ")[0])
+                        self._tell(f"うまくいきませんでした: {error}")
+                        continue
+                    if said:
                         self._screen.note(said)
                 elif line.startswith("/"):
                     self._screen.note(self._screen.help)

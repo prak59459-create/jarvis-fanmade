@@ -12,6 +12,9 @@
 # パスは '' で囲みます（例: 'D:\jarvis-models'）。変えたら setup.bat を実行してください。
 # models_path = ""
 
+# 急に止まったり固まったりしたときに、自動で起動し直します（画面を開いて使っているときだけ）。
+# comes_back = true
+
 [quick]
 # 即答用の小さいモデル。CPU と RAM だけで動きます。変えたら setup.bat を実行してください。
 # model = "hf.co/mmnga/sarashina2.2-0.5b-instruct-v0.1-gguf:Q4_K_M"

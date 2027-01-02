@@ -721,7 +721,7 @@ class Core:
 
     def _refresh_state(self) -> None:
         errands = tuple(
-            Errand(task.id, task.title, _doing(task), task.who, task.created)
+            Errand(task.id, task.title, _doing(task), task.who, task.created, part=task is not whole)
             for whole in self.tasks.active
             for task in (whole, *whole.parts)
         )

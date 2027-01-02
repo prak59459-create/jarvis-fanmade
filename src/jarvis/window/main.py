@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import replace
 from functools import partial
+from typing import IO
 
 from PySide6.QtCore import QByteArray, QCoreApplication, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -55,6 +57,7 @@ from ..core.events import (
 )
 from ..core.expert import HERE
 from ..doctor import doctor
+from ..guard import Fall, Guard
 from ..hearing import try_out
 from ..voice.listener import Mode
 from . import desktop, markup
@@ -65,6 +68,7 @@ from .ipad import Pairing
 from .options import Settings
 from .plugs import Plugging
 from .prepare import Preparation
+from .pulse import Pulse
 from .report import Telling
 from .ringing import Ringing
 from .side import Side
@@ -78,6 +82,10 @@ _AGAIN = "jarvis:again"
 _STOPPED = "中止しました。"
 # JARVIS gives the memory back at the end, which takes a few seconds.
 _PATIENCE = 20_000
+# If JARVIS stops by mistake, it begins again after so many seconds. If it does so once more within ten minutes after
+# the last time, the user has to see to it.
+_BEGINS_AGAIN = (5, 30, 120)
+_GOES_WELL = 600.0
 
 
 class Link:
@@ -134,6 +142,12 @@ class Window(QMainWindow):
         self._first = config.cloud.first
         self._chosen = ""
         self._gone = False
+        # Whether JARVIS only waits to be called
+        self._waits = False
+        # When it has stopped by mistake, and what starts it again after that
+        self._stops: list[float] = []
+        self._again = QTimer(self, singleShot=True)
+        self._again.timeout.connect(self._begin_again)
 
         self._side = Side()
         self._views = Views(self._worker, self._menu())
@@ -213,6 +227,7 @@ class Window(QMainWindow):
             case Talking(now=now):
                 self._side.talk(now)
             case MicrophoneTurned(mode=mode):
+                self._waits = mode == Mode.STANDBY
                 self._side.turn(Mode(mode) if mode else None)
                 self._side.is_ready()
                 self._who.setEnabled(True)
@@ -263,10 +278,24 @@ class Window(QMainWindow):
                 self.close()
                 return
             self._side.rest("", trouble=True)
-            self._chat.show_event(
-                Problem(f"JARVIS が止まりました: {job.error}\n詳しくは data/logs/jarvis.log にあります。")
-            )
-            self._chat.note_html(f'<a href="{_AGAIN}">もう一度起動する</a>')
+            self._stopped_by_mistake(job.error)
+
+    def _stopped_by_mistake(self, error: Exception) -> None:
+        now = time.monotonic()
+        self._stops = [*(at for at in self._stops if now - at < _GOES_WELL), now]
+        what = "JARVIS が止まりました"
+        if len(self._stops) <= len(_BEGINS_AGAIN):
+            seconds = _BEGINS_AGAIN[len(self._stops) - 1]
+            what = f"JARVIS が止まったので、{seconds} 秒後に起動し直します"
+            self._again.start(seconds * 1000)
+        self._chat.show_event(Problem(f"{what}: {error}\n詳しくは data/logs/jarvis.log にあります。"))
+        self._chat.note_html(f'<a href="{_AGAIN}">今すぐ起動する</a>')
+
+    def _begin_again(self) -> None:
+        if not self._job and not self._gone and self._pages.currentIndex() == 0:
+            # Nobody has called it.
+            self._standby = self._waits
+            self.start_jarvis()
 
     def _send(self, text: str) -> None:
         self._chat.go_to_end()
@@ -670,6 +699,18 @@ class Window(QMainWindow):
         if what == "setup" and self._pages.currentIndex() == 0:
             self._prepare()
 
+    def tell_fall(self, fall: Fall) -> None:
+        """This JARVIS is here because the one before it has crashed."""
+        self._chat.show_event(Problem(fall.told))
+
+    def feel_pulse(self, guard: Guard, crashes: IO[str]) -> Pulse:
+        """With this it shows if JARVIS hangs, and somebody brings it back."""
+        return Pulse(
+            *(self._worker, guard, crashes),
+            guarded=lambda: self._config.comes_back,
+            seen=lambda: self.isVisible() and not self.isMinimized(),
+        )
+
     def tell_failure(self, error: BaseException) -> None:
         self._chat.show_event(
             Problem(f"画面で問題が起きました: {error}\n詳しくは data/logs/jarvis.log にあります。")
@@ -701,7 +742,7 @@ def _goes_on(before: Config, now: Config) -> bool:
     memory = replace(now.memory, model=before.memory.model)
     same = replace(
         *(before,),
-        **{name: getattr(now, name) for name in ("allow", "pc", "later", "suggest", "backup")},
+        **{name: getattr(now, name) for name in ("comes_back", "allow", "pc", "later", "suggest", "backup")},
         memory=memory,
     )
     return same == now

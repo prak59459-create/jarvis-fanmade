@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..config import MemoryConfig
-from ..core.events import Aside, ErrandOver, Event, EventBus, Outcome, Remembered, UserSaid
+from ..core.events import Aside, ErrandOver, Errands, Event, EventBus, Outcome, Remembered, UserSaid
 from ..core.ollama import OllamaModel
 from ..core.router import Job
 from ..gateway.gateway import Part
@@ -86,6 +86,8 @@ class Archive:
         match event:
             case UserSaid():
                 self._caretaker.disturb()
+            case Errands(now=errands):
+                self.memory.history.note_work([errand.title for errand in errands if not errand.part])
             case ErrandOver():
                 number = self.memory.history.add(event)
                 found_out = event.job == Job.SEARCH and event.outcome is Outcome.DONE

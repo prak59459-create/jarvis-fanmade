@@ -20,6 +20,7 @@ from jarvis.core.ollama import OllamaModel, client
 from jarvis.gateway.gateway import Gateway
 from jarvis.gateway.record import Record
 from jarvis.memory import meaning as meanings
+from jarvis.memory.history import History
 from jarvis.memory.learning import learn
 from jarvis.memory.library import FITS, WORTH_READING, Library, Sort, passages
 from jarvis.memory.meaning import Meaning
@@ -113,6 +114,18 @@ async def test_nobody_reads_in_the_record_what_it_was(world: World) -> None:
     ((entry, can_be_undone),) = world.gateway.latest()
     assert entry.what == "覚える" and can_be_undone
     assert "誕生日" not in str(entry)
+
+
+def test_what_was_left_undone_is_told_once(store: Store) -> None:
+    history = History(store)
+    assert history.left_undone() == []
+    history.note_work(["京都の天気を調べて", "挨拶文を書いて"])
+    # JARVIS crashes.
+    assert History(store).left_undone() == ["京都の天気を調べて", "挨拶文を書いて"]
+    assert History(store).left_undone() == []
+    history.note_work(["挨拶文を書いて"])
+    history.note_work([])
+    assert History(store).left_undone() == []
 
 
 async def test_a_second_value_is_a_correction(world: World) -> None:

@@ -5,10 +5,11 @@ import platform
 import sqlite3
 import sys
 from contextlib import AsyncExitStack, closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import autostart, downloads, firewall, services, store, system, team
+from . import autostart, downloads, firewall, guard, services, store, system, team
 from . import config as settings
 from .backup import copies
 from .config import Config
@@ -35,7 +36,7 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             found = await check
             tell.show(found)
             findings += found
-    tell.show([_autostart(), *_ipad(config)])
+    tell.show([_autostart(), *_ipad(config), stability()])
     found = memory(config)
     tell.show(found)
     findings += found
@@ -138,6 +139,18 @@ def _ipad(config: Config) -> list[Finding]:
     )
     advice = "つながらないなら、メニューの「iPad をつなぐ…」で許可してください。"
     return [Finding("iPad の画面", let_in, detail, advice, needed=False)]
+
+
+def stability() -> Finding:
+    """How often JARVIS has crashed or hung in the last days."""
+    a_week_ago = datetime.now() - timedelta(days=7)
+    lately = [at for at in guard.falls(settings.home() / "data" / "logs" / "crash.log") if at > a_week_ago]
+    detail = "この 7 日間はありません"
+    if lately:
+        last = lately[-1]
+        detail = f"この 7 日間で {len(lately)} 回（最後は {last.month}月{last.day}日 {last:%H:%M}）"
+    advice = "data\\logs の crash.log と jarvis.log に手がかりがあります。"
+    return Finding("急な停止", not lately, detail, advice, needed=False)
 
 
 def memory(config: Config) -> list[Finding]:
