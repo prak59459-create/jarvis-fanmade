@@ -1,6 +1,7 @@
 """Cuts a streamed answer into sentences, and turns written text into text to read aloud."""
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 _END = re.compile(r"[。！？!?]+|\n")
@@ -15,6 +16,16 @@ _LABEL = re.compile(r"\A[\s*]*(?:結論|答え|回答)[\s*]*[:：][\s*]*")
 
 def without_label(answer: str) -> str:
     return _LABEL.sub("", answer)
+
+
+def fold(text: str) -> str:
+    """One spelling for all: no spaces and quotes, small letters, and Hiragana for Katakana."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[\s・_'’\"“”「」『』【】]+", "", text)
+    return text.translate(_HIRAGANA)
+
+
+_HIRAGANA = {code: code - 0x60 for code in range(ord("ァ"), ord("ヶ") + 1)}
 
 
 @dataclass(frozen=True)
@@ -130,6 +141,26 @@ def cut(text: str) -> list[Segment]:
     """A text that is there in full, as sentences."""
     splitter = SentenceSplitter()
     return [*splitter.feed(text), *splitter.flush()]
+
+
+def beginning(answer: str, longest: int = 200) -> str:
+    """So much of an answer as somebody may want to hear once more: whole sentences, and no code."""
+    said = ""
+    for segment in cut(answer):
+        text = "" if segment.code else speakable(segment.text)
+        if said and len(said) + len(text) > longest:
+            break
+        said += text
+    return said
+
+
+def gap(before: str, text: str, *, new_line: bool) -> str:
+    """What belongs between two sentences that are shown one after the other."""
+    if not before:
+        return ""
+    # Japanese needs no space between them.
+    latin = before[-1].isascii() and text[:1].isascii()
+    return "\n" if new_line else " " if latin else ""
 
 
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")

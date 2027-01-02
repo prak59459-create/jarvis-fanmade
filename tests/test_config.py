@@ -1,6 +1,7 @@
+import json
 import re
 import tomllib
-from dataclasses import asdict
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,14 @@ def test_values_from_the_file(home: Path) -> None:
         ('[cloud]\nservices = "groq"', r'cloud.services は \["…", "…"\] の形'),
         ('[cloud]\nservices = ["groq", "chatgpt"]', "cloud.services に使えるのは groq"),
         ('[cloud]\nopenrouter_model = "some/expensive"', "monthly_dollars"),
+        ('[weather]\nplace = "どこか"', "「どこか」が見つかりません"),
+        ("[ipad]\nport = 80", "ipad.port は 1024 から 65535"),
+        ('[allow]\ndelete = "auto"', "allow.delete に使えるのは ask, never"),
+        ('[pc]\nfolders = ["仕事"]', "pc.folders の「仕事」は使えません"),
+        ('[memory]\nfolders = ["書類"]', "memory.folders の「書類」は使えません"),
+        ("[memory]\ndays = 0", "memory.days は 1 から"),
+        ('[suggest]\nsubjects = ["home", "gossip"]', "suggest.subjects に使えるのは danger"),
+        ("[suggest]\nquiet_from = 24", "suggest.quiet_from は 0 から 23"),
     ],
 )
 def test_mistakes_are_explained(home: Path, text: str, message: str) -> None:
@@ -58,10 +67,10 @@ def test_a_file_that_was_asked_for_must_exist(home: Path) -> None:
 
 def test_the_example_shows_every_setting_with_its_default() -> None:
     example = (PROJECT / "config.example.toml").read_text(encoding="utf-8")
-    assert tomllib.loads(example) == {name: {} for name in ("quick", "expert", "cloud", "voice", "mic")}
+    sections = [name for name, value in vars(Config()).items() if is_dataclass(value)]
+    assert tomllib.loads(example) == {name: {} for name in sections}
     switched_on = re.sub(r"^# (\w+ = )", r"\1", example, flags=re.MULTILINE)
-    defaults = asdict(Config())
-    defaults["cloud"]["services"] = list(defaults["cloud"]["services"])
+    defaults = json.loads(json.dumps(asdict(Config())))
     assert tomllib.loads(switched_on) == defaults
 
 

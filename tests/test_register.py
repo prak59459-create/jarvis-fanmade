@@ -6,25 +6,15 @@ import httpx
 import pytest
 from conftest import StubServer
 
-from jarvis import keys, register
+from jarvis import register
 from jarvis.core.cloud import GROQ, Provider
 
 KEY = "gsk_secret"
 
 
-@pytest.fixture
-def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """Where the keys go instead of the real place."""
-    kept: dict[str, str] = {}
-
-    def save(provider: Provider, key: str) -> None:
-        kept[provider.id] = key
-
-    monkeypatch.setattr(keys, "save", save)
-    monkeypatch.setattr(keys, "find", lambda provider: kept.get(provider.id))
-    monkeypatch.setattr(keys, "forget", lambda provider: kept.pop(provider.id, None) is not None)
+@pytest.fixture(autouse=True)
+def no_key_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(GROQ.key_variable, raising=False)
-    return kept
 
 
 @pytest.fixture

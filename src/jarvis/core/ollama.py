@@ -1,4 +1,4 @@
-"""Talks to Ollama, which runs both models: the quick one on the CPU, the expert on the GPU."""
+"""Talks to Ollama, which runs all the models: the small ones on the CPU, the expert on the GPU."""
 
 import json
 import re
@@ -8,10 +8,16 @@ from typing import Any
 
 import httpx
 
-from .model import Message, ModelError, ModelMissing, ModelUnreachable, TooLong
+from .hands import Tool
+from .model import Call, Message, ModelError, ModelMissing, ModelUnreachable, TooLong
 
 # What it says about a question that does not fit in differs from model to model.
 _TOO_LONG = re.compile(r"exceed\w* .*\bcontext\b", re.I)
+# What it says if the process of the model has ended, or can't go on.
+_BROKE_OFF = re.compile(
+    r"running the model|runner has .*stopped|(process|server) (has terminated|no longer|not responding)|\bEOF\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,8 @@ async def installed(http: httpx.AsyncClient) -> list[str]:
 
 # These could think, but take hundreds of words for every sum, most of them about how to put the answer.
 _LONG_THINKERS = ("gemma4",)
+# With tools at hand there is something to get right, and nothing to be original about.
+_SOBER = 0.2
 
 
 class OllamaModel:
@@ -79,6 +87,7 @@ class OllamaModel:
         self.http = http
         self.stats: Stats | None = None
         self.cut_short = False
+        self.calls: list[Call] = []
         # Not known before the first look.
         self._thinks: bool | None = None
         self._options = options
@@ -141,6 +150,7 @@ class OllamaModel:
         *,
         max_tokens: int,
         think: bool = False,
+        tools: Sequence[Tool] = (),
         stop: Sequence[str] = (),
         on_delivered: Callable[[], None] | None = None,
     ) -> AsyncGenerator[str]:
@@ -153,15 +163,19 @@ class OllamaModel:
             if name == "http11.send_request_body.complete" and on_delivered:
                 on_delivered()
 
-        body = self._body(
-            {
-                "messages": list(messages),
-                "stream": True,
-                "think": think,
-                "options": {**self._options, "num_predict": max_tokens, "stop": list(stop)},
-            }
-        )
-        self.cut_short = False
+        options = {**self._options, "num_predict": max_tokens, "stop": list(stop)}
+        asked: dict[str, Any] = {
+            "messages": list(messages),
+            "stream": True,
+            "think": think,
+            "options": options,
+        }
+        if tools:
+            asked["tools"] = [_described(tool) for tool in tools]
+            # Of all the options this one does not make Ollama load the model again.
+            options["temperature"] = min(options.get("temperature", 1), _SOBER)
+        body = self._body(asked)
+        self.cut_short, self.calls = False, []
         try:
             async with self.http.stream(
                 "POST", "/api/chat", json=body, extensions={"trace": trace}
@@ -173,8 +187,9 @@ class OllamaModel:
                         continue
                     part = json.loads(line)
                     if "error" in part:
-                        raise ModelError(part["error"])
+                        raise self._trouble(part["error"])
                     said = part.get("message", {})
+                    self.calls += [_call(asked) for asked in said.get("tool_calls") or ()]
                     if (piece := said.get("content")) or said.get("thinking"):
                         yield piece or ""
                     if part.get("done"):
@@ -185,13 +200,35 @@ class OllamaModel:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
         raise ModelUnreachable("the answer broke off")
 
-    async def _post(self, extra: dict[str, Any]) -> None:
+    async def fill_in(self, messages: Sequence[Message], form: dict[str, Any], *, max_tokens: int) -> str:
+        """An answer as JSON in the form that a schema gives."""
+        options = {**self._options, "num_predict": max_tokens, "temperature": _SOBER}
+        asked = {"messages": list(messages), "stream": False, "think": False, "format": form}
+        answer = await self._post({**asked, "options": options})
         try:
-            answer = await self.http.post("/api/chat", json=self._body({"options": self._options, **extra}))
+            return str(answer.json()["message"]["content"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ModelError(f"{self.name}: {error}") from error
+
+    async def embed(self, texts: Sequence[str], *, limit: float) -> list[list[float]]:
+        """What each of these texts means, as a row of numbers. Only some models are made for that."""
+        answer = await self._post({"input": list(texts)}, "/api/embed", limit)
+        try:
+            return list(answer.json()["embeddings"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise ModelError(f"{self.name}: {error}") from error
+
+    async def _post(
+        self, extra: dict[str, Any], path: str = "/api/chat", limit: float | None = None
+    ) -> httpx.Response:
+        body = self._body({"options": self._options, **extra})
+        try:
+            answer = await self.http.post(path, json=body, timeout=httpx.Timeout(limit, connect=2.0))
         except httpx.HTTPError as error:
             raise ModelUnreachable(f"{type(error).__name__}: {error}") from error
         if answer.is_error:
             raise self._refused(answer.status_code, answer.content)
+        return answer
 
     def _body(self, extra: dict[str, Any]) -> dict[str, Any]:
         return {"model": self.name, "keep_alive": self._keep_alive, **extra}
@@ -201,11 +238,33 @@ class OllamaModel:
             reason = json.loads(body)["error"]
         except (ValueError, KeyError, TypeError):
             reason = body.decode(errors="replace")[:200]
-        if status == 404:
-            return ModelMissing(f"{self.name}: {reason}")
-        if _TOO_LONG.search(str(reason)):
-            return TooLong(f"{self.name}: {reason}")
-        return ModelError(f"{self.name}: {status} {reason}")
+        return (
+            ModelMissing(f"{self.name}: {reason}") if status == 404 else self._trouble(f"{status} {reason}")
+        )
+
+    def _trouble(self, reason: str) -> ModelError:
+        kind = (
+            TooLong
+            if _TOO_LONG.search(reason)
+            else ModelUnreachable
+            if _BROKE_OFF.search(reason)
+            else ModelError
+        )
+        return kind(f"{self.name}: {reason}")
+
+
+def _described(tool: Tool) -> dict[str, Any]:
+    takes = {"type": "object", "properties": dict(tool.takes), "required": list(tool.needs)}
+    return {
+        "type": "function",
+        "function": {"name": tool.name, "description": tool.about, "parameters": takes},
+    }
+
+
+def _call(asked: dict[str, Any]) -> Call:
+    function = asked.get("function", {})
+    filled_in = function.get("arguments") or {}
+    return Call(str(function.get("name", "")), filled_in if isinstance(filled_in, dict) else {})
 
 
 def _stats(end: dict[str, Any]) -> Stats:

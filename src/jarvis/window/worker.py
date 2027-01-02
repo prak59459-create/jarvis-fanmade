@@ -34,8 +34,16 @@ class Worker(QObject):
             self._news.emit(call)
 
     def close(self) -> None:
-        """Ends the thread. Nothing may be running in it any more."""
-        self._loop.call_soon_threadsafe(self._loop.stop)
+        """Ends the thread, and whatever is still going on there."""
+
+        async def wind_up() -> None:
+            left = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in left:
+                task.cancel()
+            await asyncio.gather(*left, return_exceptions=True)
+            self._loop.stop()
+
+        asyncio.run_coroutine_threadsafe(wind_up(), self._loop)
         self._thread.join(5)
 
     @Slot(object)

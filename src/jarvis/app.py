@@ -2,44 +2,112 @@
 
 import asyncio
 import logging
-import math
+import ssl
+import sys
 import time
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, suppress
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 
 import httpx
 import numpy as np
 
+from . import agenda, commands, downloads, health, keys, places, services, speed, system, team, weather
 from . import config as settings
-from . import downloads, services, system, team
-from .config import Config, VoiceConfig
+from .backup import copies
+from .backup.daily import Daily
+from .config import (
+    AllowConfig,
+    Config,
+    HomeConfig,
+    IpadConfig,
+    LaterConfig,
+    PcConfig,
+    SuggestConfig,
+    VoiceConfig,
+)
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
-from .core.core import Consent, Core
-from .core.events import EventBus, Experts, MicrophoneTurned, Preferred, Problem, Talking
+from .core.core import Core
+from .core.events import (
+    Aside,
+    EventBus,
+    Experts,
+    MicrophoneTurned,
+    Panel,
+    Preferred,
+    Problem,
+    Recorded,
+    Waited,
+)
 from .core.expert import HERE
+from .core.hands import CannotDo, Deed, Leave
 from .core.model import ModelError, ModelMissing
 from .core.ollama import OllamaModel, client
 from .core.pool import Pool
 from .core.quick import QuickAI
-from .services import Server
-from .voice.listener import Listener, Mode
+from .core.router import Consent
+from .gateway.gateway import Gateway
+from .gateway.record import Entry, Record
+from .home import machine, sign_in, view
+from .home.home import REFUSED, Home
+from .home.link import Link, Status
+from .home.things import House
+from .initiative.eyes import Eyes
+from .initiative.initiative import Initiative
+from .initiative.status import Status as WhatGoesOn
+from .initiative.wishes import Wishes
+from .ipad import pairing
+from .ipad.server import Door
+from .keys import KeyStoreError
+from .memory.archive import Archive
+from .memory.history import Past
+from .memory.notes import Kind, Note
+from .pc import presence
+from .pc.computer import Computer
+from .pc.machine import Snapshot
+from .pc.wake import Waker
+from .plugs.line import Line
+from .plugs.rack import Rack
+from .routines import loud
+from .routines import view as later_view
+from .routines.routines import Routines
+from .routines.rules import Rule, Rules
+from .routines.runner import Runner
+from .routines.times import length
+from .routines.words import Reader
+from .routines.world import Around
+from .server import Server
+from .store import Store
+from .voice.listener import Listener, Mode, SpeechToText
+from .voice.mouth import Studio
 from .voice.reference import Reference
 from .voice.sound import Samples, loudness
-from .voice.speaker import Silence, Speaker
-from .voice.tts import VoiceError, Voicevox
 
 log = logging.getLogger(__name__)
 
 _HEARTBEAT = 60.0
-# A voice that fails fails for every sentence; the user is told once in this many seconds.
-_COMPLAINT_PAUSE = 60.0
+# A forecast is made every hour or so. If there is none, it is worth another try sooner.
+_NEXT_FORECAST, _NEXT_TRY = 900.0, 300.0
+_LOOKS_AT_THE_CLOCK = 20.0
+# What there is to do on this computer takes Windows.
+ON_WINDOWS = sys.platform == "win32"
+# After a new start within this time the conversation goes on where it was.
+_GOES_ON = 1800.0
+# So often at most the screens hear what has changed at home, in seconds.
+_HOME_EVERY = 0.2
+_TRIES_THE_DOOR = 30.0
+# What has stopped by mistake begins again after so many seconds; longer if that happens again and again. Once it
+# has gone well for a while, that is forgotten.
+_BEGINS_AGAIN = (1.0, 5.0, 30.0, 120.0)
+_GOES_WELL = 600.0
 
 _RUN_SETUP = "「準備と点検」（setup.bat）で入れてください。"
 _WHO = {HERE: "手元のモデル", "cloud": "クラウドの AI"}
-_SAMPLE = "こんにちは。ジャービスです。ご用件をどうぞ。"
 _NOTHING = np.zeros(0, np.float32)
 
 
@@ -60,6 +128,16 @@ class Screen(Protocol):
         """Each line the user types, until they want to leave."""
 
 
+@dataclass(frozen=True)
+class Kept:
+    """What JARVIS has in mind, for a screen."""
+
+    notes: tuple[Note, ...]
+    # How many documents can be looked up, and how many are still to be read
+    documents: int
+    unread: int
+
+
 class App:
     def __init__(
         self,
@@ -77,13 +155,39 @@ class App:
         self._jobs: set[asyncio.Task[None]] = set()
         self._replies: set[asyncio.Task[None]] = set()
         self._listener: Listener | None = None
+        self._stt: SpeechToText | None = None
+        # The user talks to the iPad. Whatever the microphone of the PC picks up is the same.
+        self._elsewhere = False
+        self._door = Door(self._bus, self)
+        self._open_door: asyncio.Task[None] | None = None
+        self._allow = config.allow
+        self._sky = weather.Sky()
+        self._agenda = agenda.Agenda()
+        self._home: Home | None = None
+        # The connection to it, and the machine in which it is if that is on this PC
+        self._at_home: list[asyncio.Task[None]] = []
+        self._home_news: asyncio.TimerHandle | None = None
+        self._gauges = system.Gauges()
+        self._reach = config.pc
+        self._later = config.later
+        self.computer = Computer(lambda: self._reach.folders, settings.home(), self._gauges)
         self._own_voice = Reference()
         self._heard = _NOTHING
-        self._complained = -math.inf
-        self._studio: httpx.AsyncClient
-        # Until everything has started
-        self._mouth: Speaker | Silence = Silence()
+        self._studio = Studio(
+            config, self._own_voice, self._bus, lambda text: self._screen.note(text, passing=True)
+        )
+        self._mouth = self._studio.mouth
+        self._daily = Daily(config.backup, self._tell)
+        # The models have to be loaded again, and not only looked after.
+        self._ollama_is_new = asyncio.Event()
         self._core: Core
+        self._gateway: Gateway
+        self._around: Around
+        self._routines: Routines
+        self._runner: Runner | None = None
+        self.initiative: Initiative
+        self.archive: Archive
+        self._rack: Rack | None = None
         self._pool: Pool
         self._expert_model: OllamaModel
 
@@ -100,41 +204,173 @@ class App:
                 await asyncio.gather(*self._replies, *self._jobs, return_exceptions=True)
 
     async def _start(self, at_end: AsyncExitStack[Any]) -> None:
-        config = self._config
+        config, began = self._config, time.perf_counter()
+        store, trouble = await asyncio.to_thread(copies.open_memory)
+        at_end.callback(store.close)
+        store.complain = self._tell
+        if trouble:
+            self._tell(trouble)
+        self._gateway = Gateway(
+            Record(store),
+            lambda: {sort: Leave(leave) for sort, leave in asdict(self._allow).items()},
+            cannot=() if ON_WINDOWS else ("パソコンの操作",),
+            noted=lambda: self._bus.publish(Recorded()),
+        )
+        self._keep_rules(store)
+        if ON_WINDOWS:
+            self._gateway.parts += self.computer.parts
+            self._keep(self.computer.keep_up, "アプリの一覧")
+        self._gateway.parts += [self._sky, self._agenda]
         http = await at_end.enter_async_context(client(config.ollama_url))
         server = services.ollama(http, config)
         at_end.callback(server.close)
         models = team.models(http, config)
         self._expert_model = models.expert
+        self._remember(at_end, store, models)
+        self._look_around(store)
         at_end.push_async_callback(self._unload, models.quick)
         pool = team.pool(config, models, await team.connect(at_end, config), self._tell)
         phrases = instant.fixed_phrases(provider.spoken for provider in pool.services)
-        mouth, _ = await asyncio.gather(self._open_mouth(at_end, phrases), self._wake(server, models.quick))
+        await asyncio.gather(
+            *([self._studio.open(at_end, phrases)] if self._with_voice else ()),
+            self._wake(server, models.quick),
+        )
         core = Core(
             quick=QuickAI(models.quick, config.quick.timeout),
             pool=pool,
-            mouth=mouth,
+            mouth=self._mouth,
             bus=self._bus,
             progress_after=config.expert.progress_after,
             consent=Consent(config.cloud.use),
             first=config.cloud.first,
+            hands=self._gateway,
+            mind=self.archive.memory,
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
-        self._core, self._pool, self._mouth = core, pool, mouth
+        core.conversation.take_up(self.archive.memory.talks.lately(_GOES_ON))
+        self._core, self._pool = core, pool
+        self._watch_the_clock(core)
         self._tell_who_there_is()
         self._bus.publish(Preferred(core.first))
-        self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
-        self._spawn(self._keep_loaded(core, models.quick, pool), "モデルの常駐")
+        self._look_after(server)
+        self._keep(partial(self._keep_loaded, core, models, pool), "モデルの常駐")
         self._spawn(pool.look_around(), "クラウドの AI の確認")
+        self._keep(self.archive.run, "記憶の整理")
+        self._keep(self._daily.run, "毎日の控え")
+        helpers = lambda: [one for one in (server, self._studio.engine) if one]  # noqa: E731
+        self._keep(health.Diary(helpers).run, "稼働の記録")
+        self._keep(speed.Stopwatch(self._bus).run, "返事の速さの記録")
         if self._with_voice:
-            self._listener = await self._open_ears(core, mouth)
+            self._keep(self._studio.keep_up, "VOICEVOX の見守り")
+            self._keep(self._studio.read, "読み上げ")
+            self._listener = await self._open_ears(core)
         waits = self._listener and self._begins is Mode.STANDBY
         core.announce(instant.READY_WHEN_CALLED if waits else instant.READY)
+        took = time.perf_counter() - began
+        log.info("JARVIS was ready after %.1f s", took)
+        self._bus.publish(Waited("start", "jarvis", False, took))
         if self._listener:
             self._listener.mode = self._begins
         else:
             self._bus.publish(MicrophoneTurned(None))
+        if place := places.find(self._config.weather.place):
+            self._keep(partial(self._watch_the_weather, place), "天気")
+        self.connect_home(self._config.home)
+        self._rack = Rack(self._keep, self._gateway.parts, self._tell)
+        self._rack.plug_in()
+        self.let_ipad_in(self._config.ipad)
+
+    def _keep_rules(self, store: Store) -> None:
+        """What is to be done later. It is asked first: 「10分後に電気を消して」 is not about the light now."""
+        self._around = Around(
+            lambda: self._home, self.computer.apps if ON_WINDOWS else None, self._sky, self._knows_the_place
+        )
+        reader = Reader(self._gateway, self._around, here=self._where, plans=lambda: self._agenda.now)
+        self._routines = Routines(Rules(store, self._rules_changed), reader, self._around)
+        self._gateway.parts.append(self._routines)
+
+    def _knows_the_place(self) -> bool:
+        return bool(self._config.weather.place)
+
+    def _where(self) -> tuple[float, float] | None:
+        """Where the sun rises and sets, in degrees."""
+        place = places.find(self._config.weather.place)
+        return (place.latitude, place.longitude) if place else None
+
+    def _watch_the_clock(self, core: Core) -> None:
+        self._runner = Runner(
+            *(self._routines.rules, self._around, core),
+            waker=Waker(),
+            wakes=lambda: self._later.wake,
+            loud=lambda: loud.at_least(self._later.volume),
+            idle=presence.idle,
+            woken=self.initiative.woken,
+        )
+        self._keep(self._runner.run, "予約の見張り")
+        self._keep(partial(self.initiative.run, core), "気づいたことのお知らせ")
+        self._show_rules()
+        self.initiative.show()
+
+    def _rules_changed(self) -> None:
+        self._show_rules()
+        if self._runner:
+            self._runner.stir()
+
+    def _show_rules(self) -> None:
+        shown = later_view.shown(self._routines.rules.all, datetime.now())
+        self._bus.publish(Panel("later", shown))
+
+    def _remember(self, at_end: AsyncExitStack[Any], store: Store, models: team.Models) -> None:
+        """What JARVIS keeps in mind, and what it can look up on this computer."""
+        self.archive = Archive(
+            *(store, self._config.memory, settings.home(), self._bus),
+            meaning=models.meaning,
+            expert=lambda: self._expert_model,
+            busy=lambda: bool(self._core.tasks.active) or self._pool.here.crowded_out,
+            may_read=lambda: self._allow.files != Leave.REFUSED,
+            start_afresh=lambda: self._core.conversation.start_afresh(),
+            cleared=self._copy_anew,
+        )
+        at_end.push_async_callback(self.archive.close)
+        self._gateway.parts += self.archive.parts
+        for title in self.archive.memory.history.left_undone():
+            self._tell(f"「{title}」の途中で止まってしまいました。もう一度頼んでください。")
+
+    def _look_around(self, store: Store) -> None:
+        """What JARVIS tells by itself, and what it answers if somebody asks how things are."""
+        eyes = Eyes(
+            lambda: self._home,
+            self._sky,
+            self._agenda,
+            self.computer if ON_WINDOWS else None,
+            knows_the_place=self._knows_the_place,
+        )
+        self.initiative = Initiative(
+            *(store, self._bus, self._config.suggest, self._gateway, self._routines, eyes),
+            name=lambda: self.archive.memory.name,
+            working=lambda: bool(self._core.tasks.active),
+            loud=lambda: loud.at_least(self._later.volume),
+        )
+        status = WhatGoesOn(
+            lambda: self._core.tasks.active,
+            lambda: self.archive.memory.history.latest(1),
+            self.initiative.report,
+        )
+        # 「状況は？」 is about everything, and not only about the home.
+        self._gateway.parts.insert(0, Wishes(self.initiative, status))
+
+    def set_suggest(self, config: SuggestConfig) -> None:
+        self.initiative.config = config
+        self.initiative.stir()
+
+    def hush(self, now: bool) -> None:
+        """JARVIS does not speak by itself any more today, or may again."""
+        self.initiative.hush(self.initiative.next_morning if now else None)
+
+    def allow_again(self, about: str) -> None:
+        """What the user did not want to hear of may be told again."""
+        self.initiative.allow_again(about)
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
@@ -148,14 +384,27 @@ class App:
         except ModelError as error:
             self._tell(f"即答用のモデルを読み込めません: {error}")
 
-    async def _keep_loaded(self, core: Core, quick: OllamaModel, pool: Pool) -> None:
-        """Keeps the models in memory for as long as JARVIS runs."""
-        expert = self._expert_model
+    def _look_after(self, server: Server) -> None:
+        """Sees to it that Ollama is there, and that what it was busy with can go on if it was not."""
+
+        async def returned() -> None:
+            self._ollama_is_new.set()
+
+        def lost() -> None:
+            self._tell(f"Ollama が止まったまま、起動し直せません。{_RUN_SETUP}")
+
+        self._pool.here.keeper = team.OllamaKeeper(server, lambda: self._expert_model)
+        self._keep(partial(server.keep_up, returned, lost), "Ollama の見守り")
+
+    async def _keep_loaded(self, core: Core, models: team.Models, pool: Pool) -> None:
+        """Keeps the models that answer in memory for as long as JARVIS runs."""
         try:
-            if not await expert.installed():
-                self._tell(f"本格処理用のモデル {expert.name} がありません。{_RUN_SETUP}")
+            for what, model in models.all:
+                # That the quick one is missing has shown when it was woken.
+                if model is not models.quick and not await model.installed():
+                    self._tell(f"{what} {model.name} がありません。{_RUN_SETUP}")
         except ModelError as error:
-            log.warning("nothing is known about the expert: %s", error)
+            log.warning("nothing is known about the models: %s", error)
         before: list[str] = []
         while True:
             now = []
@@ -163,12 +412,15 @@ class App:
             # it stays anyway.
             if self._config.expert.keep_loaded and not core.gpu.taken:
                 now.append(await _hold(self._expert_model))
-            now.append(await _hold(quick))
+            now.append(await _hold(models.quick))
             await self._check_room(pool)
             if now != before:
                 log.info("in memory: %s", " / ".join(now))
             before = now
-            await asyncio.sleep(_HEARTBEAT)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_HEARTBEAT):
+                    await self._ollama_is_new.wait()
+            self._ollama_is_new.clear()
 
     async def _check_room(self, pool: Pool) -> None:
         """Tells the user when the model did not fit on the GPU, because that makes it slow."""
@@ -184,38 +436,7 @@ class App:
             )
         pool.here.crowded_out = short
 
-    async def _open_mouth(self, at_end: AsyncExitStack[Any], phrases: list[str]) -> Speaker | Silence:
-        if not self._with_voice:
-            return Silence()
-        config = self._config.voice
-        http = self._studio = await at_end.enter_async_context(client(config.url))
-        engine = services.voicevox(http, self._config)
-        at_end.callback(engine.close)
-        if not await engine.ensure():
-            why = "起動しませんでした" if engine.command else "入っていません"
-            self._tell(f"VOICEVOX が{why}。声は出さず、文字だけで答えます。{_RUN_SETUP}")
-            return Silence()
-        voice = self._voice(config)
-        try:
-            await voice.prepare()
-            if voice.unmade(phrases):
-                self._screen.note(
-                    "よく使う返事の声を作っています（初回だけ、1〜2分かかります）…", passing=True
-                )
-            await voice.preload(phrases)
-            from .voice.audio import Loudspeaker
-
-            loudspeaker = Loudspeaker(config.device, self._own_voice)
-        except (VoiceError, ImportError, OSError) as error:
-            self._tell(f"声を出せないので、文字だけで答えます: {error}")
-            return Silence()
-        at_end.callback(loudspeaker.close)
-        self._spawn(engine.keep_up(_HEARTBEAT), "VOICEVOX の見守り")
-        speaker = Speaker(voice, loudspeaker, self._voice_failed, lambda now: self._bus.publish(Talking(now)))
-        self._spawn(speaker.run(), "読み上げ")
-        return speaker
-
-    async def _open_ears(self, core: Core, mouth: Speaker | Silence) -> Listener | None:
+    async def _open_ears(self, core: Core) -> Listener | None:
         speech = self._config.folders.speech
         if downloads.missing_speech_models(speech):
             self._tell(f"音声認識のモデルがありません。文字で入力できます。{_RUN_SETUP}")
@@ -228,8 +449,8 @@ class App:
             from .voice.stt import ReazonSpeech
             from .voice.vad import Endpointer, SileroVad
 
+            stt = self._stt = await asyncio.to_thread(ReazonSpeech, speech, config.threads)
             microphone = Microphone(config.device, self._tell, self._own_voice)
-            stt = await asyncio.to_thread(ReazonSpeech, speech, config.threads)
             vad = SileroVad(speech / downloads.VAD.name, config.sensitivity)
             echo = EchoCanceller(self._own_voice.move)
         except (ImportError, OSError, RuntimeError) as error:
@@ -245,62 +466,354 @@ class App:
                 async with aclosing(microphone.frames()) as blocks:
                     async for near, far in blocks:
                         self._heard = near
-                        yield near, far
+                        yield (np.zeros_like(near) if self._elsewhere else near), far
             finally:
                 self._heard = _NOTHING
 
         listener = Listener(
             Endpointer(vad, end_silence=config.end_silence),
             stt,
-            mouth,
+            self._mouth,
             echo=echo,
             claps=ClapDetector(config.clap_level) if config.claps else None,
             on_heard=lambda text, stopped: core.handle(text, by_voice=True, heard=stopped),
             on_claps=core.attend,
             on_mode=turned,
-            busy=lambda: bool(core.tasks.active) or not mouth.idle,
+            busy=lambda: bool(core.tasks.active) or not self._mouth.idle,
             idle_after=config.idle_after,
+            expects=core.expects,
         )
-        self._spawn(listener.run(frames), "音声入力")
+        self._keep(partial(listener.run, frames), "音声入力")
         return listener
 
     async def _converse(self) -> None:
-        core = self._core
         async with aclosing(self._screen.lines()) as lines:
             async for line in lines:
-                match line:
-                    case "":
-                        if not self.quiet():
-                            self._switch_microphone(Mode.STANDBY)
-                    case "/mute":
-                        self._switch_microphone(Mode.OFF)
-                    case "/quit":
-                        return
-                    case "/stop":
-                        await self.halt()
-                    case "/usage":
-                        self._screen.note(self._pool.usage.summary())
-                    case _ if line == "/model" or line.startswith("/model "):
-                        if self.choose(line.removeprefix("/model").strip()):
-                            self._show_experts()
-                    case _ if line.startswith("/"):
-                        self._screen.note(self._screen.help)
-                    case _:
-                        reply = asyncio.create_task(core.handle(line, by_voice=False))
-                        self._replies.add(reply)
-                        reply.add_done_callback(self._replies.discard)
+                if line == "/quit":
+                    return
+                if found := commands.find(line):
+                    command, rest = found
+                    try:
+                        said = await command.run(self, rest)
+                    except Exception as error:
+                        log.exception("a command failed: %s", line.partition(" ")[0])
+                        self._tell(f"うまくいきませんでした: {error}")
+                        continue
+                    if said:
+                        self._screen.note(said)
+                elif line.startswith("/"):
+                    self._screen.note(self._screen.help)
+                elif line:
+                    self.say(line)
+                elif not self.quiet():
+                    self.switch_microphone(Mode.STANDBY)
         if not self._screen.interactive:
             # The input was a file that has come to its end; the answers have not.
-            while self._replies or core.tasks.active or not self._mouth.idle:
+            while self._replies or self._core.tasks.active or not self._mouth.idle:
                 await asyncio.sleep(0.1)
+
+    def say(self, text: str) -> None:
+        """The user has typed something for JARVIS."""
+        self._answer(self._core.handle(text, by_voice=False))
+
+    def _answer(self, reply: Coroutine[Any, Any, None]) -> None:
+        job = asyncio.create_task(reply)
+        self._replies.add(job)
+        job.add_done_callback(self._replies.discard)
+
+    def let_ipad_in(self, config: IpadConfig) -> None:
+        """Opens the door for the iPad, or closes it. Whoever was there has to come in again."""
+        if self._open_door:
+            self._open_door.cancel()
+            self._open_door = None
+        if config.use:
+            self._open_door = self._keep(partial(self._wait_for_ipad, config.port), "iPad との接続")
+
+    async def _wait_for_ipad(self, port: int) -> None:
+        told = False
+        while True:
+            try:
+                await self._door.open(pairing.code() or pairing.new_code(), port)
+            except KeyStoreError as error:
+                self._tell(f"iPad とつなぐためのコードを保存できません: {error}")
+                return
+            except OSError as error:
+                log.warning("the door for the iPad does not open: %s", error)
+                if not told:
+                    self._tell(
+                        f"ポート {port} を開けないので、まだ iPad とつなげません。"
+                        "ほかのソフトが使っているなら、config.toml の [ipad] の port を変えてください。"
+                    )
+                told = True
+            # Whoever has it may let go of it.
+            await asyncio.sleep(_TRIES_THE_DOOR)
+
+    def listen(self, sound: Samples) -> None:
+        """The user has said something to the iPad."""
+        self._answer(self._read(sound, time.perf_counter()))
+
+    async def _read(self, sound: Samples, stopped: float) -> None:
+        if not self._stt:
+            self._tell(f"音声認識を使えないので、iPad の声を聞き取れません。{_RUN_SETUP}")
+            return
+        if text := (await asyncio.to_thread(self._stt.transcribe, sound)).text:
+            await self._core.handle(text, by_voice=True, heard=stopped)
+        else:
+            self._tell("iPad の声を聞き取れませんでした。もう一度話してください。")
+
+    def overhear(self, now: bool) -> None:
+        self._elsewhere = now
+
+    async def load(self) -> dict[str, Any]:
+        """How busy the computer is just now."""
+        return asdict(await asyncio.to_thread(self._gauges.read))
+
+    async def _watch_the_weather(self, place: places.Place) -> None:
+        async with httpx.AsyncClient(verify=ssl.create_default_context()) as http:
+            while True:
+                try:
+                    now = await weather.forecast(http, place)
+                except weather.WeatherError:
+                    await _pass(_NEXT_TRY)
+                    continue
+                self._sky.now = now
+                self._bus.publish(Panel("weather", now.shown()))
+                await _pass(_NEXT_FORECAST)
+
+    def plan(self, plans: list[Any] | None) -> None:
+        """The iPad has told what the user has planned."""
+        self._agenda.now = None if plans is None else agenda.read(plans)
+        self.initiative.stir()
+
+    # The home
+
+    def connect_home(self, config: HomeConfig) -> None:
+        """Connects to Home Assistant as it is set, or lets go of it."""
+        for job in self._at_home:
+            job.cancel()
+        self._at_home = []
+        if self._home:
+            self._gateway.parts.remove(self._home)
+            self._home = None
+        if config.machine:
+            work = self._keep_machine(config.url)
+            self._at_home.append(self._spawn(work, "このパソコンの Home Assistant の見守り"))
+        key = keys.find(sign_in.KEY) if config.url else None
+        if key:
+            link = Link(config.url, key, self._home_changed)
+            self._home = Home(link, config.room)
+            self._gateway.parts.insert(self._gateway.parts.index(self._routines) + 1, self._home)
+            self._at_home.append(self._keep(link.run, "家電との接続"))
+        self._show_home()
+
+    async def _keep_machine(self, url: str) -> None:
+        def missed() -> bool:
+            return self._home is None or self._home.link.status is not Status.ONLINE
+
+        try:
+            await machine.keep_up(self._config.folders.home, url, missed)
+        except machine.NotBuilt as why:
+            self._tell(f"このパソコンの Home Assistant を起動できません: {why}")
+
+    def _home_changed(self) -> None:
+        """Something is different at home. The screens hear of it, but not of every little step."""
+        if self._runner:
+            self._runner.stir()
+        self.initiative.stir()
+        if self._home_news is None:
+            later = asyncio.get_running_loop().call_later
+            self._home_news = later(_HOME_EVERY, self._show_home)
+
+    def _show_home(self) -> None:
+        if self._home_news:
+            self._home_news.cancel()
+            self._home_news = None
+        home = self._home
+        self._bus.publish(Panel("home", view.shown(home.link, home.room) if home else view.NOTHING))
+        if home and home.link.status is Status.REFUSED:
+            self._tell(REFUSED)
+
+    def touch(self, id: str, action: str, value: object = None, agreed: bool = False) -> None:
+        """The user has tapped something at home on a screen."""
+        self._answer(self._handle(lambda: self._need_home().touch(id, action, value), agreed))
+
+    def _need_home(self) -> Home:
+        if self._home is None:
+            raise CannotDo("家電はつながっていません。")
+        return self._home
+
+    async def _handle(self, find: Callable[[], Deed], agreed: bool) -> None:
+        """Does what was tapped. It is seen that it is done, so only what goes wrong is told."""
+        try:
+            await self._gateway.perform(find(), wish="", agreed=agreed)
+        except CannotDo as why:
+            self._tell(str(why))
+        except Exception as error:
+            log.exception("what was tapped has failed")
+            self._tell(f"うまくいきませんでした: {error}")
+
+    async def perform(self, deed: Deed, wish: str = "") -> str:
+        """Does what somebody has clicked or typed who knows what it is, and returns what there is to say about it.
+
+        Raises CannotDo.
+        """
+        return (await self._gateway.perform(deed, wish=wish, agreed=True)).said
+
+    def look_at_home_again(self) -> None:
+        if self._home:
+            self._home.link.look_again()
+
+    async def look_at_computer(self) -> Snapshot:
+        """How this computer is doing. It takes a second, but only the first time."""
+        return await asyncio.to_thread(self.computer.machine.snapshot)
+
+    async def look_at_network(self) -> str:
+        """The same for its network, in a sentence or two. It takes a few seconds."""
+        try:
+            return await asyncio.to_thread(self.computer.machine.network)
+        except CannotDo as why:
+            return str(why)
+
+    async def record(self) -> list[tuple[Entry, bool]]:
+        """What JARVIS has done, the newest first, and whether it can be taken back."""
+        return self._gateway.latest()
+
+    def take_back(self, number: int) -> None:
+        self._answer(self._handle(lambda: self.undoing(number), agreed=True))
+
+    def undoing(self, number: int) -> Deed:
+        if undo := self._gateway.undo_of(number):
+            return undo
+        raise CannotDo("それは、もう元に戻せません。")
+
+    def clear_record(self) -> None:
+        self._gateway.record.clear()
+        self._bus.publish(Recorded())
+        self._copy_anew()
+
+    def _copy_anew(self) -> None:
+        """What was cleared is not to be in the copies either."""
+        with suppress(copies.NoCopy):
+            # At once, for JARVIS may end before there is a new one. What goes wrong is told of then.
+            copies.forget()
+        self._spawn(self._daily.start_over(), "控えの作り直し")
+
+    @property
+    def house(self) -> House | None:
+        """The things at home, if they are connected."""
+        return self._home.link.house if self._home else None
+
+    def plug_in(self, again: str = "") -> None:
+        """Takes the tools of others as they stand in mcp.json now. `again`: this one begins anew."""
+        if self._rack:
+            self._rack.plug_in(again)
+
+    @property
+    def plugged(self) -> Mapping[str, Line]:
+        """The programs with tools that are to be there, by name. Any thread may look."""
+        return self._rack.lines if self._rack else {}
+
+    @property
+    def allowed(self) -> AllowConfig:
+        return self._allow
+
+    def allow(self, config: AllowConfig) -> None:
+        """What JARVIS may do from now on."""
+        self._allow = config
+
+    def let_into(self, config: PcConfig) -> None:
+        """In which folders JARVIS may read and write from now on."""
+        self._reach = config
+
+    def change(self, config: Config) -> None:
+        """Takes over what can be set while JARVIS runs: what it may do, what it keeps, and when it speaks up."""
+        self.allow(config.allow)
+        self.let_into(config.pc)
+        self.set_later(config.later)
+        self.set_suggest(config.suggest)
+        self.archive.change(config.memory)
+        self._daily.config = config.backup
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""
         return loudness(self._heard), loudness(self._own_voice.latest())
 
     def quiet(self) -> bool:
-        """Ends what JARVIS is saying; False if it says nothing."""
-        return self._mouth.interrupt()
+        """Ends what rings, or else what JARVIS is saying; False if it is silent."""
+        # Before everything has started nothing can ring either.
+        return (self._runner is not None and self._core.calls.hush()) or self._mouth.interrupt()
+
+    def put_off(self, seconds: float) -> None:
+        """What rings is to ring again later."""
+        if self._core.calls.now:
+            self._core.calls.hush(seconds)
+            self._bus.publish(Aside(f"{length(seconds)}後に、もう一度お知らせします。"))
+
+    # What is to be done later
+
+    @property
+    def rules(self) -> list[Rule]:
+        return self._routines.rules.all
+
+    async def plan_later(self, text: str) -> str:
+        """「平日の7時に起こして」, written where that can only mean this. Raises CannotDo."""
+        if deed := self._routines.grasp(text):
+            return await self.perform(deed, text)
+        raise CannotDo(
+            "いつ何をするのか、分かりませんでした。「平日の7時に起こして」のように書いてください。"
+        )
+
+    async def add_rule(self, text: str) -> None:
+        """The same from the iPad, where the answer stands in the conversation."""
+        try:
+            self._bus.publish(Aside(await self.plan_later(text)))
+        except CannotDo as why:
+            self._tell(str(why))
+
+    def drop_rule(self, number: int) -> None:
+        self._answer(self._handle(lambda: self.cancelling(number), agreed=True))
+
+    def cancelling(self, number: int) -> Deed:
+        if deed := self._routines.cancel(number):
+            return deed
+        raise CannotDo("その予約は、もうありません。")
+
+    def pause_rule(self, number: int, now: bool) -> None:
+        """It stays there, and does nothing until it is to go on."""
+        self._routines.pause(number, now)
+
+    def set_later(self, config: LaterConfig) -> None:
+        self._later = config
+        if self._runner:
+            self._runner.stir()
+
+    # What is kept in mind
+
+    async def kept(self) -> Kept:
+        memory = self.archive.memory
+        return Kept(tuple(memory.notes.all), *self.archive.documents)
+
+    async def write_down(self, text: str, kind: Kind, *, shared: bool, instead_of: int = 0) -> str:
+        """Keeps what the user has written on a screen. Raises CannotDo."""
+        return await self.perform(
+            self.archive.memory.write_down(text, kind, shared=shared, instead_of=instead_of)
+        )
+
+    def forget(self, number: int) -> None:
+        self._answer(self._handle(lambda: self.forgetting(number), agreed=True))
+
+    def forgetting(self, number: int) -> Deed:
+        memory = self.archive.memory
+        if note := memory.notes.find(number):
+            return memory.drop(note)
+        raise CannotDo("それは、もう忘れています。")
+
+    def forget_all(self) -> None:
+        self._answer(self._handle(self.archive.memory.drop_all, agreed=True))
+
+    async def requests(self) -> Sequence[Past]:
+        """What the experts were asked, the newest first."""
+        return self.archive.memory.history.latest()
 
     async def halt(self) -> None:
         """Ends the talking and all work."""
@@ -309,17 +822,7 @@ class App:
 
     async def sample(self, config: VoiceConfig) -> None:
         """Lets the user hear how JARVIS would sound. Raises VoiceError if that is not possible."""
-        if not isinstance(self._mouth, Speaker):
-            raise VoiceError("いまは声を出せません。")
-        voice = self._voice(config)
-        await voice.prepare()
-        self._mouth.interrupt()
-        reply = self._mouth.open(urgent=True, voice=voice)
-        reply.feed(_SAMPLE)
-        reply.close()
-
-    def _voice(self, config: VoiceConfig) -> Voicevox:
-        return Voicevox(self._studio, config, settings.home() / "data" / "voice")
+        await self._studio.sample(config)
 
     def choose(self, wish: str) -> bool:
         """Changes who does the work. False if that is not possible, or not known yet."""
@@ -336,14 +839,19 @@ class App:
         services = tuple((p.id, p.name) for p in self._pool.services)
         self._bus.publish(Experts(self._expert_model.name, services))
 
-    def _show_experts(self) -> None:
+    def who_there_is(self) -> str:
+        """Who can answer, for whoever types."""
         core, pool = self._core, self._pool
         first = PROVIDERS[core.first].name if core.first in PROVIDERS else _WHO[core.first]
         others = ["local", *(("cloud", *(p.id for p in pool.services)) if pool.services else ())]
-        self._screen.note(
+        return (
             f"最初に答えるのは: {first}\n手元のモデル: {pool.here.name}\n"
             f"切り替えるには /model と名前を入力します（{', '.join(others)}、または Ollama のモデル名）"
         )
+
+    def usage(self) -> str:
+        """How often the clouds were asked."""
+        return self._pool.usage.summary()
 
     async def _change_expert(self, name: str) -> None:
         """Puts another model on the GPU, until JARVIS ends."""
@@ -383,13 +891,13 @@ class App:
             except (ModelError, TimeoutError) as error:
                 log.info("%s was not unloaded: %s", model.name, error)
 
-    def turn_microphone(self, mode: Mode) -> None:
+    def turn_microphone(self, mode: str) -> None:
         if self._listener:
-            self._listener.mode = mode
+            self._listener.mode = Mode(mode)
         elif self._screen.interactive:
             self._screen.note("マイクは使えません。文字で入力してください。")
 
-    def _switch_microphone(self, down: Mode) -> None:
+    def switch_microphone(self, down: Mode) -> None:
         """Down to this mode, or back to a conversation if that is where it is."""
         now = self._listener.mode if self._listener else down
         self.turn_microphone(Mode.OPEN if now in (down, Mode.OFF) else down)
@@ -398,28 +906,56 @@ class App:
         if self._listener:
             self._listener.mode = Mode.STANDBY
 
-    def _spawn(self, work: Coroutine[Any, Any, None], what: str) -> None:
-        """Runs something that is meant to go on until the end."""
+    def _keep(self, work: Callable[[], Coroutine[Any, Any, None]], what: str) -> asyncio.Task[None]:
+        """Runs something that is meant to go on until the end. If it stops by mistake, it begins again."""
+
+        async def watch() -> None:
+            failed = 0
+            while True:
+                began = time.monotonic()
+                try:
+                    await work()
+                    return
+                except Exception as error:
+                    log.exception("%s stopped", what)
+                    if time.monotonic() - began > _GOES_WELL:
+                        failed = 0
+                    if not failed:
+                        self._tell(
+                            f"{what}が止まったので、やり直しています: {error}（詳しくは data/logs/jarvis.log）"
+                        )
+                await asyncio.sleep(_BEGINS_AGAIN[min(failed, len(_BEGINS_AGAIN) - 1)])
+                failed += 1
+
+        return self._run_beside(watch(), what)
+
+    def _spawn(self, work: Coroutine[Any, Any, None], what: str) -> asyncio.Task[None]:
+        """Runs something that comes to an end."""
 
         async def watch() -> None:
             try:
                 await work
             except Exception as error:
-                log.exception("%s stopped", what)
-                self._tell(f"{what}が止まりました: {error}（詳しくは data/logs/jarvis.log）")
+                log.exception("%s failed", what)
+                self._tell(f"{what}に失敗しました: {error}（詳しくは data/logs/jarvis.log）")
 
-        job = asyncio.create_task(watch(), name=what)
+        return self._run_beside(watch(), what)
+
+    def _run_beside(self, work: Coroutine[Any, Any, None], what: str) -> asyncio.Task[None]:
+        job = asyncio.create_task(work, name=what)
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
-
-    def _voice_failed(self, error: Exception) -> None:
-        log.warning("no voice: %s", error)
-        if time.monotonic() - self._complained > _COMPLAINT_PAUSE:
-            self._complained = time.monotonic()
-            self._tell(f"声を出せません: {error}")
+        return job
 
     def _tell(self, text: str) -> None:
         self._bus.publish(Problem(text))
+
+
+async def _pass(seconds: float) -> None:
+    """Waits so long by the clock on the wall, for it goes on while the computer sleeps; and no longer than today."""
+    begun = datetime.now()
+    while (now := datetime.now()) - begun < timedelta(seconds=seconds) and now.date() == begun.date():
+        await asyncio.sleep(min(_LOOKS_AT_THE_CLOCK, seconds))
 
 
 async def _hold(model: OllamaModel) -> str:

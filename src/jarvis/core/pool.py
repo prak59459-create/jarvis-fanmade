@@ -18,6 +18,7 @@ from .cloud import (
     OPENROUTER,
     PROVIDERS,
     CloudModel,
+    Garbled,
     KeyRefused,
     LimitReached,
     Provider,
@@ -48,6 +49,8 @@ _MOST_PER_SERVICE = 2
 # How long to leave a model alone that has failed.
 _REST = 60.0
 _SLOW = 8.0
+# Whoever waits for the end of a rest is not to be there a moment too soon.
+_MARGIN = 0.05
 
 
 @dataclass
@@ -97,21 +100,44 @@ class CloudExpert:
         return self.model.cut_short
 
     async def answer(self, task: Assignment, on_delivered: Callable[[], None]) -> AsyncGenerator[str]:
-        messages = prompts.for_expert_outside(task.turn, task.past, search=self.search, web=task.web)
+        messages = prompts.for_expert_outside(
+            task.turn,
+            task.past,
+            search=self.search,
+            web=task.web,
+            abilities=task.abilities,
+            known=task.known,
+        )
 
         def delivered() -> None:
             for turn in (*task.past, task.turn):
                 turn.shared.add(self.id)
             on_delivered()
 
-        async for piece in self._ask(messages, task.job, delivered):
+        async for piece in self.work_on(messages, task.job, delivered):
             yield piece
 
-    async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
-        async for piece in self._ask(messages, Job.WRITE, lambda: None):
-            yield piece
+    async def work_on(
+        self,
+        messages: Sequence[Message],
+        job: Job = Job.WRITE,
+        on_delivered: Callable[[], None] = lambda: None,
+    ) -> AsyncGenerator[str]:
+        told = False
+        try:
+            async with aclosing(self._try(messages, job, on_delivered)) as pieces:
+                async for piece in pieces:
+                    told |= bool(piece)
+                    yield piece
+            return
+        except Garbled:
+            if told:
+                raise
+        async with aclosing(self._try(messages, job, on_delivered)) as pieces:
+            async for piece in pieces:
+                yield piece
 
-    async def _ask(
+    async def _try(
         self, messages: Sequence[Message], job: Job, on_delivered: Callable[[], None]
     ) -> AsyncGenerator[str]:
         pool, began, end = self._pool, time.perf_counter(), "stopped"
@@ -177,7 +203,8 @@ class Pool:
             for name in self._names(service, Job.SEARCH)
             if re.fullmatch(_CAN_SEARCH[service.provider.id], name)
         ]
-        return max(0.0, min(times, default=math.inf) - time.monotonic())
+        rest = min(times, default=math.inf) - time.monotonic()
+        return rest + _MARGIN if rest > 0 else 0.0
 
     def spoken(self, id: str) -> str:
         return PROVIDERS[id].spoken if id in PROVIDERS else "クラウドの AI"
@@ -230,17 +257,26 @@ class Pool:
             return [*wanted, self.here, *(e for e in outside if e not in wanted)]
         return [self.here, *outside]
 
-    def everybody(self, route: Route) -> list[Expert]:
-        """One from each side for a question that several should answer; nobody if it is to be looked up."""
+    def everybody(self, route: Route) -> list[list[Expert]]:
+        """Who can answer a question that several should answer, the best first, each side by itself.
+
+        Nobody if it is to be looked up.
+        """
         named = route.ask
         if route.job is Job.SEARCH:
             return []
-        seen: dict[str, Expert] = {}
+        sides: dict[str, list[Expert]] = {}
         experts: list[Expert] = [self.here, *self._outside(route.job, named)]
         for expert in experts:
             if "cloud" in named or expert.id in named:
-                seen.setdefault(expert.id, expert)
-        return list(seen.values())
+                sides.setdefault(expert.id, []).append(expert)
+        return list(sides.values())
+
+    def helpers(self, *, anybody: bool) -> list[Expert]:
+        """Who can help with what is looked up, besides looking it up: whoever is here, and then those outside
+        who get to read the question anyway, or `anybody`."""
+        outside = self._outside(Job.WRITE)
+        return [self.here, *(expert for expert in outside if anybody or expert.id in _CAN_SEARCH)]
 
     def _outside(self, job: Job, named: tuple[str, ...] = (), *, search: bool = False) -> list[CloudExpert]:
         if not self.usage.requests_left:
@@ -324,7 +360,7 @@ class Pool:
                     f"{provider.name} がAPIキーを受け付けません。設定の「クラウド」で登録し直してください。"
                 )
             service.key_refused = True
-        elif model and not isinstance(error, TooLong):
+        elif model and not isinstance(error, (TooLong, Garbled)):
             rest = _REST
             if isinstance(error, LimitReached):
                 rest = error.wait

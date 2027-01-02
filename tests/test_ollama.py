@@ -1,12 +1,14 @@
 import asyncio
 import socket
+from collections.abc import Mapping
 from contextlib import aclosing
 from typing import Any
 
 import pytest
 from conftest import StubServer
 
-from jarvis.core.model import ModelError, ModelMissing, ModelUnreachable, TooLong
+from jarvis.core.hands import Deed, Tool
+from jarvis.core.model import Call, ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.ollama import OllamaModel, client
 
 OPTIONS = {"num_gpu": 0, "num_ctx": 2048}
@@ -43,6 +45,29 @@ async def test_stream(stub: StubServer) -> None:
     assert request["keep_alive"] == "30m"
     assert request["think"] is False
     assert request["options"] == {**OPTIONS, "num_predict": 24, "stop": ["\n"]}
+
+
+async def test_tools(stub: StubServer) -> None:
+    async def use(filled_in: Mapping[str, Any]) -> Deed | str:
+        raise AssertionError("the model only asks for it")
+
+    asks = {"function": {"name": "light", "arguments": {"on": True}}}
+    broken = {"function": {"name": "light", "arguments": "on"}}
+    wants = {"message": {"role": "assistant", "content": "", "tool_calls": [asks, broken]}}
+    stub.routes["POST /api/chat"] = lambda request: [said("はい。"), wants, END]
+    light = Tool("light", "照明をつける", use, {"on": {"type": "boolean"}}, ("on",))
+    async with client(stub.url) as http:
+        model = OllamaModel(http, "big", {**OPTIONS, "temperature": 0.6}, "30m")
+        assert [p async for p in model.stream([], max_tokens=24, tools=[light])] == ["はい。"]
+        assert model.calls == [Call("light", {"on": True}), Call("light", {})]
+        assert [p async for p in model.stream([], max_tokens=24)] == ["はい。"]
+    (_, first), (_, second) = stub.requests
+    takes = {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}
+    about = {"name": "light", "description": "照明をつける", "parameters": takes}
+    assert first["tools"] == [{"type": "function", "function": about}]
+    # Nothing to be original about while there is something to get right
+    assert first["options"]["temperature"] == 0.2 and second["options"]["temperature"] == 0.6
+    assert "tools" not in second
 
 
 async def test_delivered_is_reported_before_the_first_word(stub: StubServer) -> None:
@@ -141,6 +166,27 @@ async def test_errors(stub: StubServer) -> None:
             assert await anext(pieces) == "途中"
             with pytest.raises(ModelUnreachable):
                 await anext(pieces)
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind"),
+    [
+        ("an error was encountered while running the model: unexpected EOF", ModelUnreachable),
+        ("llama-server process has terminated: exit status 0xc0000409", ModelUnreachable),
+        ("llama-server process no longer running: 1 ", ModelUnreachable),
+        ("model runner has unexpectedly stopped, this may be due to resource limitations", ModelUnreachable),
+        ("model requires more system memory (12.1 GiB) than is available (3.0 GiB)", ModelError),
+        ("the request exceeds the available context size, try increasing it", TooLong),
+    ],
+)
+async def test_whether_another_try_may_go_well(stub: StubServer, reason: str, kind: type[ModelError]) -> None:
+    async with client(stub.url) as http:
+        model = OllamaModel(http, "big", {}, "30m")
+        for answer in ((500, {"error": reason}), [said("途中"), {"error": reason}]):
+            stub.routes["POST /api/chat"] = lambda request, answer=answer: answer  # type: ignore[misc]
+            with pytest.raises(ModelError) as caught:
+                [piece async for piece in model.stream([], max_tokens=10)]
+            assert type(caught.value) is kind
 
 
 async def test_load_uses_the_same_options_as_the_answers(stub: StubServer) -> None:

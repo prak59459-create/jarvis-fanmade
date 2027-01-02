@@ -11,6 +11,9 @@ from .look import CODE_FAMILIES, CYAN, DIM, LINE, RAISED
 
 # Links that the window follows itself
 SETUP = "jarvis:setup"
+HOME = "jarvis:home"
+PLUGS = "jarvis:plugs"
+COPIES = "jarvis:copies"
 SETTINGS = "jarvis:settings/"
 
 _LOOK_OF_CODE = f"background: {RAISED}; font-family: {', '.join(f"'{name}'" for name in CODE_FAMILIES)}"
@@ -23,7 +26,8 @@ _ITEM = re.compile(r"([-*+•・]|\d{1,3}[.)])\s+(.*)")
 _RULE = re.compile(r"[-*_]{3,}$")
 _CELLS = re.compile(r"\|(.+)\|$")
 _BETWEEN = re.compile(r"[\s|:-]+$")
-_PLACES = re.compile(r"「準備と点検」(?:（setup\.bat）)?|設定の「(\w+)」")
+_WINDOWS = {"「家電をつなぐ」": HOME, "「道具を足す」": PLUGS, "「控えと引っ越し」": COPIES}
+_PLACES = re.compile(rf"「準備と点検」(?:（setup\.bat）)?|{'|'.join(_WINDOWS)}|設定の「(\w+)」")
 
 
 def rich(text: str) -> str:
@@ -66,6 +70,8 @@ def advice(text: str, setup: str = f'<a href="{SETUP}">「準備と点検」</a>
     """A text by JARVIS itself. Where it names a part of the window, a click goes there."""
 
     def link(found: re.Match[str]) -> str:
+        if found[0] in _WINDOWS:
+            return f'<a href="{_WINDOWS[found[0]]}">{found[0]}</a>'
         return f'<a href="{SETTINGS}{found[1]}">設定の「{found[1]}」</a>' if found[1] else setup
 
     return "".join(

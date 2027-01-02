@@ -16,6 +16,7 @@ import pytest
 from jarvis.core.cloud import Provider
 
 if TYPE_CHECKING:
+    from a_window import Open
     from PySide6.QtWidgets import QApplication
 
 
@@ -26,6 +27,10 @@ class _Server(ThreadingHTTPServer):
         # A client that hangs up in the middle of an answer is part of the tests.
         if not isinstance(sys.exception(), ConnectionError):
             super().handle_error(request, client_address)
+
+
+# The line goes dead in the middle of an answer.
+CUT = object()
 
 
 class StubServer:
@@ -71,6 +76,9 @@ class StubServer:
                         if isinstance(line, int | float):
                             time.sleep(line)
                             continue
+                        if line is CUT:
+                            self.close_connection = True
+                            return
                         data = line if isinstance(line, bytes) else json.dumps(line).encode() + b"\n"
                         self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
                         self.wfile.flush()
@@ -120,11 +128,17 @@ class Cloud:
         self._stub = stub
 
     def answers(self, provider: Provider, *answers: Any) -> None:
-        """What a service answers to one question after the other; the last answer is given again and again."""
+        """What a service answers to one question after the other; the last answer is given again and again.
+
+        An answer can also be a function of the request.
+        """
         left = list(answers)
-        self._stub.routes[f"POST /{provider.id}/chat/completions"] = lambda request: (
-            left.pop(0) if len(left) > 1 else left[0]
-        )
+
+        def answer(request: Any) -> Any:
+            given = left.pop(0) if len(left) > 1 else left[0]
+            return given(request) if callable(given) else given
+
+        self._stub.routes[f"POST /{provider.id}/chat/completions"] = answer
         self.has_key(provider)
 
     def has_key(self, provider: Provider) -> None:
@@ -167,6 +181,18 @@ def screen() -> "QApplication":
     return app
 
 
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that Windows keeps, by the name of what they are for. At first there are none."""
+    from jarvis import keys
+
+    kept: dict[str, str] = {}
+    monkeypatch.setattr(keys, "save", lambda lock, key: kept.update({lock.id: key}))
+    monkeypatch.setattr(keys, "find", lambda lock: kept.get(lock.id))
+    monkeypatch.setattr(keys, "forget", lambda lock: bool(kept.pop(lock.id, None)))
+    return kept
+
+
 class Desk:
     """Somebody who sits in front of the screen."""
 
@@ -200,3 +226,50 @@ def desk(screen: "QApplication", monkeypatch: pytest.MonkeyPatch) -> Iterator[De
     yield desk
     desk.rest(0.01)
     assert not desk.errors, desk.errors
+
+
+@pytest.fixture
+def ollama(stub: StubServer, home: Path) -> StubServer:
+    """Ollama with two models that answer, and the settings for them."""
+    from a_window import chat
+
+    stub.routes |= {
+        "GET /api/version": lambda query: {"version": "0.40.26"},
+        "GET /api/ps": lambda query: {"models": []},
+        "GET /api/tags": lambda query: {"models": [{"name": n} for n in ("small", "big", "other")]},
+        "POST /api/chat": chat,
+        "POST /api/show": lambda request: {},
+    }
+    (home / "config.toml").write_text(
+        f'ollama_url = "{stub.url}"\n[quick]\nmodel = "small"\ntimeout = 10\n[expert]\nmodel = "big"\n'
+        '[voice]\nurl = "http://127.0.0.1:9"\n',
+        encoding="utf-8",
+    )
+    return stub
+
+
+@pytest.fixture
+def open_window(desk: Desk, home: Path, monkeypatch: pytest.MonkeyPatch) -> "Iterator[Open]":
+    """The window of JARVIS. Nothing is missing on this computer, unless a test says so."""
+    from jarvis import app, autostart, config, install, system
+    from jarvis.window import desktop
+    from jarvis.window.main import Window
+
+    windows: list[Window] = []
+    monkeypatch.setattr(app, "ON_WINDOWS", False)
+    monkeypatch.setattr(install, "missing", lambda config: False)
+    monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GeForce", "1", 8192, 0))
+    monkeypatch.setattr(autostart, "current", lambda: "")
+    monkeypatch.setattr(desktop, "make_icon", lambda: None)
+
+    def begin(**how: Any) -> Window:
+        window = Window(config.load(), voice=False)
+        windows.append(window)
+        window.show()
+        window.begin(**how)
+        return window
+
+    yield begin
+    for window in windows:
+        window.close()
+        desk.wait(lambda window=window: window._gone)  # type: ignore[misc]

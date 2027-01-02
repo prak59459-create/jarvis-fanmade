@@ -12,7 +12,7 @@ import pytest
 from test_moving import BIG, BIG_LIST, SMALL, SMALL_LIST, add, files
 
 from jarvis import install, moving
-from jarvis.config import Config, ExpertConfig, QuickConfig
+from jarvis.config import Config, ExpertConfig, MemoryConfig, QuickConfig
 from jarvis.downloads import VAD
 from jarvis.services import ENGINE
 from jarvis.tell import OnProgress
@@ -52,7 +52,10 @@ def another_drive(monkeypatch: pytest.MonkeyPatch) -> None:
 def a(home: Path) -> Config:
     """Everything is in this folder."""
     config = Config(
-        quick=QuickConfig(model=SMALL), expert=ExpertConfig(model=BIG), models_path=str(home / "a")
+        quick=QuickConfig(model=SMALL),
+        expert=ExpertConfig(model=BIG),
+        memory=MemoryConfig(model=SMALL),
+        models_path=str(home / "a"),
     )
     folders = config.folders
     folders.speech.mkdir(parents=True)

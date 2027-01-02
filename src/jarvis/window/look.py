@@ -56,6 +56,13 @@ QPushButton[kind="main"]:hover {{ background: #86defa; }}
 QPushButton[kind="main"]:disabled {{ background: {LINE}; color: {DIM}; border-color: {LINE}; }}
 QPushButton[kind="part"] {{ border-radius: 0; padding: 7px 4px; margin: 0; }}
 QPushButton[kind="part"]:checked {{ background: {CYAN}; color: #04121c; border-color: {CYAN}; font-weight: 600; }}
+QPushButton[kind="tab"] {{
+    background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: {DIM};
+    padding: 6px 12px;
+}}
+QPushButton[kind="tab"]:hover {{ color: {TEXT}; }}
+QPushButton[kind="tab"]:checked {{ color: {TEXT}; border-bottom-color: {CYAN}; }}
+QPushButton[kind="tab"]:focus {{ background: {PANEL}; }}
 QToolButton::menu-indicator {{ image: none; }}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {PANEL}; color: {TEXT}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px;
@@ -75,13 +82,32 @@ QFrame[kind="jarvis"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-
 QFrame[kind="opinion"] {{ background: transparent; border: 1px solid #1c2a45; border-radius: 12px; }}
 QFrame[kind="note"] {{ background: transparent; border: 1px dashed {LINE}; border-radius: 12px; }}
 QFrame[kind="problem"] {{ background: #2a2213; border: 1px solid #7a5a22; border-radius: 12px; }}
+QFrame[kind="rings"] {{ background: #33280f; border: 1px solid {AMBER}; border-radius: 10px; }}
+QFrame[kind="rings"] QLabel {{ font-size: 13pt; font-weight: 600; }}
 QFrame[kind="code"] {{ background: #060a12; border: 1px solid {LINE}; border-radius: 8px; }}
 QFrame[kind="panel"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-radius: 10px; }}
 QFrame[kind="line"] {{ background: #1c2a45; }}
+QFrame[kind="tile"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-radius: 10px; }}
+QFrame[kind="tile"][on="true"] {{ background: #12314a; border-color: #2b6f92; }}
+QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {CYAN}; border-radius: 2px; }}
+QSlider::sub-page:horizontal:disabled {{ background: {LINE}; }}
+QSlider::handle:horizontal {{ background: {TEXT}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }}
+QSlider::handle:horizontal:disabled {{ background: #5d6d88; }}
+QSlider::handle:horizontal:focus {{ background: {CYAN}; }}
+QTreeWidget {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px; outline: none; }}
+QTreeWidget::item {{ padding: 3px 0; }}
+QHeaderView::section {{ background: transparent; color: {DIM}; border: none; padding: 2px 3px; font-size: 9pt; }}
+QTreeWidget::item:selected {{ background: {RAISED}; color: {TEXT}; }}
+QTreeWidget::indicator {{ width: 14px; height: 14px; border: 1px solid #6b7fa3; border-radius: 4px; background: {PANEL}; }}
+QTreeWidget::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; image: url("{_MARKS}/check.svg"); }}
+QTreeWidget::indicator:indeterminate {{ background: {BLUE}; border-color: {CYAN}; }}
 QLabel[kind="ask"] {{ background: #12314a; border: 1px solid {CYAN}; border-radius: 8px; padding: 6px 12px; font-size: 12pt; }}
+QLabel[kind="latest"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-radius: 10px; padding: 7px 12px; }}
 QLabel[kind="name"] {{ color: {CYAN}; font-size: 9pt; font-weight: 600; }}
 QPushButton[kind="small"] {{ padding: 2px 10px; font-size: 9pt; }}
 QComboBox {{ min-width: 180px; }}
+QComboBox QLineEdit {{ border: none; padding: 0; background: transparent; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}
 QComboBox::down-arrow {{ image: url("{_MARKS}/down.svg"); width: 12px; height: 12px; }}
 QComboBox QAbstractItemView {{ background: {RAISED}; border: 1px solid {LINE}; selection-background-color: {LINE}; }}
@@ -123,6 +149,7 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QLabel[kind="title"] {{ font-size: 17pt; font-weight: 600; }}
 QLabel[kind="state"] {{ font-size: 15pt; font-weight: 600; }}
 QLabel[kind="dim"] {{ color: {DIM}; }}
+QLabel[kind="tiny"] {{ color: {DIM}; font-size: 8pt; }}
 """
 
 

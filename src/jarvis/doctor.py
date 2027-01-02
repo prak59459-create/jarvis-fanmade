@@ -2,12 +2,16 @@
 
 import asyncio
 import platform
+import sqlite3
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from . import autostart, downloads, services, system, team
+from . import autostart, downloads, firewall, guard, health, services, speed, store, system, team
 from . import config as settings
+from .backup import copies
 from .config import Config
 from .core import instant
 from .core.cloud import Provider, check_key, internet, models_of
@@ -19,6 +23,8 @@ from .voice.tts import VoiceError, Voicevox
 
 _SETUP = "「準備と点検」（setup.bat）で入れてください。"
 _SOUND = "Windows のサウンド設定を確認してください。なくても、文字だけで使えます。"
+# Who has to wait longer than this, in seconds, does not feel that somebody answers.
+_SLOW_REPLY, _SLOW_ANSWER = 2.5, 20.0
 _VC_RUNTIME = "https://aka.ms/vs/17/release/vc_redist.x64.exe を入れてください。"
 
 
@@ -32,7 +38,10 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             found = await check
             tell.show(found)
             findings += found
-    tell.show([_autostart()])
+    tell.show([_autostart(), *_ipad(config), stability(), endurance(), quickness()])
+    found = memory(config)
+    tell.show(found)
+    findings += found
     found = sound(config)
     tell.show(found)
     findings += found
@@ -120,6 +129,91 @@ def _autostart() -> Finding:
     return Finding(
         "自動起動", registered, detail, "オンにするなら、設定の「全般」で選んでください。", needed=False
     )
+
+
+def _ipad(config: Config) -> list[Finding]:
+    if not config.ipad.use:
+        return []
+    port = config.ipad.port
+    let_in = firewall.is_open(port)
+    detail = (
+        f"ポート {port} で待ちます" if let_in else f"ポート {port} をファイアウォールが止めるかもしれません"
+    )
+    advice = "つながらないなら、メニューの「iPad をつなぐ…」で許可してください。"
+    return [Finding("iPad の画面", let_in, detail, advice, needed=False)]
+
+
+def stability() -> Finding:
+    """How often JARVIS has crashed or hung in the last days."""
+    a_week_ago = datetime.now() - timedelta(days=7)
+    lately = [at for at in guard.falls(settings.home() / "data" / "logs" / "crash.log") if at > a_week_ago]
+    detail = "この 7 日間はありません"
+    if lately:
+        last = lately[-1]
+        detail = f"この 7 日間で {len(lately)} 回（最後は {last.month}月{last.day}日 {last:%H:%M}）"
+    advice = "data\\logs の crash.log と jarvis.log に手がかりがあります。"
+    return Finding("急な停止", not lately, detail, advice, needed=False)
+
+
+def endurance() -> Finding:
+    """For how long JARVIS has been able to run, and whether it needs more and more memory."""
+    what = "続けて動かしたとき"
+    run = health.longest_run()
+    if not run:
+        return Finding(what, True, "6 時間以上続けて動かすと分かります", needed=False)
+    detail = f"この 7 日間で最長 {run.hours:.0f} 時間。メモリは {run.before:,} → {run.after:,} MiB"
+    advice = (
+        "JARVIS を起動し直すと減ります。続くなら、data\\logs の health.csv で、いつ増えたかを見てください。"
+    )
+    return Finding(what, not run.grows, detail, advice, needed=False)
+
+
+def quickness() -> Finding:
+    """How long the user has had to wait for JARVIS in the last days."""
+    what = "返事の速さ"
+    usual = speed.usual()
+    if not usual:
+        return Finding(what, True, "何度か話しかけると分かります", needed=False)
+    how = "声で" if usual.by_voice else "文字で"
+    detail = f"最初の返事まで {usual.first:.1f} 秒"
+    if usual.answer is not None:
+        detail += f"、本格的な答えまで {usual.answer:.1f} 秒"
+    detail += f"（この 7 日間に{how}頼んだ {usual.count} 回の中央値）"
+    if usual.start is not None:
+        detail += f"、起動に {usual.start:.0f} 秒"
+    if usual.first > _SLOW_REPLY:
+        advice = "CPU を使うほかのプログラムを閉じてください。どこが遅いかは、jarvis.bat bench で分かります。"
+        return Finding(what, False, detail, advice, needed=False)
+    advice = (
+        "「答える AI」でクラウドの AI を選ぶか、jarvis.bat compare --download で、"
+        "このパソコンに合うモデルを選んでください。"
+    )
+    return Finding(what, (usual.answer or 0.0) <= _SLOW_ANSWER, detail, advice, needed=False)
+
+
+def memory(config: Config) -> list[Finding]:
+    """Whether what JARVIS keeps in mind can be read, and whether there are copies of it."""
+    file = settings.home() / "data" / "jarvis.db"
+    if not file.exists():
+        # JARVIS has never run.
+        return []
+    try:
+        with closing(sqlite3.connect(file)) as there:
+            store.check(there)
+        findings = [Finding("記憶のファイル", True, f"異常なし（{copies.how_big(file.stat().st_size)}）")]
+    except (sqlite3.Error, store.Broken) as error:
+        damaged = isinstance(error, store.Broken) or store.is_damage(error)
+        detail = "傷んでいます" if damaged else f"開けません: {error}"
+        findings = [Finding("記憶のファイル", False, detail, "JARVIS を起動し直すと、控えから戻します。")]
+    last = copies.latest()
+    detail = f"{len(copies.there_are())} 個、最後は {last.month}月{last.day}日" if last else "まだありません"
+    findings.append(Finding("控え", last is not None, detail, "「控えと引っ越し」で作れます。", needed=False))
+    if config.backup.also:
+        there_is = Path(config.backup.also).is_dir()
+        detail = config.backup.also if there_is else f"{config.backup.also} が見つかりません"
+        advice = "ドライブがつながっているか、確かめてください。"
+        findings.append(Finding("控えのほかの場所", there_is, detail, advice, needed=False))
+    return findings
 
 
 def sound(config: Config) -> list[Finding]:

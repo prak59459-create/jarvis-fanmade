@@ -2,8 +2,11 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import replace
 from functools import partial
+from typing import IO
 
 from PySide6.QtCore import QByteArray, QCoreApplication, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
@@ -16,9 +19,11 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -29,32 +34,45 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import autostart, install, system
+from .. import autostart, commands, install, system
 from .. import config as settings
 from ..app import App
+from ..backup import copies
+from ..backup.copies import Copy
 from ..config import Config, ConfigError
-from ..console import COMMANDS
 from ..core.cloud import PROVIDERS
 from ..core.events import (
+    Errands,
     Event,
     EventBus,
     Experts,
+    IpadsConnected,
     MicrophoneTurned,
     Preferred,
     Problem,
+    Rings,
     StateChanged,
     Talking,
+    WaitsForYes,
 )
 from ..core.expert import HERE
 from ..doctor import doctor
+from ..guard import Fall, Guard
 from ..hearing import try_out
 from ..voice.listener import Mode
 from . import desktop, markup
-from .chat import Conversation, Entry
+from .chat import Entry
+from .connect import Connecting
+from .copies import Copying
+from .ipad import Pairing
 from .options import Settings
+from .plugs import Plugging
 from .prepare import Preparation
+from .pulse import Pulse
 from .report import Telling
+from .ringing import Ringing
 from .side import Side
+from .views import Views
 from .worker import Job, Worker
 
 log = logging.getLogger(__name__)
@@ -64,12 +82,16 @@ _AGAIN = "jarvis:again"
 _STOPPED = "中止しました。"
 # JARVIS gives the memory back at the end, which takes a few seconds.
 _PATIENCE = 20_000
+# If JARVIS stops by mistake, it begins again after so many seconds. If it does so once more within ten minutes after
+# the last time, the user has to see to it.
+_BEGINS_AGAIN = (5, 30, 120)
+_GOES_WELL = 600.0
 
 
 class Link:
     """The window as JARVIS sees it, over in its own thread. See `jarvis.app.Screen`."""
 
-    help = f"ボタンのほかに、次のように入力しても動かせます。\n{COMMANDS}"
+    help = f"ボタンのほかに、次のように入力しても動かせます。\n{commands.listed()}"
     interactive = True
 
     def __init__(
@@ -100,7 +122,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("JARVIS")
         self.resize(1000, 680)
-        self.setMinimumSize(720, 520)
+        self.setMinimumSize(760, 560)
         self._config = config
         self._with_voice = voice
         self._standby = standby
@@ -111,13 +133,26 @@ class Window(QMainWindow):
         self._app: App | None = None
         self._link: Link | None = None
         self._dialog: Settings | None = None
+        self._pairing: Pairing | None = None
+        self._connecting: Connecting | None = None
+        self._plugging: Plugging | None = None
+        self._copying: Copying | None = None
+        self._ipads = 0
         self._experts = Experts(config.expert.model, ())
         self._first = config.cloud.first
         self._chosen = ""
         self._gone = False
+        # Whether JARVIS only waits to be called
+        self._waits = False
+        # When it has stopped by mistake, and what starts it again after that
+        self._stops: list[float] = []
+        self._again = QTimer(self, singleShot=True)
+        self._again.timeout.connect(self._begin_again)
 
         self._side = Side()
-        self._chat = Conversation()
+        self._views = Views(self._worker, self._menu())
+        self._chat = self._views.chat
+        self._ringing = Ringing()
         self._entry = Entry()
         self._page = Preparation()
         self._pages = QStackedWidget()
@@ -130,7 +165,11 @@ class Window(QMainWindow):
         self._side.turned.connect(lambda mode: self._to_app(lambda app: app.turn_microphone(mode)))
         self._side.wants_levels.connect(self._measure)
         self._entry.sent.connect(self._send)
-        for place in (self._chat, self._page.report):
+        self._ringing.stopped.connect(lambda: self._to_app(lambda app: app.quiet()))
+        self._ringing.put_off.connect(lambda seconds: self._to_app(lambda app: app.put_off(seconds)))
+        self._views.wants_home.connect(self.open_home)
+        self._views.wants_settings.connect(self.open_settings)
+        for place in (self._views, self._page.report):
             place.followed.connect(self._follow)
         self._page.wanted.connect(self._want)
         self._page.stopped.connect(self._stop_work)
@@ -174,6 +213,7 @@ class Window(QMainWindow):
         self._who.setEnabled(False)
         self._first = self._config.cloud.first
         self._app = App(self._config, voice=self._with_voice, standby=self._standby, screen=screen)
+        self._views.begin(self._app)
         # Only the first time: whoever comes from the settings is here to talk.
         self._standby = False
         self._job = Job(self._worker, self._app.run(), self._jarvis_ended)
@@ -187,9 +227,11 @@ class Window(QMainWindow):
             case Talking(now=now):
                 self._side.talk(now)
             case MicrophoneTurned(mode=mode):
+                self._waits = mode == Mode.STANDBY
                 self._side.turn(Mode(mode) if mode else None)
                 self._side.is_ready()
                 self._who.setEnabled(True)
+                self._views.is_ready()
             case Experts():
                 self._experts = event
                 self._show_who_answers()
@@ -198,10 +240,24 @@ class Window(QMainWindow):
                 self._show_who_answers()
                 if who == self._chosen:
                     self._remember_choice(who)
+            case IpadsConnected(count=count):
+                self._show_ipads(count)
+            case WaitsForYes(now=now):
+                self._yes_or_no.setVisible(now)
+            case Errands(now=errands):
+                self._side.work_on(errands)
+            case Rings():
+                self._ring(event)
             case _:
                 if isinstance(event, Problem):
                     self._side.tell("")
-                self._chat.show_event(event)
+                self._views.show_event(event)
+
+    def _ring(self, call: Rings) -> None:
+        self._ringing.show_call(call)
+        if call.tone:
+            # It shows in the task bar, without taking the keyboard from whatever the user is doing.
+            QApplication.alert(self)
 
     def _note(self, text: str, passing: bool) -> None:
         self._side.tell(text if passing else "")
@@ -212,20 +268,42 @@ class Window(QMainWindow):
         self._app = self._link = None
         self._side.rest("")
         self._who.setEnabled(False)
+        self._yes_or_no.hide()
+        self._ring(Rings())
+        self._views.end()
+        self._show_ipads(0)
         if not self._go_on():
             if not job.error:
                 # The user has typed /quit.
                 self.close()
                 return
             self._side.rest("", trouble=True)
-            self._chat.show_event(
-                Problem(f"JARVIS が止まりました: {job.error}\n詳しくは data/logs/jarvis.log にあります。")
-            )
-            self._chat.note_html(f'<a href="{_AGAIN}">もう一度起動する</a>')
+            self._stopped_by_mistake(job.error)
+
+    def _stopped_by_mistake(self, error: Exception) -> None:
+        now = time.monotonic()
+        self._stops = [*(at for at in self._stops if now - at < _GOES_WELL), now]
+        what = "JARVIS が止まりました"
+        if len(self._stops) <= len(_BEGINS_AGAIN):
+            seconds = _BEGINS_AGAIN[len(self._stops) - 1]
+            what = f"JARVIS が止まったので、{seconds} 秒後に起動し直します"
+            self._again.start(seconds * 1000)
+        self._chat.show_event(Problem(f"{what}: {error}\n詳しくは data/logs/jarvis.log にあります。"))
+        self._chat.note_html(f'<a href="{_AGAIN}">今すぐ起動する</a>')
+
+    def _begin_again(self) -> None:
+        if not self._job and not self._gone and self._pages.currentIndex() == 0:
+            # Nobody has called it.
+            self._standby = self._waits
+            self.start_jarvis()
 
     def _send(self, text: str) -> None:
         self._chat.go_to_end()
         self._type(text)
+
+    def _answer(self, text: str) -> None:
+        self._yes_or_no.hide()
+        self._send(text)
 
     def _type(self, line: str) -> None:
         if self._link:
@@ -381,10 +459,96 @@ class Window(QMainWindow):
             self._config = settings.load()
         if self._config == before and not dialog.keys_changed:
             return
+        now = self._config
+        if self._side.ready and _goes_on(before, now) and not dialog.keys_changed:
+            self._to_app(lambda app: app.change(now))
+            return
         if self._config.expert.model != before.expert.model and not dialog.has(self._config.expert.model):
             self._prepare("選んだ AI モデルを入れるには、「準備を始める」を押してください。")
         elif self._app:
             self._after(self.start_jarvis)
+
+    def open_pairing(self) -> None:
+        self._pairing = pairing = Pairing(self._config, partial(Job, self._worker), self)
+        pairing.changed.connect(self._ipad_changed)
+        pairing.finished.connect(self._pairing_closed)
+        pairing.show_ipads(self._ipads)
+        pairing.setModal(True)
+        pairing.show()
+
+    def open_home(self) -> None:
+        self._connecting = dialog = Connecting(self._config, self._worker, self)
+        dialog.changed.connect(self._home_changed)
+        dialog.chosen.connect(lambda: self._to_app(lambda app: app.look_at_home_again()))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
+    def open_plugs(self) -> None:
+        self._plugging = dialog = Plugging(
+            self._worker, lambda: self._app.plugged if self._app else None, self
+        )
+        dialog.changed.connect(lambda name: self._to_app(lambda app: app.plug_in(name)))
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
+    def open_copies(self) -> None:
+        self._copying = dialog = Copying(self._config, self._worker, self)
+        dialog.changed.connect(self._copies_changed)
+        dialog.wanted.connect(self._go_back_to)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
+    def _copies_changed(self, config: Config) -> None:
+        self._config = config
+        self._to_app(lambda app: app.change(config))
+
+    def _go_back_to(self, copy: Copy, memory: bool, setup: bool) -> None:
+        """Ends JARVIS, makes everything as it was in the copy, and starts it again."""
+        if self._copying:
+            self._copying.reject()
+        if self._job and not self._app:
+            self._chat.note("今していることが終わってから、もう一度選んでください。")
+            return
+
+        def over(job: Job) -> None:
+            self._job = None
+            if job.error:
+                self._chat.show_event(Problem(f"控えに戻せません。{job.error}"))
+            else:
+                self._config = settings.load()
+                self._chat.note(f"{copy.called} の控えに戻しました。")
+            if not self._go_on():
+                self.begin()
+
+        def work() -> None:
+            self._side.tell("控えに戻しています…")
+            going_back = partial(copies.take_back, copy, memory=memory, setup=setup)
+            self._job = Job(self._worker, asyncio.to_thread(going_back), over)
+
+        self._after(work)
+
+    def _home_changed(self, config: Config) -> None:
+        self._config = config
+        self._to_app(lambda app: app.connect_home(config.home))
+
+    def _pairing_closed(self) -> None:
+        if self._pairing:
+            self._pairing.deleteLater()
+            self._pairing = None
+
+    def _ipad_changed(self, config: Config) -> None:
+        """There is no need to start JARVIS again for that."""
+        self._config = config
+        self._to_app(lambda app: app.let_ipad_in(config.ipad))
+
+    def _show_ipads(self, count: int) -> None:
+        self._ipads = count
+        self._there.setVisible(count > 0)
+        if self._pairing:
+            self._pairing.show_ipads(count)
 
     def _go_elsewhere(self, where: str) -> None:
         if self._job and not self._app:
@@ -401,6 +565,12 @@ class Window(QMainWindow):
             self.start_jarvis()
         elif link == markup.SETUP:
             self._prepare()
+        elif link == markup.HOME:
+            self.open_home()
+        elif link == markup.PLUGS:
+            self.open_plugs()
+        elif link == markup.COPIES:
+            self.open_copies()
         elif link.startswith(markup.SETTINGS):
             self.open_settings(link.removeprefix(markup.SETTINGS))
         elif link.startswith(("https://", "http://")):
@@ -441,16 +611,16 @@ class Window(QMainWindow):
 
     # The page with the conversation
 
-    def _conversation_page(self) -> QWidget:
-        self._who = QToolButton()
-        self._who.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._who.setToolTip("最初に答える AI を選びます")
-        self._show_who_answers()
+    def _menu(self) -> QToolButton:
         more = QToolButton()
         more.setText("メニュー  ▾")
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(more)
         menu.addAction("設定…", self.open_settings)
+        menu.addAction("iPad をつなぐ…", self.open_pairing)
+        menu.addAction("家電をつなぐ…", self.open_home)
+        menu.addAction("道具を足す…", self.open_plugs)
+        menu.addAction("控えと引っ越し…", self.open_copies)
         menu.addAction("準備と点検…", self._prepare)
         menu.addAction("聞こえ方を確かめる…", lambda: self._go_elsewhere("hear"))
         menu.addSeparator()
@@ -459,10 +629,31 @@ class Window(QMainWindow):
         menu.addSeparator()
         menu.addAction("終了", self.close)
         more.setMenu(menu)
-        head = QHBoxLayout()
-        head.addStretch()
-        head.addWidget(self._who)
-        head.addWidget(more)
+        return more
+
+    def _conversation_page(self) -> QWidget:
+        self._who = QToolButton()
+        self._who.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._who.setToolTip("最初に答える AI を選びます")
+        self._show_who_answers()
+        self._there = QLabel("● iPad とつながっています")
+        self._there.setProperty("kind", "dim")
+        self._there.hide()
+        for part in (self._there, self._who):
+            self._side.put(part)
+
+        # There as long as JARVIS waits for it. It can also be said or typed.
+        self._yes_or_no = QWidget()
+        answers = QHBoxLayout(self._yes_or_no)
+        answers.setContentsMargins(0, 0, 0, 0)
+        for text, kind in (("はい", "main"), ("いいえ", "")):
+            answer = QPushButton(text)
+            answer.setProperty("kind", kind)
+            answer.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            answer.clicked.connect(partial(self._answer, text))
+            answers.addWidget(answer)
+        answers.addStretch()
+        self._yes_or_no.hide()
 
         send = QPushButton("送信")
         send.setProperty("kind", "main")
@@ -474,8 +665,9 @@ class Window(QMainWindow):
         right = QVBoxLayout()
         right.setContentsMargins(12, 12, 14, 14)
         right.setSpacing(10)
-        right.addLayout(head)
-        right.addWidget(self._chat, 1)
+        right.addWidget(self._ringing)
+        right.addWidget(self._views, 1)
+        right.addWidget(self._yes_or_no)
         right.addLayout(entry)
         line = QFrame()
         line.setFixedWidth(1)
@@ -507,6 +699,18 @@ class Window(QMainWindow):
         if what == "setup" and self._pages.currentIndex() == 0:
             self._prepare()
 
+    def tell_fall(self, fall: Fall) -> None:
+        """This JARVIS is here because the one before it has crashed."""
+        self._chat.show_event(Problem(fall.told))
+
+    def feel_pulse(self, guard: Guard, crashes: IO[str]) -> Pulse:
+        """With this it shows if JARVIS hangs, and somebody brings it back."""
+        return Pulse(
+            *(self._worker, guard, crashes),
+            guarded=lambda: self._config.comes_back,
+            seen=lambda: self.isVisible() and not self.isMinimized(),
+        )
+
     def tell_failure(self, error: BaseException) -> None:
         self._chat.show_event(
             Problem(f"画面で問題が起きました: {error}\n詳しくは data/logs/jarvis.log にあります。")
@@ -531,3 +735,14 @@ class Window(QMainWindow):
             self._gone = True
             self._worker.close()
             QCoreApplication.exit(0)
+
+
+def _goes_on(before: Config, now: Config) -> bool:
+    """Whether JARVIS can take over what was changed without starting again."""
+    memory = replace(now.memory, model=before.memory.model)
+    same = replace(
+        *(before,),
+        **{name: getattr(now, name) for name in ("comes_back", "allow", "pc", "later", "suggest", "backup")},
+        memory=memory,
+    )
+    return same == now

@@ -12,11 +12,15 @@ on:
       - uv.lock
       - e2e/**
       - src/jarvis/downloads.py
+      - src/jarvis/guard.py
       - src/jarvis/install.py
       - src/jarvis/moving.py
+      - src/jarvis/server.py
       - src/jarvis/services.py
       - src/jarvis/winjob.py
       - src/jarvis/voice/**
+      - src/jarvis/window/pulse.py
+      - src/jarvis/window/start.py
       - .github/workflows/jarvis-setup.yml
   workflow_dispatch:
 
@@ -58,6 +62,8 @@ jobs:
         run: |
           call jarvis.bat
           .venv\Scripts\python e2e\start.py talk
+      - name: It comes back after a crash, and if it hangs
+        run: .venv\Scripts\python e2e\fall.py
       - name: So it does after the setup
         run: |
           call setup.bat
@@ -69,6 +75,8 @@ jobs:
         run: |
           pipx run uv sync --locked
           pipx run uv run pytest e2e -s -rs --log-level=INFO
+      - name: It runs for a while, and takes up no more
+        run: pipx run uv run python e2e/long_run.py 8
       - uses: actions/upload-artifact@v4
         if: always()
         with:

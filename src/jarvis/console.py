@@ -2,13 +2,15 @@
 
 import asyncio
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 
 from prompt_toolkit import PromptSession, print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.patch_stdout import patch_stdout
 
+from . import commands
 from .core.events import (
+    Aside,
     Asking,
     Event,
     EventBus,
@@ -16,6 +18,7 @@ from .core.events import (
     LookedUp,
     MicrophoneTurned,
     Opinion,
+    PartLookedUp,
     Problem,
     State,
     StateChanged,
@@ -35,18 +38,10 @@ _MICROPHONE = {
     "open": "マイク: オン",
 }
 
-# What App understands, wherever it is typed
-COMMANDS = """\
-/mute                    マイクを完全に切る・入れる
-/stop                    話も作業も止める（「ストップ」でも同じ）
-/model                   答える AI を見る・切り替える（例: /model gemini、/model local）
-/usage                   クラウドの AI を使った回数を見る
-/quit                    終了"""
-
 HELP = f"""\
 文字を入力して Enter      JARVIS に話しかける
 何も入力せずに Enter      話している途中なら黙る。そうでなければ会話を始める・終える
-{COMMANDS}（Ctrl+C でも同じ）"""
+{commands.listed()}（Ctrl+C でも同じ）"""
 
 
 class Console:
@@ -89,15 +84,19 @@ class Console:
             case JarvisSaid(text=text, first=first, by=by):
                 name = f"JARVIS（{by}）  " if by else "JARVIS  "
                 self._print((_JARVIS, name if first else "        "), ("", text))
-            case Asking(who=who, search=search):
-                self._print(
-                    (_NOTE, f"        … {who} {'で調べています' if search else 'に質問を送りました'}")
-                )
-            case Opinion(who=who, text=text):
-                self._print((_NOTE, f"        [{who}] {text}"))
+            case Asking():
+                self._print((_NOTE, f"        {event.shown}"))
+            case Opinion(text=text):
+                self._print((_NOTE, f"        [{event.title}] {text}"))
+            case PartLookedUp(question=question, pages=pages):
+                self._print((_NOTE, f"        [{question}]"))
+                for line in event.shown.splitlines():
+                    self._print((_NOTE, f"        {line}"))
+                self._show_pages(pages)
             case LookedUp(pages=pages):
-                for title, url in pages[:_MOST_PAGES]:
-                    self._print((_NOTE, f"        出典: {title}  {url}"))
+                self._show_pages(pages)
+            case Aside(text=text):
+                self._print((_NOTE, f"        {text}"))
             case Problem(text=text):
                 self._print((_PROBLEM, f"[!] {text}"))
             case MicrophoneTurned(mode=mode):
@@ -110,6 +109,10 @@ class Console:
 
     def _toolbar(self) -> str:
         return f" {self._state}   Enter: 黙る・会話の開始と終了   /help   /quit"
+
+    def _show_pages(self, pages: Sequence[tuple[str, str]]) -> None:
+        for title, url in pages[:_MOST_PAGES]:
+            self._print((_NOTE, f"        出典: {title}  {url}"))
 
     def _print(self, *parts: tuple[str, str]) -> None:
         if self._terminal:

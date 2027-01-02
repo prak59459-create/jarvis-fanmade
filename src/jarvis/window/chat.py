@@ -2,6 +2,7 @@
 
 import html
 import math
+from collections.abc import Sequence
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -24,7 +25,19 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..core.events import Asking, Event, JarvisSaid, LookedUp, Opinion, Problem, Source, UserSaid
+from ..core.events import (
+    Aside,
+    Asking,
+    Event,
+    JarvisSaid,
+    LookedUp,
+    Opinion,
+    PartLookedUp,
+    Problem,
+    Source,
+    UserSaid,
+)
+from ..core.text import gap
 from . import markup
 from .column import Column
 from .look import CODE_FAMILIES
@@ -156,10 +169,7 @@ class Bubble(QFrame):
             return
         if not isinstance(last, Words):
             self._written = ""
-        # Japanese needs no space between two sentences.
-        latin = self._written[-1:].isascii() and text[:1].isascii()
-        between = "\n" if new_line else " " if latin else ""
-        self._written += (between if self._written else "") + text
+        self._written += gap(self._written, text, new_line=new_line) + text
         words = last if isinstance(last, Words) else self._add(Words())
         words.setHtml(markup.rich(self._written))
         words.fit(self._inner_width)
@@ -170,6 +180,12 @@ class Bubble(QFrame):
         words.setHtml(text)
         words.fit(self._inner_width)
         self._column.activate()
+
+    def show_pages(self, pages: Sequence[tuple[str, str]]) -> None:
+        """Where it is from, each as title and address."""
+        if pages:
+            links = "　".join(markup.link(url, title or url) for title, url in pages[:_MOST_PAGES])
+            self.show_html(markup.small(f"出典: {links}"))
 
     def fit(self, widest: int) -> None:
         self._widest = widest
@@ -219,14 +235,18 @@ class Conversation(Column):
                     bubble = self._add(Bubble("jarvis", f"JARVIS（{by}）" if by else "JARVIS"))
                     self._replies[turn, source, by] = self._answers[turn] = bubble
                 bubble.say(event.text, code=event.code, new_line=event.new_line)
-            case Asking(who=who, search=search):
-                self._aside(f"{who} {'で調べています…' if search else 'に質問を送りました'}")
-            case Opinion(who=who, text=text):
-                self._add(Bubble("opinion", f"{who} の答え")).say(text)
+            case Asking():
+                self._aside(event.shown)
+            case Opinion(text=text):
+                self._add(Bubble("opinion", event.title)).say(text)
+            case PartLookedUp(question=question, pages=pages):
+                bubble = self._add(Bubble("opinion", question))
+                bubble.say(event.shown)
+                bubble.show_pages(pages)
             case LookedUp(turn=turn, pages=pages):
-                links = "　".join(markup.link(url, title or url) for title, url in pages[:_MOST_PAGES])
-                bubble = self._answers.get(turn) or self._add(Bubble("aside"))
-                bubble.show_html(markup.small(f"出典: {links}"))
+                (self._answers.get(turn) or self._add(Bubble("aside"))).show_pages(pages)
+            case Aside(text=text):
+                self._aside(text)
             case Problem(text=text):
                 self._add(Bubble("problem")).show_html(markup.advice(text))
             case _:

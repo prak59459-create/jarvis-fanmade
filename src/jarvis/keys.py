@@ -1,37 +1,60 @@
-"""The API keys for the AI services: in the environment, or where Windows keeps passwords.
+"""The keys that JARVIS needs: in the environment, or where Windows keeps passwords.
 
-A key is never written to config.toml, a log or the screen.
+A key is never written to config.toml or a log. That of an AI service is never shown either.
 """
 
 import ctypes
 import os
 import sys
-
-from .core.cloud import Provider
+from dataclasses import dataclass
+from typing import Protocol
 
 
 class KeyStoreError(Exception):
     """The key can't be kept; the message says why, for the user."""
 
 
-def find(provider: Provider) -> str | None:
-    """The key for a service. One in the environment comes before the one that Windows keeps."""
-    key = os.environ.get(provider.key_variable, "").strip()
-    return key or _read(_entry(provider))
+class Locked(Protocol):
+    """Something that takes a key, such as an AI service."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def key_variable(self) -> str: ...
 
 
-def save(provider: Provider, key: str) -> None:
-    _write(_entry(provider), key)
+@dataclass(frozen=True)
+class Lock:
+    """Anything else that takes a key."""
+
+    id: str
+    key_variable: str
 
 
-def forget(provider: Provider) -> bool:
+# Where in the environment a key was looked for. No command that JARVIS runs for the user gets to see these.
+VARIABLES: set[str] = set()
+
+
+def find(place: Locked) -> str | None:
+    """The key for it. One in the environment comes before the one that Windows keeps."""
+    VARIABLES.add(place.key_variable)
+    key = os.environ.get(place.key_variable, "").strip()
+    return key or _read(_entry(place))
+
+
+def save(place: Locked, key: str) -> None:
+    _write(_entry(place), key)
+
+
+def forget(place: Locked) -> bool:
     """Deletes the key that Windows keeps; False if there is none."""
-    return _delete(_entry(provider))
+    return _delete(_entry(place))
 
 
-def _entry(provider: Provider) -> str:
+def _entry(place: Locked) -> str:
     # As listed in the Windows Credential Manager.
-    return f"JARVIS/{provider.id}"
+    return f"JARVIS/{place.id}"
 
 
 if sys.platform == "win32":
@@ -110,7 +133,7 @@ else:
         return None
 
     def _write(entry: str, key: str) -> None:
-        raise KeyStoreError("APIキーを保存できるのは Windows だけです。")
+        raise KeyStoreError("キーを保存できるのは Windows だけです。")
 
     def _delete(entry: str) -> bool:
         return False

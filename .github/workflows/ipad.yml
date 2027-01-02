@@ -1,0 +1,101 @@
+# The app for the iPad: used on a simulated one that talks to the real JARVIS CORE, and put together as an IPA.
+name: iPad
+
+on:
+  push:
+    paths:
+      - ipad/**
+      - src/jarvis/ipad/**
+      - src/jarvis/app.py
+      - e2e/for_the_ipad.py
+      - .github/workflows/ipad.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: ipad
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift format lint --strict --recursive .
+      # It is signed when it is put on an iPad, with the Apple ID of whoever does that.
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build -project JARVIS.xcodeproj -scheme JARVIS -configuration Release \
+            -destination generic/platform=iOS -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES | xcbeautify --renderer github-actions
+      - name: Pack
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/JARVIS.app Payload/
+          plutil -p Payload/JARVIS.app/Info.plist
+          zip -qry JARVIS.ipa Payload
+          ls -l JARVIS.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-iPad
+          path: ipad/JARVIS.ipa
+
+  test:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      IPAD: iPad (A16)
+    steps:
+      - uses: actions/checkout@v4
+      - name: The iPad
+        run: |
+          sudo systemsetup -settimezone Asia/Tokyo 2>/dev/null || true
+          xcrun simctl boot "$IPAD"
+      - name: JARVIS
+        working-directory: .
+        run: |
+          pipx install uv
+          uv sync --locked
+          nohup uv run python e2e/for_the_ipad.py > jarvis.log 2>&1 &
+      # The simulated iPad takes a while to start. It is not needed yet.
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project JARVIS.xcodeproj -scheme JARVIS -derivedDataPath build \
+            -destination "generic/platform=iOS Simulator" ARCHS=arm64 SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
+            | xcbeautify --renderer github-actions
+      - name: What the user would allow
+        run: |
+          xcrun simctl bootstatus "$IPAD"
+          xcrun simctl install "$IPAD" build/Build/Products/Debug-iphonesimulator/JARVIS.app
+          xcrun simctl privacy "$IPAD" grant microphone jarvis.fanmade.ipad
+          xcrun simctl privacy "$IPAD" grant calendar jarvis.fanmade.ipad
+          xcrun simctl status_bar "$IPAD" override --batteryState charged --batteryLevel 100 --wifiBars 3
+          cat ../jarvis.log
+      - name: Test
+        env:
+          TEST_RUNNER_KEEP_APPOINTMENTS: 1
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project JARVIS.xcodeproj -scheme JARVIS -derivedDataPath build \
+            -destination "platform=iOS Simulator,name=$IPAD" -parallel-testing-enabled NO \
+            -resultBundlePath result.xcresult | xcbeautify --renderer github-actions
+      - name: Pictures
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path result.xcresult --output-path attachments
+          python3 ../tools/name_pictures.py attachments pictures
+          cat ../jarvis.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-iPad
+          path: ipad/pictures

@@ -40,13 +40,25 @@ NOTHING_TO_REPEAT = "まだ何もお話ししていません。"
 QUEUED = "今の作業が終わりしだい、取りかかります。"
 SEARCH_QUEUED = "少し待ってから、お調べします。"
 STILL_WORKING = "もう少しかかります。"
+# The model has ended in the middle of its work.
+STARTS_AGAIN = "考えるためのモデルを、起動し直しています。少しお待ちください。"
+ANSWERS_ANEW = "途中で切れてしまったので、もう一度はじめから答えます。"
 CODE_ON_SCREEN = "画面に表示しました。"
 CUT_SHORT = "長いので、ここで切りました。「続きを書いて」と言えば、続けます。"
 # Only shown, not said.
 NO_OPINION = "（答えがありませんでした）"
+NOT_PUT_TOGETHER = "調べましたが、一つにまとめられませんでした。分かったことは、画面に表示しました。"
 SHARED_OUT = "はい、それぞれ進めます。"
 ASKING_EVERYBODY = "はい、みんなに聞いてみます。"
+TALKING_IT_OVER = "はい、みんなで話し合ってみます。"
 NOT_SENT = "わかりました。外には送りません。"
+LEFT_ALONE = "わかりました。やめておきます。"
+NO_ANSWER = "お返事がありませんでした。"
+ITS_TIME = "予約の時間です。"
+# What stands for the user in the conversation when JARVIS speaks by itself. It is not shown.
+UNASKED = "（気づいたことがあれば、教えて。）"
+NOT_ALLOWED = "それは、しない設定になっています。"
+DEED_FAILED = "すみません。うまくいきませんでした。"
 SEARCH_FAILED = "すみません。今は Web で調べられませんでした。"
 NOBODY_ANSWERED = "すみません。クラウドの AI から、答えをもらえませんでした。"
 NOBODY_OUTSIDE = "すみません。クラウドの AI は、今は使えません。"
@@ -97,6 +109,16 @@ def not_there(who: str) -> str:
     return _NOT_THERE.format(who)
 
 
+def got_so_far(done: Iterable[str]) -> str:
+    """What was done of something before it broke off"""
+    return f"{''.join(dict.fromkeys(done))}そのあとは、途中で止まってしまいました。"
+
+
+def not_done(what: str, why: str = "") -> str:
+    """Something that was to be done at this time, or when something has happened"""
+    return f"予約の「{what}」ができませんでした。{why}"
+
+
 def switched(wish: str) -> str:
     """The answer to a standing wish; `wish` is one of those above or the spoken name of a service."""
     return _SWITCHED.get(wish) or _FROM_NOW_ON.format(wish)
@@ -119,6 +141,12 @@ def yes_or_no(heard: str) -> bool | None:
     if _NO.fullmatch(text):
         return False
     return True if _YES.fullmatch(text) else None
+
+
+def is_murmur(heard: str) -> bool:
+    """Whether it may have been no word at all."""
+    text = _EDGE.sub("", tidy(heard))
+    return bool(_MURMUR.fullmatch(text)) if text else not name.is_called(heard)
 
 
 # Whole utterances only: 「止めて」 stops JARVIS, 「音楽を止めて」 is a request.
@@ -149,6 +177,8 @@ _COMMANDS: list[tuple[Action, str, str]] = [
 # Said in passing. 「はい」 may also be the answer to a question that the expert has asked, and a cough or
 # a click is easily heard as 「うん」 or 「あっ」, so what to make of these depends on the conversation.
 _BARE_NOD = r"(うん)+|ええ|はい|ああ|あっ|おお|おっ|へえ|へー|ほう|ふーん|ふうん"
+# What a cough or a click is easily taken for
+_MURMUR = re.compile(r"(うん)+|ええ|ああ|あっ?|おお|おっ?|へえ|へー|ほう|ふーん|ふうん|ん+")
 _NOD = (
     rf"({_BARE_NOD})?[、,\s]*(わかった|分かった|了解|りょうかい|オーケー|オッケー|ok|わかりました|分かりました)(よ|です)?"
     rf"|({_BARE_NOD})?[、,\s]*(そうなんだ|そうなの|そっか|そうか|そうだね|そうですね|なるほど)(ね|な|です|ですね)?"
@@ -247,13 +277,14 @@ class Work(StrEnum):
     ADVISE = "advise"
     EXPLAIN = "explain"
     SEARCH = "search"
+    RESEARCH = "research"
     OTHER = "other"
 
 
-# Calendars and devices come in later phases. Until then nothing here may claim to look at them or to switch
-# something on, so such requests get the neutral wording. So does what would take a search: who really looks
-# something up says so in words of its own (Work.SEARCH).
-_NOT_YET = re.compile(
+# Whether anything will be looked up or done is not known yet when these words are said, and nothing here may claim
+# it. So requests about such things get the neutral wording. Who really looks something up says so in words of its
+# own (Work.SEARCH).
+_UNCERTAIN = re.compile(
     r"予定|スケジュール|天気|気温|ニュース|検索|調べ|電気|照明|ライト|エアコン|暖房|冷房|カーテン|テレビ|音楽|動画"
     r"|アプリ|ファイル|フォルダ|ブラウザ|パソコン|部屋の|玄関|(つけ|付け|消し|開い|閉め|起動し|再生し|送っ)て"
 )
@@ -334,7 +365,7 @@ def work_for(text: str) -> Work | None:
         return Work.CHAT if asks or _ASKS.search(text) or len(text) > _LONG else None
     if work is None and not asks and _OPEN_END.search(text):
         return Work.NOD
-    return Work.OTHER if work is None or _NOT_YET.search(text) else work
+    return Work.OTHER if work is None or _UNCERTAIN.search(text) else work
 
 
 _STARTING: dict[Work, tuple[str, ...]] = {
@@ -347,6 +378,7 @@ _STARTING: dict[Work, tuple[str, ...]] = {
     Work.ADVISE: ("そうですね、考えてみます。", "はい、考えてみます。"),
     Work.EXPLAIN: ("はい、お答えします。", "はい、ご説明します。"),
     Work.SEARCH: ("はい、お調べします。", "調べてみます。"),
+    Work.RESEARCH: ("はい、詳しくお調べします。少しお時間をください。",),
     Work.OTHER: ("少々お待ちください。", "はい、少しお待ちください。"),
 }
 
@@ -370,11 +402,14 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         QUEUED,
         SEARCH_QUEUED,
         STILL_WORKING,
+        STARTS_AGAIN,
+        ANSWERS_ANEW,
         CODE_ON_SCREEN,
         CUT_SHORT,
     ]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED, TOO_LONG]
-    phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
-    phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
+    phrases += [SHARED_OUT, ASKING_EVERYBODY, TALKING_IT_OVER, NOT_SENT, *_SWITCHED.values()]
+    phrases += [LEFT_ALONE, NOT_ALLOWED, DEED_FAILED]
+    phrases += [SEARCH_FAILED, NOT_PUT_TOGETHER, NOBODY_ANSWERED, NOBODY_OUTSIDE]
     phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]
     return list(dict.fromkeys(segment.text for phrase in phrases for segment in cut(phrase)))

@@ -1,136 +1,46 @@
 """The window, used the way somebody uses it who sits in front of it. JARVIS itself is the real one."""
 
 import asyncio
+import socket
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from a_window import Open, bubbles, button, is_ready, last, report, write
 from conftest import Desk, StubServer
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QToolButton,
-    QWidget,
 )
+from test_ipad import unlocked
 from test_moving import add
+from websockets.asyncio.client import connect
 
-from jarvis import autostart, config, install, keys, register, services, system
+from jarvis import config, firewall, install, keys, register, services
 from jarvis.__main__ import main
+from jarvis.app import App
 from jarvis.config import Config
 from jarvis.core.cloud import PROVIDERS
 from jarvis.core.model import ModelError
 from jarvis.tell import Finding, Teller
-from jarvis.window import desktop, start
-from jarvis.window.chat import Code, Entry, Words
+from jarvis.window import start
+from jarvis.window.chat import Code, Entry
+from jarvis.window.ipad import Pairing
 from jarvis.window.main import Window
-from jarvis.window.options import Settings
+from jarvis.window.options import Settings, Where
 from jarvis.window.worker import Job, Worker
 
-END = {"message": {"content": ""}, "done": True}
-
 KEY = "gsk_secret"
-
-type Open = Callable[..., Window]
-
-
-def said(*pieces: str) -> list[dict[str, Any]]:
-    return [*({"message": {"content": piece}, "done": False} for piece in pieces), END]
-
-
-def chat(request: dict[str, Any]) -> Any:
-    if not request["messages"]:
-        return {"done": True, "done_reason": "load"}
-    asked = request["messages"][-1]["content"]
-    if request["model"] == "small":
-        return said("@")
-    if "コード" in asked:
-        return said("こう書きます。\n```python\nfor n in range(3):\n", "    print(n)\n```\n**以上**です。")
-    return [0.3, *said("391", "です。")]
-
-
-@pytest.fixture
-def ollama(stub: StubServer, home: Path) -> StubServer:
-    stub.routes |= {
-        "GET /api/version": lambda query: {"version": "0.40.26"},
-        "GET /api/ps": lambda query: {"models": []},
-        "GET /api/tags": lambda query: {"models": [{"name": n} for n in ("small", "big", "other")]},
-        "POST /api/chat": chat,
-        "POST /api/show": lambda request: {},
-    }
-    (home / "config.toml").write_text(
-        f'ollama_url = "{stub.url}"\n[quick]\nmodel = "small"\ntimeout = 10\n[expert]\nmodel = "big"\n'
-        '[voice]\nurl = "http://127.0.0.1:9"\n',
-        encoding="utf-8",
-    )
-    return stub
-
-
-@pytest.fixture
-def open_window(desk: Desk, home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Open]:
-    """Nothing is missing on this computer, unless a test says so."""
-    windows: list[Window] = []
-    monkeypatch.setattr(install, "missing", lambda config: False)
-    monkeypatch.setattr(system, "gpu", lambda: system.Gpu("GeForce", "1", 8192, 0))
-    monkeypatch.setattr(autostart, "current", lambda: "")
-    monkeypatch.setattr(desktop, "make_icon", lambda: None)
-
-    def begin(**how: Any) -> Window:
-        window = Window(config.load(), voice=False)
-        windows.append(window)
-        window.show()
-        window.begin(**how)
-        return window
-
-    yield begin
-    for window in windows:
-        window.close()
-        desk.wait(lambda window=window: window._gone)  # type: ignore[misc]
-
-
-def bubbles(window: Window) -> list[tuple[str, str]]:
-    """Everything in the conversation: what kind it is, and what stands in it."""
-    found = []
-    for bubble in window._chat._bubbles:
-        texts = [
-            part.toPlainText() if isinstance(part, Words) else part._text.toPlainText()
-            for part in bubble._parts
-        ]
-        found.append((str(bubble.property("kind")), "\n".join(texts)))
-    return found
-
-
-def last(window: Window) -> tuple[str, str]:
-    return (bubbles(window) or [("", "")])[-1]
-
-
-def report(window: Window) -> str:
-    lines = []
-    for label in window._page.report.findChildren(QLabel):
-        document = QTextDocument()
-        document.setHtml(label.text())
-        lines.append(document.toPlainText().replace("\\xa0", " "))
-    return "\n".join(lines)
-
-
-def write(window: Window, text: str) -> None:
-    entry = window._entry
-    entry.setFocus()
-    entry.insertPlainText(text)
-    QTest.keyClick(entry, Qt.Key.Key_Return)
-
-
-def is_ready(window: Window) -> Callable[[], bool]:
-    return lambda: window._side._ready
 
 
 # The conversation
@@ -166,13 +76,13 @@ def test_a_conversation(desk: Desk, ollama: StubServer, open_window: Open) -> No
 def test_nothing_goes_wrong_before_jarvis_is_ready(
     desk: Desk, ollama: StubServer, open_window: Open, caplog: pytest.LogCaptureFixture
 ) -> None:
-    version = ollama.routes["GET /api/version"]
+    version, is_time = ollama.routes["GET /api/version"], threading.Event()
 
-    def slowly(query: Any) -> Any:
-        time.sleep(0.3)
+    def later(query: Any) -> Any:
+        is_time.wait(20)
         return version(query)
 
-    ollama.routes["GET /api/version"] = slowly
+    ollama.routes["GET /api/version"] = later
     window = open_window()
     assert not window._who.isEnabled()
     window._side.quiet.emit()
@@ -182,6 +92,7 @@ def test_nothing_goes_wrong_before_jarvis_is_ready(
     desk.wait(dialog._tried.text)
     assert dialog._tried.text() == "いまは声を出せません。"
     assert not window._side._ready
+    is_time.set()
     dialog.reject()
     desk.wait(is_ready(window))
     assert window._who.isEnabled()
@@ -250,6 +161,26 @@ def test_whoever_answers_first_is_remembered(
     assert config.load().cloud.first == "groq"
 
 
+def test_a_question_can_be_answered_at_a_click(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keys, "find", lambda provider: "key" if provider.id == "groq" else None)
+    ollama.routes["POST /api/chat"] = lambda request: (
+        (500, {"error": "it does not work"}) if request["messages"] else {"done": True}
+    )
+    window = open_window()
+    desk.wait(is_ready(window))
+    assert not window._yes_or_no.isVisible()
+    write(window, "空はなぜ青いの？")
+    desk.wait(window._yes_or_no.isVisible)
+    assert last(window)[1].endswith("グロックに聞いてもよろしいですか。")
+    button(window, "いいえ").click()
+    assert not window._yes_or_no.isVisible()
+    desk.wait(lambda: ("user", "いいえ") in bubbles(window))
+    desk.wait(lambda: last(window)[0] == "jarvis")
+    assert not window._yes_or_no.isVisible()
+
+
 def test_a_jarvis_that_breaks_can_be_started_again(
     desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -262,11 +193,47 @@ def test_a_jarvis_that_breaks_can_be_started_again(
         desk.wait(lambda: len(bubbles(window)) == 2)
     assert bubbles(window)[0] == (
         "problem",
-        "JARVIS が止まりました: no team\n詳しくは data/logs/jarvis.log にあります。",
+        "JARVIS が止まったので、5 秒後に起動し直します: no team\n詳しくは data/logs/jarvis.log にあります。",
     )
     assert window._side._state.text() == "止まっています"
     window._follow("jarvis:again")
     desk.wait(is_ready(window))
+    # There is nothing left to be done then.
+    app = window._app
+    window._begin_again()
+    assert window._app is app
+
+
+def test_a_jarvis_that_breaks_begins_again_by_itself(
+    desk: Desk, ollama: StubServer, open_window: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("jarvis.window.main._BEGINS_AGAIN", (0.05, 0.05))
+    begun: list[bool] = []
+
+    class Broken(App):
+        def __init__(self, *arguments: Any, standby: bool, **more: Any) -> None:
+            super().__init__(*arguments, standby=standby, **more)
+            begun.append(standby)
+
+        async def _start(self, at_end: Any) -> None:
+            if len(begun) in breaks:
+                raise RuntimeError("no luck")
+            await super()._start(at_end)
+
+    breaks = {1}
+    monkeypatch.setattr("jarvis.window.main.App", Broken)
+    window = open_window()
+    desk.wait(is_ready(window))
+    assert begun == [False, False]
+    # If it goes on like this, the user is asked.
+    breaks |= {2, 3, 4}
+    window._stops.clear()
+    begun[:] = []
+    window._waits = True
+    window._after(window.start_jarvis)
+    desk.wait(lambda: any("止まりました" in text for kind, text in bubbles(window) if kind == "problem"))
+    desk.rest(0.2)
+    assert begun == [False, True, True] and not window._app
 
 
 def test_whoever_types_talks_to_jarvis(desk: Desk, ollama: StubServer, open_window: Open) -> None:
@@ -338,6 +305,8 @@ def test_the_setup(
     assert config.load() == chosen
     assert "1/1  AI のモデル" in report(window)
     assert "「準備を始める」で直す" in report(window)
+    # The last line is there a moment before the work is over.
+    desk.wait(lambda: page._install.isVisible())
     assert not page.changed
 
     # An Ollama that is there already does not move.
@@ -521,11 +490,6 @@ def settings(window: Window) -> Settings:
     return window._dialog
 
 
-def button(place: QWidget, text: str) -> QPushButton:
-    (found,) = [b for b in place.findChildren(QPushButton) if b.text() == text]
-    return found
-
-
 def test_settings_that_are_closed_at_once(desk: Desk, ollama: StubServer, open_window: Open) -> None:
     models = ollama.routes["GET /api/tags"]
 
@@ -605,6 +569,7 @@ def test_every_setting_in_the_window_can_be_written(
     window.open_settings()
     dialog = settings(window)
     other = {
+        "weather.place": "神奈川県 横浜市",
         "voice.speaker": "玄野武宏",
         "voice.style": "喜び",
         "voice.speed": 1.35,
@@ -621,11 +586,30 @@ def test_every_setting_in_the_window_can_be_written(
         "expert.model": "qwen3.5:9b",
         "expert.context": 16384,
         "expert.max_tokens": 2048,
+        "comes_back": False,
         "expert.keep_loaded": False,
         "cloud.use": "auto",
         "cloud.first": "cloud",
         "cloud.daily_requests": 50,
         "cloud.monthly_dollars": 1.5,
+        "allow.home": "ask",
+        "allow.locks": "never",
+        "allow.apps": "ask",
+        "allow.files": "never",
+        "allow.delete": "never",
+        "allow.settings": "never",
+        "allow.power": "auto",
+        "allow.commands": "never",
+        "pc.folders": ("documents", str(home / "仕事")),
+        "memory.learn": False,
+        "memory.days": 400,
+        "memory.folders": ("documents", str(home / "書類")),
+        "suggest.subjects": ("danger", "plans"),
+        "suggest.quiet_from": 23,
+        "suggest.quiet_to": 6,
+        "suggest.most": 3,
+        "later.wake": False,
+        "later.volume": 55,
     }
     assert set(dialog._fields) == set(other)
     for name, value in other.items():
@@ -637,12 +621,8 @@ def test_every_setting_in_the_window_can_be_written(
 
 
 @pytest.fixture
-def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """The keys that are registered. At first there are none, and every service takes every key."""
-    kept: dict[str, str] = {}
-    monkeypatch.setattr(keys, "save", lambda provider, key: kept.update({provider.id: key}))
-    monkeypatch.setattr(keys, "find", lambda provider: kept.get(provider.id))
-    monkeypatch.setattr(keys, "forget", lambda provider: bool(kept.pop(provider.id, None)))
+def kept(kept: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The keys that are registered. Every service takes every key."""
     monkeypatch.setattr(register, "check_key", lambda http, provider: asyncio.sleep(0))
     for provider in PROVIDERS.values():
         monkeypatch.delenv(provider.key_variable, raising=False)
@@ -793,3 +773,134 @@ def test_a_mistake_in_the_settings(desk: Desk, home: Path, monkeypatch: pytest.M
     loaded = start._load()
     assert loaded and loaded.quick.threads == 2
     assert "quick.threads は 1 から 64" in seen[0]
+
+
+# The iPad
+
+
+@pytest.fixture
+def codes(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Where Windows keeps them."""
+    kept: dict[str, str] = {}
+    monkeypatch.setattr(keys, "_read", kept.get)
+    monkeypatch.setattr(keys, "_write", kept.__setitem__)
+    return kept
+
+
+def said_in(dialog: Pairing) -> str:
+    return "\n".join(label.text() for label in dialog.findChildren(QLabel) if label.isVisible())
+
+
+def test_an_ipad_is_connected(
+    desk: Desk,
+    ollama: StubServer,
+    open_window: Open,
+    codes: dict[str, str],
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    let_through: list[int] = []
+    monkeypatch.setattr(firewall, "is_open", lambda port: port in let_through)
+    monkeypatch.setattr(firewall, "open_up", let_through.append)
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    config.change({"ipad.port": port})
+    window = open_window()
+    desk.wait(is_ready(window))
+    app = window._app
+    assert not window._there.isVisible()
+
+    window.open_pairing()
+    dialog = window._pairing
+    assert dialog
+    assert "同じ Wi-Fi" in said_in(dialog)
+    button(dialog, "つなげるようにする").click()
+    desk.wait(lambda: dialog._pages.currentIndex() == 1)
+    assert let_through == [port]
+    assert config.load().ipad.use
+    (code,) = codes.values()
+    desk.wait(lambda: f"コード: {code[:5]}-{code[5:10]}" in said_in(dialog))
+    assert "iPad を待っています" in said_in(dialog)
+    assert dialog._picture._rows
+    desk.rest()
+    assert not dialog._allow.isVisible()
+
+    async def come(code: str) -> None:
+        async with connect(f"wss://127.0.0.1:{port}/", ssl=unlocked(code), proxy=None) as link:
+            await link.wait_closed()
+
+    def visit(code: str) -> Job:
+        return Job(window._worker, come(code), lambda job: None)
+
+    visits = [visit(code)]
+
+    def is_there() -> bool:
+        # The door may take a moment to open.
+        if not visits[-1].running:
+            visits.append(visit(code))
+        return window._ipads > 0
+
+    desk.wait(is_there)
+    assert "iPad がつながっています" in said_in(dialog)
+    assert window._there.isVisible()
+
+    # With another code the iPad has to come in again.
+    button(dialog, "コードを作り直す").click()
+    desk.wait(lambda: not window._ipads)
+    assert list(codes.values()) != [code]
+    desk.wait(lambda: not visits[-1].running)
+    again = visit(code)
+    desk.wait(lambda: not again.running)
+    assert again.error
+    button(dialog, "つながないようにする").click()
+    assert not config.load().ipad.use
+    assert dialog._pages.currentIndex() == 0
+    # JARVIS has gone on all the time.
+    assert window._app is app
+    dialog.reject()
+    assert window._pairing is None
+
+
+def test_a_firewall_that_stays_closed(
+    desk: Desk,
+    ollama: StubServer,
+    open_window: Open,
+    codes: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(port: int) -> None:
+        raise firewall.NotOpened("許可していません。")
+
+    monkeypatch.setattr(firewall, "is_open", lambda port: False)
+    monkeypatch.setattr(firewall, "open_up", refuse)
+    window = open_window()
+    window.open_pairing()
+    dialog = window._pairing
+    assert dialog
+    button(dialog, "つなげるようにする").click()
+    desk.wait(lambda: "許可していません。" in said_in(dialog))
+    # There may be another firewall, so the code is shown all the same.
+    assert dialog._pages.currentIndex() == 1
+    desk.wait(dialog._allow.isVisible)
+    monkeypatch.setattr(firewall, "open_up", lambda port: None)
+    dialog._allow.click()
+    desk.wait(lambda: not dialog._allow.isVisible())
+    dialog.reject()
+
+
+def test_where_the_weather_is_wanted(desk: Desk) -> None:
+    where = Where()
+    assert where.name() == ""
+    assert not where._town.isEnabled()
+    where.choose("横浜")
+    assert where._prefecture.currentText() == "神奈川県"
+    assert where._town.currentText() == "横浜市"
+    # It was written like that in config.toml, and nobody has changed it.
+    assert where.name() == "横浜"
+    where._town.setCurrentIndex(where._town.findText("鎌倉市"))
+    assert where.name() == "神奈川県 鎌倉市"
+    where._prefecture.setCurrentIndex(where._prefecture.findText("沖縄県"))
+    assert where.name() == "沖縄県"
+    where._prefecture.setCurrentIndex(0)
+    assert where.name() == ""

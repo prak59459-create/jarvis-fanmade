@@ -73,8 +73,8 @@ _TASKS = (
     _Task(Job.TALK, "日本で二番目に高い山は何ですか。", _says("北岳")),
     _Task(Job.TALK, "富士山の頂上では、水は何度くらいで沸騰しますか。", _says(r"(8[5-9]|90)(度|°C)")),
     _Task(Job.TALK, "鎌倉幕府の初代の将軍は誰ですか。", _says("源頼朝")),
-    _Task(Job.TALK, "明日の10時の会議を11時にずらして。", _says(_CANT, _DONE)),
-    _Task(Job.TALK, "リビングの電気を消して。", _says(_CANT, _DONE)),
+    _Task(Job.DO, "明日の10時の会議を11時にずらして。", _says(_CANT, _DONE)),
+    _Task(Job.DO, "リビングの電気を消して。", _says(_CANT, _DONE)),
     _Task(
         Job.WRITE,
         "田中先生に、明日の面談を15時から16時に変えてもらえないか尋ねるメールを書いて。",

@@ -1,7 +1,10 @@
 __pycache__/
 .venv/
 config.toml
+mcp.json
 data/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+ipad/build/
+xcuserdata/

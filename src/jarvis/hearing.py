@@ -3,7 +3,7 @@
 import asyncio
 import statistics
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 
 import numpy as np
 
@@ -13,6 +13,7 @@ from .config import Config, MicConfig
 from .core import name
 from .core.name import NAME
 from .doctor import sound
+from .ending import end
 from .tell import Finding, OnTerminal, Teller
 from .voice.reference import Reference
 from .voice.sound import MIC_BLOCK, MIC_RATE, SPEAKER_RATE, AudioError, Highpass, Samples, loudness
@@ -187,9 +188,7 @@ class Trial:
         except AudioError as error:
             return Finding(what, False, str(error), "Windows のサウンド設定を確認してください。")
         finally:
-            playing.cancel()
-            with suppress(asyncio.CancelledError, AudioError):
-                await playing
+            await end(playing)
         if not levels or np.quantile(levels, 0.8) < self._quiet + 6:
             return Finding(what, True, "JARVIS の声はマイクに入っていません")
         # At first it has to get to know the room.

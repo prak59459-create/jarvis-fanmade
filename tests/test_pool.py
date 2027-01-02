@@ -112,7 +112,7 @@ async def test_who_has_failed_is_left_alone_for_a_while(make: Make, cloud: Cloud
     assert pool.rest_before_search == 0
     with pytest.raises(ModelError):
         await answer(small, SEARCH)
-    assert 0 < pool.rest_before_search <= 60
+    assert 0 < pool.rest_before_search < 61
     # That is over soon, so there is nothing for the user to do.
     assert pool.missing_search() == ""
 
@@ -185,9 +185,11 @@ async def test_what_was_sent_is_remembered(make: Make, cloud: Cloud) -> None:
 def test_one_from_each_side_for_a_question_to_everybody(make: Make) -> None:
     pool = make(GROQ, GEMINI)
     everybody = Route("空はなぜ青い", Job.TALK, ("cloud",), together=True)
-    assert [e.id for e in pool.everybody(everybody)] == [HERE, "groq", "gemini"]
+    sides = pool.everybody(everybody)
+    assert [{expert.id for expert in side} for side in sides] == [{HERE}, {"groq"}, {"gemini"}]
+    assert names(sides[1]) == [BIG, SMALL]
     two = Route("空はなぜ青い", Job.TALK, ("gemini", "groq"), together=True)
-    assert [e.id for e in pool.everybody(two)] == ["gemini", "groq"]
+    assert [side[0].id for side in pool.everybody(two)] == ["gemini", "groq"]
     # Those who can't look anything up would only guess.
     assert pool.everybody(Route("今日の天気", Job.SEARCH, ("cloud",), together=True)) == []
 

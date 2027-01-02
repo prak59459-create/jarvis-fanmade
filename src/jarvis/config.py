@@ -10,7 +10,11 @@ from functools import reduce
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from . import disk, places
 from .core.cloud import PROVIDERS
+from .gateway.permissions import PERMISSIONS
+from .initiative.subjects import SUBJECTS
+from .pc.folders import KNOWN
 
 
 class ConfigError(Exception):
@@ -85,6 +89,99 @@ class MicConfig:
 
 
 @dataclass(frozen=True)
+class IpadConfig:
+    """The app on the iPad that shows what JARVIS is doing."""
+
+    use: bool = False
+    port: int = 11437
+
+
+@dataclass(frozen=True)
+class HomeConfig:
+    """Home Assistant, which knows the things at home. The key for it is kept by Windows."""
+
+    url: str = ""
+    # In which room JARVIS is, by the name that it has there
+    room: str = ""
+    # Whether it is in a virtual machine on this PC, which JARVIS starts when it starts itself
+    machine: bool = False
+
+
+@dataclass(frozen=True)
+class AllowConfig:
+    """What JARVIS may do: "auto", "ask" or "never"."""
+
+    home: str = "auto"
+    locks: str = "ask"
+    apps: str = "auto"
+    files: str = "auto"
+    delete: str = "ask"
+    settings: str = "ask"
+    power: str = "ask"
+    commands: str = "ask"
+
+
+@dataclass(frozen=True)
+class PcConfig:
+    """This computer."""
+
+    # In which folders JARVIS may read and write: those that everybody has, by name, or any other by its place
+    folders: tuple[str, ...] = tuple(KNOWN)
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    """What JARVIS keeps in mind for good."""
+
+    # Whether it picks up by itself what the user tells about themself
+    learn: bool = True
+    # How long it keeps what was said
+    days: int = 180
+    # The model that knows what means the same in other words. It runs on the CPU.
+    model: str = "embeddinggemma:300m-qat-q8_0"
+    # The folders whose documents it may use for its answers, by the same names as in PcConfig
+    folders: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LaterConfig:
+    """Timers, alarms, and what is to be done later."""
+
+    # Whether the computer is woken from sleep for them
+    wake: bool = True
+    # How loud the computer is at least while a timer or an alarm rings, in percent. 0: as loud as it is anyway
+    volume: int = 40
+
+
+@dataclass(frozen=True)
+class SuggestConfig:
+    """What JARVIS says without having been asked, and when it does not."""
+
+    subjects: tuple[str, ...] = tuple(subject.id for subject in SUBJECTS)
+    # From which hour to which it does not speak by itself, whatever the subject. Only danger is always told.
+    quiet_from: int = 22
+    quiet_to: int = 7
+    # How often a day at most, not counting plans and greetings
+    most: int = 8
+
+
+@dataclass(frozen=True)
+class BackupConfig:
+    """Copies of the memory and the settings, in data/backup."""
+
+    # Whether one is made every day
+    daily: bool = True
+    # Another folder in which they are, too, such as one on another drive
+    also: str = ""
+
+
+@dataclass(frozen=True)
+class WeatherConfig:
+    # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
+    place: str = ""
+
+
+@dataclass(frozen=True)
 class Folders:
     """Where the big files are: the models, and the programs that run them."""
 
@@ -93,6 +190,8 @@ class Folders:
     # None: wherever Ollama itself puts them. Its app, if there is one, then uses the same models.
     models: Path | None = None
     ollama: Path | None = None
+    # The virtual machine for Home Assistant, if there is one
+    home: Path = Path()
 
     @property
     def usual_models(self) -> Path:
@@ -105,21 +204,39 @@ class Folders:
 class Config:
     ollama_url: str = "http://127.0.0.1:11435"
     models_path: str = ""
+    comes_back: bool = True
     quick: QuickConfig = field(default_factory=QuickConfig)
     expert: ExpertConfig = field(default_factory=ExpertConfig)
     cloud: CloudConfig = field(default_factory=CloudConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     mic: MicConfig = field(default_factory=MicConfig)
+    ipad: IpadConfig = field(default_factory=IpadConfig)
+    weather: WeatherConfig = field(default_factory=WeatherConfig)
+    home: HomeConfig = field(default_factory=HomeConfig)
+    pc: PcConfig = field(default_factory=PcConfig)
+    allow: AllowConfig = field(default_factory=AllowConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    later: LaterConfig = field(default_factory=LaterConfig)
+    suggest: SuggestConfig = field(default_factory=SuggestConfig)
+    backup: BackupConfig = field(default_factory=BackupConfig)
+
+    @property
+    def models(self) -> tuple[str, ...]:
+        """The models that Ollama needs to have."""
+        return self.quick.model, self.expert.model, self.memory.model
 
     @property
     def folders(self) -> Folders:
         if not self.models_path:
             data = home() / "data"
-            return Folders(data / "models", data / "voicevox_engine")
+            return Folders(data / "models", data / "voicevox_engine", home=data / "home_assistant")
         place = home() / self.models_path
         # The user may have named the folder in which their Ollama has models already.
         models = place if (place / "manifests").is_dir() else place / "ollama"
-        return Folders(place / "speech", place / "voicevox_engine", models, place / "ollama_program")
+        return Folders(
+            *(place / "speech", place / "voicevox_engine", models, place / "ollama_program"),
+            home=place / "home_assistant",
+        )
 
 
 def home() -> Path:
@@ -139,14 +256,14 @@ def load(path: Path | None = None) -> Config:
     return _parse(_text_of(file))
 
 
-def change(values: Mapping[str, object]) -> Config:
+def change(values: Mapping[str, object], path: Path | None = None) -> Config:
     """Writes new values into config.toml, and gives the settings that come of it.
 
     They are named like "voice.speed". The rest of the file, with all its
     comments, stays as it is; what is as usual again becomes a comment.
     Raises ConfigError, and changes nothing, if that is not possible.
     """
-    file = home() / "config.toml"
+    file = path or home() / "config.toml"
     text = before = _text_of(file) if file.exists() else ""
     usual = Config()
     for name, value in values.items():
@@ -159,9 +276,7 @@ def change(values: Mapping[str, object]) -> Config:
         raise
     if after != _changed(_parse(before), values):
         raise ConfigError("config.toml を書き換えられません。ファイルを直接直してください。")
-    unfinished = file.with_suffix(".part")
-    unfinished.write_text(text, encoding="utf-8", newline="")
-    unfinished.replace(file)
+    disk.write(file, text)
     return after
 
 
@@ -295,6 +410,12 @@ def _check(config: Config) -> None:
         ("mic.end_silence", config.mic.end_silence, 0.3, 3),
         ("mic.idle_after", config.mic.idle_after, 0, 86400),
         ("mic.clap_level", config.mic.clap_level, -60, -3),
+        ("ipad.port", config.ipad.port, 1024, 65535),
+        ("memory.days", config.memory.days, 1, 36500),
+        ("later.volume", config.later.volume, 0, 100),
+        ("suggest.quiet_from", config.suggest.quiet_from, 0, 23),
+        ("suggest.quiet_to", config.suggest.quiet_to, 0, 23),
+        ("suggest.most", config.suggest.most, 0, 100),
     ]
     for name, value, low, high in limits:
         if not low <= value <= high:
@@ -304,10 +425,34 @@ def _check(config: Config) -> None:
         ("cloud.use", (cloud.use,), ("ask", "auto", "off")),
         ("cloud.first", (cloud.first,), ("local", "cloud", *PROVIDERS)),
         ("cloud.services", cloud.services, tuple(PROVIDERS)),
+        ("suggest.subjects", config.suggest.subjects, tuple(subject.id for subject in SUBJECTS)),
+        *((f"allow.{p.id}", (getattr(config.allow, p.id),), p.choices) for p in PERMISSIONS),
     ]
     for name, chosen, allowed in choices:
         if not set(chosen) <= set(allowed):
             raise ConfigError(f"config.toml の {name} に使えるのは {', '.join(allowed)} です")
+    if config.home.url and not re.fullmatch(r"https?://[^/\s]+(/\S*)?", config.home.url):
+        raise ConfigError(
+            f"config.toml の home.url の「{config.home.url}」は使えません。"
+            '"http://homeassistant.local" のように書いてください'
+        )
+    for name, folders in (("pc.folders", config.pc.folders), ("memory.folders", config.memory.folders)):
+        for folder in folders:
+            if folder not in KNOWN and not Path(folder).is_absolute():
+                raise ConfigError(
+                    f"config.toml の {name} の「{folder}」は使えません。{', '.join(KNOWN)} か、"
+                    "'D:\\仕事' のような場所を書いてください"
+                )
+    if config.backup.also and not Path(config.backup.also).is_absolute():
+        raise ConfigError(
+            f"config.toml の backup.also の「{config.backup.also}」は使えません。"
+            "'E:\\JARVIS' のような場所を書いてください"
+        )
+    if config.weather.place and not places.find(config.weather.place):
+        raise ConfigError(
+            f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"
+            '"東京都 渋谷区" のように書いてください'
+        )
     model = cloud.openrouter_model
     if model and not cloud.monthly_dollars and not model.endswith((":free", "/free")):
         raise ConfigError(

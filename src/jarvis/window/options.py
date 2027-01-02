@@ -7,13 +7,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -22,27 +21,32 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .. import autostart, keys, register, team
+from .. import autostart, keys, places, register, team
 from .. import config as settings
 from ..config import Config, ConfigError, VoiceConfig, value_of
 from ..core.cloud import PROVIDERS, Provider
 from ..core.model import ModelError
 from ..core.ollama import client, installed
+from ..gateway.permissions import PERMISSIONS, WORDS
+from ..initiative.subjects import SUBJECTS
 from ..voice.sound import AudioError
 from ..voice.tts import VoiceError, voices
 from . import desktop, markup
+from .folders import FolderList
+from .parts import Choice, Decimal, Whole
 from .prepare import fill_models
 from .worker import Job
 
-TABS = ("全般", "声", "マイク", "AI", "クラウド")
+TABS = ("全般", "声", "マイク", "AI", "クラウド", "許可", "記憶と提案")
 
 _USUAL = "Windows の既定の機器"
+# As wide as the fields of a page can be
+_WIDEST = 560
 _OTHER = "ほかの Ollama のモデル…"
 _USE = {
     "ask": "手元のモデルが答えられないとき、送ってよいか毎回聞く",
@@ -118,7 +122,12 @@ class Settings(QDialog):
 
         self._tabs = QTabWidget()
         for name, page in zip(
-            TABS, (self._general(), self._voice(), self._mic(), self._ai(), self._cloud()), strict=True
+            TABS,
+            (
+                *(self._general(), self._voice(), self._mic(), self._ai(), self._cloud(), self._allow()),
+                self._by_itself(),
+            ),
+            strict=True,
         ):
             area = QScrollArea()
             area.setWidgetResizable(True)
@@ -195,7 +204,14 @@ class Settings(QDialog):
         self._autostart = QCheckBox("Windows と一緒に起動する（最小化して待機）")
         self._autostart.setChecked(autostart.is_on(settings.home()))
         form.addRow("起動", self._autostart)
-        self._iconed = _small("")
+        back = QCheckBox("急に止まったり固まったりしたら、起動し直す")
+        self._fields["comes_back"] = back.isChecked, back.setChecked
+        form.addRow("", back)
+        where = Where()
+        self._fields["weather.place"] = where.name, where.choose
+        form.addRow("天気の場所", where)
+        form.addRow("", _Small("その場所の緯度と経度だけを、天気予報の Open-Meteo に送ります。"))
+        self._iconed = _Small("")
         form.addRow("", self._button("デスクトップにアイコンを置く", self._make_icon))
         form.addRow("", self._iconed)
         files = QHBoxLayout()
@@ -206,13 +222,13 @@ class Settings(QDialog):
         form.addRow("ファイル", files)
         form.addRow(
             "",
-            _small("ここにない設定は config.toml で変えられます。変えたら JARVIS を起動し直してください。"),
+            _Small("ここにない設定は config.toml で変えられます。変えたら JARVIS を起動し直してください。"),
         )
         return page
 
     def _voice(self) -> QWidget:
         page, form = _page()
-        self._speaker, self._style = QComboBox(), QComboBox()
+        self._speaker, self._style = Choice(), Choice()
         self._speaker.currentTextChanged.connect(self._offer_styles)
         form.addRow("声", self._speaker)
         form.addRow("スタイル", self._style)
@@ -224,14 +240,14 @@ class Settings(QDialog):
         form.addRow("音量", self._decimal("voice.volume", 0, 2, 0.1))
         self._try = self._button("聞いてみる", self._listen)
         self._try.setEnabled(self._sample is not None)
-        self._tried = _small("" if self._sample else "声を試すには、JARVIS を起動しておいてください。")
+        self._tried = _Small("" if self._sample else "声を試すには、JARVIS を起動しておいてください。")
         form.addRow("", self._try)
         form.addRow("", self._tried)
         self._loudspeaker = self._device("voice.device")
         form.addRow("スピーカー", self._loudspeaker)
         form.addRow(
             "",
-            _small(
+            _Small(
                 "声は VOICEVOX です。録音などを公開するときは「VOICEVOX:青山龍星」のように、声の名前を書いてください。"
             ),
         )
@@ -242,39 +258,39 @@ class Settings(QDialog):
         self._microphone = self._device("mic.device")
         form.addRow("マイク", self._microphone)
         form.addRow("声の拾いやすさ", self._decimal("mic.sensitivity", 0.1, 0.9, 0.05))
-        form.addRow("", _small("雑音に反応するなら下げ、声を拾わないなら上げます。"))
+        form.addRow("", _Small("雑音に反応するなら下げ、声を拾わないなら上げます。"))
         form.addRow("話し終わりとみなす間", self._decimal("mic.end_silence", 0.3, 3, 0.1, " 秒"))
         form.addRow("待機に戻るまで", self._decimal("mic.idle_after", 0, 86400, 5, " 秒", decimals=0))
-        form.addRow("", _small("この時間だけ会話がなければ、呼ばれるのを待ちます。0 なら戻りません。"))
+        form.addRow("", _Small("この時間だけ会話がなければ、呼ばれるのを待ちます。0 なら戻りません。"))
         claps = QCheckBox("手を 2 回たたいて呼べるようにする")
         self._fields["mic.claps"] = claps.isChecked, claps.setChecked
         form.addRow("拍手", claps)
         form.addRow("拍手とみなす大きさ", self._decimal("mic.clap_level", -60, -3, 1, " dB", decimals=0))
-        form.addRow("", _small("物音に反応するなら、-25 dB など、0 に近い値にします。"))
+        form.addRow("", _Small("物音に反応するなら、-25 dB など、0 に近い値にします。"))
         form.addRow("", self._button("聞こえ方を確かめる…", lambda: self._leave("hear")))
         return page
 
     def _ai(self) -> QWidget:
         page, form = _page()
-        self._model = QComboBox()
+        self._model = Choice()
         self._model.activated.connect(self._ask_for_model)
         self._fields["expert.model"] = self._model.currentData, partial(self._offer_models, ())
         form.addRow("手元の AI モデル", self._model)
-        form.addRow("", _small("まだ入っていないモデルは、保存したあと「準備と点検」で入れます。"))
+        form.addRow("", _Small("まだ入っていないモデルは、保存したあと「準備と点検」で入れます。"))
         form.addRow("一度に読める長さ", self._whole("expert.context", 2048, 131072, 1024, " トークン"))
-        form.addRow("", _small("長くするほど VRAM を使います。"))
+        form.addRow("", _Small("長くするほど VRAM を使います。"))
         form.addRow("答えの長さの上限", self._whole("expert.max_tokens", 16, 32768, 256, " トークン"))
         keep = QCheckBox("いつも VRAM に置いておく")
         self._fields["expert.keep_loaded"] = keep.isChecked, keep.setChecked
         form.addRow("", keep)
         form.addRow(
-            "", _small("外すと、5 分使わなければ VRAM を空けます。ゲームや画像生成と一緒に使うときに。")
+            "", _Small("外すと、5 分使わなければ VRAM を空けます。ゲームや画像生成と一緒に使うときに。")
         )
         return page
 
     def _cloud(self) -> QWidget:
         page, form = _page()
-        use, first = QComboBox(), QComboBox()
+        use, first = Choice(), Choice()
         for name, box, known in (("cloud.use", use, _USE), ("cloud.first", first, _FIRST)):
             for value, text in known.items():
                 box.addItem(text, value)
@@ -287,8 +303,66 @@ class Settings(QDialog):
             key.refused.connect(partial(self._key_refused, key))
         form.addRow("1 日に送る回数の上限", self._whole("cloud.daily_requests", 0, 100000, 10, " 回"))
         form.addRow("1 か月の料金の上限", self._decimal("cloud.monthly_dollars", 0, 1000, 1, " ドル"))
-        form.addRow("", _small("0 なら、OpenRouter の無料のモデルだけを使います。"))
-        form.addRow("", _small(team.usage(self._config).summary()))
+        form.addRow("", _Small("0 なら、OpenRouter の無料のモデルだけを使います。"))
+        form.addRow("", _Small(team.usage(self._config).summary()))
+        return page
+
+    def _allow(self) -> QWidget:
+        page, form = _page()
+        form.addRow(
+            _Small(
+                "JARVIS が確認せずにしてよいことを決めます。「毎回確認する」では、実行する前に「はい」か「いいえ」を聞きます。"
+                "元に戻せないことや、家に入れてしまうことは、確認なしにはできません。"
+            )
+        )
+        for one in PERMISSIONS:
+            box = Choice()
+            for choice in one.choices:
+                box.addItem(WORDS[choice], choice.value)
+            self._fields[f"allow.{one.id}"] = box.currentData, partial(_choose_data, box)
+            form.addRow(one.name, box)
+            form.addRow("", _Small(one.about))
+        folders = FolderList()
+        self._fields["pc.folders"] = folders.chosen, folders.choose
+        form.addRow("使ってよいフォルダ", folders)
+        form.addRow("", _Small("JARVIS がファイルを読み書きするのは、選んだフォルダの中だけです。"))
+        return page
+
+    def _by_itself(self) -> QWidget:
+        """What JARVIS keeps in mind, and what it says and does without having been asked just then."""
+        page, form = _page()
+        learn = QCheckBox("会話の中から、好みや習慣などを自分で覚える")
+        self._fields["memory.learn"] = learn.isChecked, learn.setChecked
+        form.addRow("記憶", learn)
+        form.addRow("", _Small("覚えたことは「記憶」のページで見られます。直すことも、消すこともできます。"))
+        form.addRow("会話の記録を残す", self._whole("memory.days", 1, 36500, 30, " 日"))
+        papers = FolderList()
+        self._fields["memory.folders"] = papers.chosen, papers.choose
+        form.addRow("答えに使う書類", papers)
+        form.addRow(
+            "",
+            _Small(
+                "選んだフォルダの PDF・Word・メモなどを読んでおき、答えるときに調べます。外には送りません。"
+            ),
+        )
+        topics = Topics()
+        self._fields["suggest.subjects"] = topics.chosen, topics.choose
+        form.addRow("自分から話すこと", topics)
+        hours = QHBoxLayout()
+        hours.setSpacing(8)
+        hours.addWidget(self._whole("suggest.quiet_from", 0, 23, 1, " 時から"))
+        hours.addWidget(self._whole("suggest.quiet_to", 0, 23, 1, " 時まで"))
+        hours.addStretch()
+        form.addRow("話しかけない時間", hours)
+        form.addRow("1 日に話しかける回数", self._whole("suggest.most", 0, 100, 1, " 回まで"))
+        form.addRow("", _Small("危険・予定・あいさつは、数えません。"))
+        wake = QCheckBox("スリープ中でも、起こして鳴らす")
+        self._fields["later.wake"] = wake.isChecked, wake.setChecked
+        form.addRow("タイマーとアラーム", wake)
+        form.addRow("鳴るときの音量の下限", self._whole("later.volume", 0, 100, 5, " %"))
+        form.addRow(
+            "", _Small("パソコンの音量がこれより小さければ、鳴っている間だけ上げます。0 なら変えません。")
+        )
         return page
 
     def _key_changed(self) -> None:
@@ -307,7 +381,7 @@ class Settings(QDialog):
     def _decimal(
         self, name: str, low: float, high: float, step: float, unit: str = "", *, decimals: int = 2
     ) -> QWidget:
-        box = QDoubleSpinBox()
+        box = Decimal()
         box.setDecimals(decimals)
         box.setRange(low, high)
         box.setSingleStep(step)
@@ -323,7 +397,7 @@ class Settings(QDialog):
         return box
 
     def _whole(self, name: str, low: int, high: int, step: int, unit: str) -> QWidget:
-        box = QSpinBox()
+        box = Whole()
         box.setRange(low, high)
         box.setSingleStep(step)
         box.setSuffix(unit)
@@ -332,7 +406,7 @@ class Settings(QDialog):
         return box
 
     def _device(self, name: str) -> QComboBox:
-        box = QComboBox()
+        box = Choice()
         box.addItem(_USUAL, "")
         self._fields[name] = box.currentData, partial(_choose_data, box)
         return box
@@ -409,6 +483,71 @@ class Settings(QDialog):
         self._do(self._sample(voice), over)
 
 
+class Topics(QWidget):
+    """What JARVIS may speak of without having been asked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._boxes = {subject.id: QCheckBox(subject.name) for subject in SUBJECTS}
+        # In config.toml they may stand in another order, which is no change.
+        self._given: tuple[str, ...] = ()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        for subject in SUBJECTS:
+            about = _Small(subject.about)
+            about.setContentsMargins(24, 0, 0, 6)
+            column.addWidget(self._boxes[subject.id])
+            column.addWidget(about)
+
+    def chosen(self) -> tuple[str, ...]:
+        chosen = tuple(id for id, box in self._boxes.items() if box.isChecked())
+        return self._given if set(chosen) == set(self._given) else chosen
+
+    def choose(self, subjects: tuple[str, ...]) -> None:
+        self._given = subjects
+        for id, box in self._boxes.items():
+            box.setChecked(id in subjects)
+
+
+class Where(QWidget):
+    """A prefecture, and a town in it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._prefecture, self._town = Choice(), Choice()
+        self._prefecture.setAccessibleName("都道府県")
+        self._town.setAccessibleName("市区町村")
+        self._prefecture.addItem("調べない", "")
+        for name in places.prefectures():
+            self._prefecture.addItem(name, name)
+        self._prefecture.currentIndexChanged.connect(self._offer_towns)
+        # In config.toml it may be written in another way, which is no change.
+        self._given = ("", "")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self._prefecture)
+        row.addWidget(self._town, 1)
+        self._offer_towns()
+
+    def name(self) -> str:
+        chosen = str(self._town.currentData() or "")
+        shown, given = self._given
+        return given if chosen == shown else chosen
+
+    def choose(self, name: str) -> None:
+        place = places.find(name)
+        self._prefecture.setCurrentIndex(self._prefecture.findData(place.prefecture if place else ""))
+        self._town.setCurrentIndex(max(0, self._town.findData(place.name if place else "")))
+        self._given = (place.name if place else "", name)
+
+    def _offer_towns(self) -> None:
+        self._town.clear()
+        for place in places.towns(self._prefecture.currentData()):
+            self._town.addItem(place.town or "（市区町村を選ばない）", place.name)
+        self._town.setEnabled(self._town.count() > 0)
+
+
 class Key(QWidget):
     """The key of a service. It is never shown, and goes nowhere but to the service and to Windows."""
 
@@ -433,8 +572,8 @@ class Key(QWidget):
         self._add, self._forget = QPushButton("登録"), QPushButton("消す")
         self._add.clicked.connect(self.register)
         self._forget.clicked.connect(self._take_back)
-        self._said = _small("")
-        about = _small(f"{markup.link(provider.key_page, 'キーを作るページ')}　{provider.terms}")
+        self._said = _Small("")
+        about = _Small(f"{markup.link(provider.key_page, 'キーを作るページ')}　{provider.terms}")
         about.setOpenExternalLinks(True)
         line = QHBoxLayout()
         line.addWidget(self._entry, 1)
@@ -498,11 +637,17 @@ def _page() -> tuple[QWidget, QFormLayout]:
     return page, form
 
 
-def _small(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("kind", "dim")
-    label.setWordWrap(True)
-    return label
+class _Small(QLabel):
+    """Small print. It takes a second line only if there is no room for all of it in one."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setProperty("kind", "dim")
+        self.setWordWrap(True)
+
+    def sizeHint(self) -> QSize:
+        width = min(self.fontMetrics().horizontalAdvance(self.text()) + 4, _WIDEST)
+        return QSize(width, self.heightForWidth(width))
 
 
 def _choose_text(box: QComboBox, text: str) -> None:

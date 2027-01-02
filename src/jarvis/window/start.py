@@ -18,7 +18,9 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .. import autostart, install
 from .. import config as settings
+from ..backup import copies
 from ..config import Config, ConfigError
+from ..guard import Guard, came_back, crash_at_once, open_log
 from . import desktop, look
 from .main import Window
 
@@ -30,6 +32,7 @@ _PATIENCE = 20.0
 
 def run(*, voice: bool, standby: bool, prepare: bool) -> int:
     """Returns when the window is closed: 0 if all went well."""
+    fall = came_back()
     if sys.platform == "win32":
         # Otherwise Windows shows the icon of Python in the taskbar.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(desktop.APP_ID)
@@ -51,27 +54,42 @@ def run(*, voice: bool, standby: bool, prepare: bool) -> int:
         return 1
     if not place:
         return 0
-    with place, (data / "logs" / "crash.log").open("w") as crashes:
+    traces = data / "logs" / "crash.log"
+    with place, open_log(traces) as crashes:
         faulthandler.enable(crashes)
+        crash_at_once()
         install.write_config()
         config = _load()
         if not config:
             return 1
-        window = Window(config, voice=voice, standby=standby)
+        copies.keep_settings()
+        # Nobody has called the one that has come back.
+        window = Window(config, voice=voice, standby=standby or fall is not None)
+        if fall:
+            log.error("the JARVIS before this one %s", fall.why)
+            window.tell_fall(fall)
+        # -P: what lies in the folder that it is started from has nothing to say.
+        again = [sys.executable, "-P", "-m", "jarvis", "--standby", *(() if voice else ("--text",))]
+        pulse = window.feel_pulse(Guard(again, traces, fall), crashes)
+        window.closing.connect(pulse.end)
+        # Windows may be shutting down, too.
+        app.aboutToQuit.connect(pulse.end)
         bell = Bell()
         bell.rung.connect(window.come_forward)
         window.closing.connect(bell.close)
         sys.excepthook = _tell(window)
         # Whoever starts it in a terminal may want to end it there.
         signal.signal(signal.SIGINT, lambda number, frame: window.close())
-        if standby and not install.missing(config):
+        if (not fall.open if fall else standby) and not install.missing(config):
             window.showMinimized()
         else:
             window.show()
         window.begin(prepare=prepare)
+        pulse.begin()
         try:
             return app.exec()
         finally:
+            pulse.over()
             sys.excepthook = sys.__excepthook__
             faulthandler.disable()
 
@@ -149,11 +167,20 @@ def _load() -> Config | None:
             box = QMessageBox(QMessageBox.Icon.Warning, "JARVIS", f"設定に間違いがあります。\n\n{error}")
             edit = box.addButton("config.toml を開く", QMessageBox.ButtonRole.ActionRole)
             again = box.addButton("もう一度読む", QMessageBox.ButtonRole.AcceptRole)
+            former = None
+            if since := copies.former_settings():
+                when = f"{since.month}月{since.day}日"
+                former = box.addButton(f"前の設定に戻す（{when}）", QMessageBox.ButtonRole.ActionRole)
             box.addButton("終了", QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(again)
             box.exec()
             if box.clickedButton() is edit:
                 desktop.open_file("config.toml")
+            elif former and box.clickedButton() is former:
+                try:
+                    copies.settings_back()
+                except OSError as why:
+                    QMessageBox.warning(None, "JARVIS", f"前の設定に戻せません: {why}")
             elif box.clickedButton() is not again:
                 return None
 

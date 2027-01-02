@@ -1,6 +1,6 @@
 @echo off
 rem Opens the window of JARVIS. Everything else is done in this terminal:
-rem jarvis.bat --console / mic / doctor / autostart / key / bench / compare
+rem jarvis.bat --console / mic / doctor / autostart / key / ipad / bench / compare
 cd /d "%~dp0"
 set PYTHONUTF8=1
 if not exist ".venv\Scripts\jarvisw.exe" (

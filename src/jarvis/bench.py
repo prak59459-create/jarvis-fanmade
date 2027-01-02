@@ -77,7 +77,7 @@ async def bench(config: Config, *, soak: float) -> bool:
             report.add("途中で止まりました", str(error))
             return False
         finally:
-            for _, model in models.all:
+            for model in (quick, expert):
                 await model.unload()
             print(f"\n結果を保存しました: {report.save()}")
     return True

@@ -12,6 +12,8 @@ from enum import StrEnum
 
 class Job(StrEnum):
     TALK = "talk"
+    # It takes the hands of JARVIS, not only its words.
+    DO = "do"
     REASON = "reason"
     CODE = "code"
     WRITE = "write"
@@ -28,6 +30,11 @@ class Route:
     ask: tuple[str, ...] = ()
     # Several AIs answer the same question, and their answers are put together.
     together: bool = False
+    # It is worth more than one try: what is to be looked up is looked up from several sides, and those who answer
+    # together talk it over.
+    thorough: bool = False
+    # What was said before, if it goes on with that.
+    after: str = ""
 
 
 class Switch(StrEnum):
@@ -40,10 +47,18 @@ class Switch(StrEnum):
     WITHOUT_ASKING = "without asking"
 
 
+class Consent(StrEnum):
+    """Whether questions may go to AI services on the internet to be thought about."""
+
+    ASK = "ask"
+    GIVEN = "auto"
+    REFUSED = "off"
+
+
 _NUMBER = r"(?:\d[\d,.]*|[一二三四五六七八九十百千万億]+)"
 
-# JARVIS has no hands and no calendar yet. The expert says so; the web is of no use here.
-_NOT_FOR_THE_WEB = re.compile(
+# What takes hands or a calendar. If JARVIS can't do it, the expert says so; the web is of no use here.
+_TAKES_HANDS = re.compile(
     r"(予定|カレンダー|スケジュール|リマインダー?|アラーム|タイマー).*(確認|教え|入れ|追加|ずらし|変え|消し|セット|かけ|ある|は$|何)"
     r"|(電気|照明|ライト|エアコン|暖房|冷房|カーテン|テレビ|鍵|音量|画面|室温)(を|の|は|も)?.*(つけ|付け|消し|消え|入れ|切っ|開け|閉め|上げ|下げ|度に|明るく|暗く|オン|オフ)"
     r"|(アプリ|ブラウザ|メモ帳|エクスプローラー?|フォルダー?|ファイル|デスクトップ|ダウンロード|ゴミ箱|写真|ウィンドウ)(を|の|は|に).*(開い|開け|起動|整理し|まとめ|消し|削除し|移し|閉じ|並べ)て"
@@ -54,7 +69,19 @@ _NOT_FOR_THE_WEB = re.compile(
 )
 
 _LOOK_UP = re.compile(
-    r"検索|調べて(?!い?[るた])|調べられる|調べといて|ググ|(ネット|ウェブ|web|インターネット)(で|の|上)", re.I
+    r"検索|調べて(?!い?[るた])|調べられる|調べといて|ググ|(ネット|ウェブ|web|インターネット)(で|の|上)"
+    r"|(調査|リサーチ|下調べ)(を)?(し(て(?!い?[るた])|と(い)?て)|(お願い|頼む|頼み))",
+    re.I,
+)
+# 「詳しく調べて」, 「調べて比べて」. 「詳しく教えて」 only asks for a longer answer.
+_IN_DEPTH = (
+    r"(?:もっと|さらに|もう少し|もうちょっと|なるべく|できるだけ)?"
+    r"(?:詳しく|くわしく|詳細に|細かく|徹底(?:的に)?|じっくり|しっかり|念入りに|入念に|深く|幅広く|広く|多角的に|本格的に|いろ(?:いろ|んな角度から)(?:と)?|色々(?:と)?)"
+)
+_THOROUGH = re.compile(
+    rf"{_IN_DEPTH}.{{0,15}}(?:調べ|検索|調査|リサーチ)|(?:調査|リサーチ|下調べ)(?:を)?(?:し(?:て|と)|お願い|頼)"
+    r"|調べ(?:て|た(?:うえ|上)で)、?.{0,12}(?:比較|比べ|まとめ|整理し|報告|レポート)|(?:比較|比べ).{0,8}調べ",
+    re.I,
 )
 _SEARCH = re.compile(
     r"最新(?!の注意)|一番新しい|新しい(モデル|機種|バージョン|機能|シリーズ)|最近の(ニュース|話題|事件|流行)|(話題|流行|人気)(の|に)|口コミ|クチコミ|評判|在庫"
@@ -85,6 +112,8 @@ _CODE = re.compile(
     r"|(ボット|bot).*(作|コード)",
     re.I,
 )
+# What is wrong with it does not stand on the web.
+_OWN_CODE = re.compile(r"(この|その|次の|以下の|さっきの|今の)|コード|エラー|例外|バグ|動かな")
 # 「Pythonって何」 is a question about the world, not a piece of programming.
 _ABOUT = re.compile(r"(って|とは|は)(何|なに|どんな(もの|言語))(ですか|なの|？|\?)?$|^[^でをに]{1,20}とは$")
 
@@ -121,9 +150,11 @@ _WRITE = re.compile(
 def job_for(text: str) -> Job:
     """What kind of thinking a request takes."""
     text = unicodedata.normalize("NFKC", text).strip().rstrip("。、.!！")
-    if _NOT_FOR_THE_WEB.search(text):
-        return Job.TALK
-    if _LOOK_UP.search(text) and not _CODE.search(text):
+    if _TAKES_HANDS.search(text):
+        return Job.DO
+    if _LOOK_UP.search(text) and (
+        not _CODE.search(text) or (_THOROUGH.search(text) and not _OWN_CODE.search(text))
+    ):
         return Job.SEARCH
     if _REWORD.search(text) and not _CODE.search(text):
         return Job.WRITE
@@ -176,7 +207,9 @@ _HAD_DONE_BY = re.compile(
     rf"^(?P<who>{_WHO})に(?:も)?[、,\s]*(?P<what>.+[てで])もら(?:って|える|えますか|いたい|おう)(?:ください|ね|です)?[。!?]*$",
     re.I,
 )
-_DONE_BY = re.compile(rf"^(?P<who>{_WHO})(?:で|を使って)(?:も)?[、,\s]*(?P<what>.+)$", re.I)
+# 「みんなで旅行に行くなら」 is no wish for several answers, but 「みんなで考えて」 is.
+_IN_COMPANY = r"(?!(?:みんな|全員|両方|それぞれ)で(?!も?[、,\s]*(?:考え|答え|こたえ|調べ|意見|予想)))"
+_DONE_BY = re.compile(rf"^{_IN_COMPANY}(?P<who>{_WHO})(?:で|を使って)(?:も)?[、,\s]*(?P<what>.+)$", re.I)
 # 「ジェミニはどう思う」, 「グロックの意見も聞きたい」
 _WHAT_ABOUT = re.compile(
     rf"^(?P<who>{_BY_NAME})(?:(?:は|なら|だったら|だと)[、,\s]*(?=(?:どう|何て|なんて|何と|なんと)(?:思|考え|答え|言|見|感じ))"
@@ -184,9 +217,27 @@ _WHAT_ABOUT = re.compile(
     re.I,
 )
 
+# 「みんなで話し合って、朝型と夜型はどっちがいい」, 「朝型がいいかどうか、AI同士で議論して」
+_SEVERAL = (
+    r"(?:みんな|全員|(?:いろんな|いろいろな|複数の|いくつかの|全部の|すべての|ほかの|他の|別の)?"
+    r"(?:ai|エーアイ|人工知能|モデル)(?:同士|どうし|たち|達|全員|みんな)?)"
+)
+_TALK_IT_OVER = (
+    rf"(?P<who>{_BY_NAME}|{_SEVERAL})"
+    rf"(?:(?:で|とも?)[、,\s]*(?:{_IN_DEPTH}|よく)?(?:相談し|話し合っ|話しあっ|議論し|討論し|検討し|意見を出し合っ)"
+    rf"|(?:にも?)?[、,\s]*(?:{_IN_DEPTH}|よく)?(?:話し合わ|議論さ|討論さ|相談さ)せ)"
+    rf"(?:て(?:から)?(?:答え|こたえ|決め|考え|教え|まとめ))?{_PLEASE}"
+)
+_TALKED_OVER_FIRST = re.compile(rf"^{_TALK_IT_OVER}(?:[、。,\s]+(?P<what>.*))?$", re.I)
+_TALKED_OVER_LAST = re.compile(
+    rf"^(?P<what>.+?)(?:について|に関して|のこと|って|とは|を|は)?(?:も)?[、。,\s]*{_TALK_IT_OVER}[。!?]*$",
+    re.I,
+)
+
 # 「調べて」 alone: what was asked before is meant.
+_ON_THE_WEB = r"(?:(?:ネット|ウェブ|web|インターネット)で)?"
 _JUST_LOOK_UP = re.compile(
-    rf"^(?:(?:ネット|ウェブ|web|インターネット)で)?(?:調べ|検索し|ググっ){_PLEASE}[。!?]*$", re.I
+    rf"^{_ON_THE_WEB}(?P<more>{_IN_DEPTH})?{_ON_THE_WEB}(?:調べ|調査し|検索し|ググっ){_PLEASE}[。!?]*$", re.I
 )
 _JUST_ANSWER = re.compile(rf"^(?:答え|こたえ|考え|やっ|お願いし){_PLEASE}(?:[、。,\s]+|$)")
 
@@ -200,6 +251,7 @@ _AUTO = re.compile(
     r"^(?:モデル|ai|エーアイ)?(?:を|は)?(?:自動|おまかせ|お任せ|いつも通り|元)(?:に|で)(?:切り替え|変え|戻し|選ん|し|お願い)?(?:て|で)?(?:ください|くれる|ね)?[。!?]*$",
     re.I,
 )
+_JUST_BACK = re.compile(r"^元に戻して(?:ください|くれる|ね)?[。!?]*$")
 _NEVER_OUTSIDE = re.compile(
     rf"^(?:{_FROM_NOW_ON})?(?:クラウド|外部|外)(?:の)?(?:ai|モデル|サービス)?(?:は|を|に|へ)?(?:もう)?(?:使わ|送ら|出さ|聞か)ない(?:で|でください|でね)[。!?]*$",
     re.I,
@@ -215,14 +267,27 @@ _WITHOUT_ASKING = re.compile(
 def route(text: str) -> Route:
     """Who should do a request, as far as the words tell."""
     text = unicodedata.normalize("NFKC", text).strip()
-    if _JUST_LOOK_UP.match(text):
-        return Route("", Job.SEARCH)
+    if found := _JUST_LOOK_UP.match(text):
+        return Route("", Job.SEARCH, thorough=bool(found["more"]))
+    for pattern in (_TALKED_OVER_FIRST, _TALKED_OVER_LAST):
+        if found := pattern.match(text):
+            what, who = (found["what"] or "").strip("、。, "), _who(found["who"])
+            if len(who) == 1 and who[0] not in ("cloud", "local"):
+                # 「ジェミニと相談して」 takes two.
+                who = (*who, "local")
+            return Route(what, job_for(what), who or ("cloud",), together=True, thorough=True)
     for pattern in (_ASKED_FIRST, _ASKED_BETWEEN, _HAD_DONE_BY, _DONE_BY, _WHAT_ABOUT, _ASKED_LAST):
         if found := pattern.match(text):
             what = _JUST_ANSWER.sub("", found["what"].strip("、。, "))
             who = _who(found["who"])
-            return Route(what, job_for(what), who or ("cloud",), together=not who or len(who) > 1)
-    return Route(text, job_for(text))
+            route = Route(what, job_for(what), who or ("cloud",), together=not who or len(who) > 1)
+            return replace(route, thorough=_is_thorough(text, route.job))
+    job = job_for(text)
+    return Route(text, job, thorough=_is_thorough(text, job))
+
+
+def _is_thorough(text: str, job: Job) -> bool:
+    return job is Job.SEARCH and bool(_THOROUGH.search(text))
 
 
 def switch(text: str) -> tuple[Switch | str, ...]:
@@ -239,6 +304,17 @@ def switch(text: str) -> tuple[Switch | str, ...]:
     return ()
 
 
+def goes_on(text: str) -> bool:
+    """Whether it goes on with what was just being done: 「もう一つ足して」, 「やっぱり3時にして」, 「それを消して」"""
+    text = unicodedata.normalize("NFKC", text).strip().rstrip("。、.!！?？")
+    return leans_on_the_rest(text) or bool(_GOES_ON.search(text))
+
+
+def leaves_open_what(text: str) -> bool:
+    """「元に戻して」 may mean who answers, and it may mean the lamp."""
+    return bool(_JUST_BACK.match(unicodedata.normalize("NFKC", text).strip()))
+
+
 def _who(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(str(found.lastgroup) for found in re.finditer(_NAME, text, re.I)))
 
@@ -246,6 +322,10 @@ def _who(text: str) -> tuple[str, ...]:
 # 「今日の天気を調べて、あと俳句を一句」
 _AND_ALSO = re.compile(
     r"[、。,\s]*(?:あと(?:は)?(?!で|に|の|から|\d)|それと|それから|ついでに|あわせて|合わせて|もう一つ|もうひとつ)[、,\s]*"
+)
+_GOES_ON = re.compile(
+    r"^(?:もう(?:一|1|ひと|少し|ちょっと)|あと|やっぱり?|ついでに|追加|続けて|ほかに|他に|次|今度は|今のを?|さっきの)"
+    r"|(?:し|入れ|消し|変え|書い|足し|直し|戻し|移し|開い|閉じ|見せ|読ん|送っ)[てで](?:おいて|みて)?(?:ください|くれる|ほしい|ね|よ)*$"
 )
 _LEANS_ON_THE_REST = re.compile(
     r"^(?:それ|その|これ|この|あれ|あの|そこ|ここ|同じ|結果|さっき|もっと|じゃあ|では|ほかに|他に|続き|いつ|いくら|どこ|誰|なんで|どうして)"

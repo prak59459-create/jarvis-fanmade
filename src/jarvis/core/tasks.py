@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from enum import StrEnum
 
 log = logging.getLogger(__name__)
@@ -30,8 +30,13 @@ class Task:
         self.title = title
         self.status = TaskStatus.STARTING
         self.searching = False
+        self.acting = False
         self.producing = False
+        # Who works on it, once that is known.
+        self.who = ""
         self.created = time.perf_counter()
+        # What several do for it side by side
+        self.parts: list[Task] = []
         self._on_change = on_change
         self._settled = asyncio.Event()
 
@@ -58,16 +63,34 @@ class Task:
         if self.status is TaskStatus.QUEUED:
             self._become(TaskStatus.STARTING)
 
+    def goes_to(self, who: str) -> None:
+        """Called by the work when somebody else takes it on."""
+        if self.who != who:
+            self.who = who
+            self._on_change()
+
     def searches(self, now: bool) -> None:
         """Called by the work when it begins or stops to look something up."""
         if self.searching is not now:
             self.searching = now
             self._on_change()
 
+    def acts(self, now: bool) -> None:
+        """Called by the work when it begins or stops to switch, move or start something."""
+        if self.acting is not now:
+            self.acting = now
+            self._on_change()
+
     def produces(self) -> None:
         """Called by the work when the first part of the result is there."""
         if not self.producing and not self.over:
             self.producing = True
+            self._on_change()
+
+    def stands_still(self) -> None:
+        """Called by the work when the result has broken off and has to come anew."""
+        if self.producing:
+            self.producing = False
             self._on_change()
 
     async def outcome_of_start(self, limit: float) -> TaskStatus:
@@ -130,6 +153,19 @@ class TaskManager:
         job.add_done_callback(lambda job: self._over(task, job))
         self._on_change()
         return task
+
+    @contextmanager
+    def part(self, whole: Task, title: str) -> Iterator[Task]:
+        """A piece of some work, to be shown by itself as long as this lasts."""
+        self._count += 1
+        part = Task(self._count, title, self._on_change)
+        whole.parts.append(part)
+        self._on_change()
+        try:
+            yield part
+        finally:
+            whole.parts.remove(part)
+            self._on_change()
 
     async def cancel_all(self) -> int:
         """Ends everything, waiting or running; returns how many there were."""

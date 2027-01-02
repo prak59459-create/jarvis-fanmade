@@ -69,6 +69,7 @@ def test_advice_leads_to_the_right_place() -> None:
     made = markup.advice("Groq には、設定の「クラウド」です。Ollama は「準備と点検」（setup.bat）で <入れて>")
     assert '<a href="jarvis:settings/クラウド">設定の「クラウド」</a>' in made
     assert '<a href="jarvis:setup">「準備と点検」</a>で' in made
+    assert '<a href="jarvis:plugs">「道具を足す」</a>を開いて' in markup.advice("「道具を足す」を開いて")
     assert "&lt;入れて&gt;" in made
     assert (
         shown(markup.advice("「準備と点検」（setup.bat）で入れる", "「準備を始める」"))

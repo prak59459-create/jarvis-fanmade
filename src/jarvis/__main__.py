@@ -22,6 +22,10 @@ def main() -> None:
     try:
         if not args.command and not args.console:
             sys.exit(_open_window(args))
+        if args.command == "backup":
+            from .backup import terminal as backup
+
+            sys.exit(0 if backup.choose(args.wish, args.what, setup=args.settings) else 1)
         settings = config.load()
         match args.command:
             case "setup":
@@ -39,6 +43,18 @@ def main() -> None:
                     done = asyncio.run(try_out(settings))
             case "autostart":
                 done = autostart.choose(args.switch)
+            case "ipad":
+                from .ipad import terminal
+
+                done = terminal.choose(args.wish)
+            case "home":
+                from .home import terminal as at_home
+
+                done = asyncio.run(at_home.choose(args.wish, args.what, token=args.token))
+            case "mcp":
+                from .plugs import terminal as plugs
+
+                done = asyncio.run(plugs.choose(args.wish, args.what, name=args.name))
             case "bench":
                 from .bench import bench
 
@@ -59,7 +75,9 @@ def main() -> None:
                     done = asyncio.run(register.ask_for(PROVIDERS[args.service]))
             case _:
                 from .app import App
+                from .backup import copies
 
+                copies.keep_settings()
                 with autostart.only_one(config.home() / "data"):
                     asyncio.run(App(settings, voice=not args.text, standby=args.standby).run())
                 done = True
@@ -101,6 +119,62 @@ def _arguments() -> argparse.Namespace:
     switch.add_argument(
         "switch", nargs="?", choices=("on", "off"), metavar="on/off", help="省くと今の設定を表示"
     )
+    ipad = commands.add_parser("ipad", help="iPad をつなげるようにして、つなぐための QR コードを出す")
+    ipad.add_argument(
+        "wish",
+        nargs="?",
+        choices=("on", "off", "new"),
+        metavar="on/off/new",
+        help="new はコードを作り直す。省くと今のコードを表示",
+    )
+    home = commands.add_parser("home", help="家電（Home Assistant）をつなぐ・見る・使わせるものを選ぶ")
+    home.add_argument(
+        "wish",
+        nargs="?",
+        choices=("connect", "build", "room", "use", "hide", "off"),
+        metavar="connect/build/room/use/hide/off",
+        help="つなぐ・このパソコンに作る・いる部屋・使わせる・使わせない・つながない。省くと一覧を表示",
+    )
+    home.add_argument(
+        "what",
+        nargs="*",
+        metavar="値",
+        help="アドレス（connect）、部屋の名前（room）、家電の ID（use・hide）",
+    )
+    home.add_argument(
+        "--token", action="store_true", help="ブラウザの代わりに、Home Assistant で作ったトークンでつなぐ"
+    )
+    mcp = commands.add_parser("mcp", help="ほかのサービスやプログラムの道具（MCP）を足す・見る・消す")
+    mcp.add_argument(
+        "wish",
+        nargs="?",
+        choices=("add", "key", "signin", "allow", "words", "on", "off", "remove"),
+        metavar="add/key/signin/allow/words/on/off/remove",
+        help="足す・キーを入れる・サインインする・確認のしかた・呼び方・使う・使わない・消す。省くと一覧を表示",
+    )
+    mcp.add_argument(
+        "what",
+        nargs=argparse.REMAINDER,
+        metavar="値",
+        help="アドレスかコマンドか JSON のファイル（add）、名前と、その後に決めること（ほか）",
+    )
+    mcp.add_argument("--name", default="", metavar="名前", help="足すときに付ける名前（add の前に書く）")
+    backup = commands.add_parser("backup", help="記憶と設定の控えを作る・見る・戻す・ほかのパソコンに移す")
+    backup.add_argument(
+        "wish",
+        nargs="?",
+        choices=("now", "restore", "settings", "drop", "save", "load", "also", "on", "off"),
+        metavar="now/restore/settings/drop/save/load/also/on/off",
+        help="作る・戻す・前の設定に戻す・消す・書き出す・読み込む・ほかの場所にも置く・毎日作る・作らない。"
+        "省くと一覧を表示",
+    )
+    backup.add_argument(
+        "what",
+        nargs="*",
+        metavar="値",
+        help="番号（restore・drop）、ファイル（save・load）、フォルダ（also）",
+    )
+    backup.add_argument("--settings", action="store_true", help="restore で、記憶だけでなく設定も戻す")
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(
         "--soak", type=float, default=0, metavar="分", help="続けて動かしてメモリの増え方も測る"

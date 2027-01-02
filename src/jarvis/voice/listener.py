@@ -169,7 +169,9 @@ class Listener:
         on_mode: Callable[[Mode], None],
         busy: Callable[[], bool],
         idle_after: float,
+        expects: Callable[[str], bool] = lambda text: False,
     ) -> None:
+        """`expects`: whether JARVIS waits for exactly this, so that it is meant even without the name."""
         self._endpointer = endpointer
         self._stt = stt
         self._room = room
@@ -180,6 +182,7 @@ class Listener:
         self._on_mode = on_mode
         self._busy = busy
         self._idle_after = idle_after
+        self._expects = expects
         self._mode = Mode.OFF
         self._awake = asyncio.Event()
         self._last_sound = 0.0
@@ -195,7 +198,7 @@ class Listener:
         self._next_search = _SEARCHED
         self._search: asyncio.Task[None] | None = None
         self._jobs: set[asyncio.Task[None]] = set()
-        self._reader = ThreadPoolExecutor(1, "stt")
+        self._reader: ThreadPoolExecutor
 
     @property
     def mode(self) -> Mode:
@@ -227,6 +230,7 @@ class Listener:
 
         `microphone` opens it. The sound comes in pairs: what was heard, and what JARVIS played meanwhile.
         """
+        self._reader = ThreadPoolExecutor(1, "stt")
         try:
             while True:
                 await self._awake.wait()
@@ -400,7 +404,8 @@ class Listener:
         """Whether somebody wants something from JARVIS although there is no conversation."""
         found = instant.match(text)
         stops = self._room.audible and found is not None and found.action is Action.STOP
-        return (stops or self._asked(text) is not None) and not self._is_echo(utterance, text)
+        called = stops or self._expects(text) or self._asked(text) is not None
+        return called and not self._is_echo(utterance, text)
 
     def _asked(self, text: str) -> str | None:
         """What somebody wants from JARVIS who calls it by its name.

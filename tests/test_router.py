@@ -64,9 +64,96 @@ def test_several_can_be_asked_together(text: str, who: tuple[str, ...], what: st
     assert (asked.ask, asked.text) == (who, what)
 
 
+def test_company_is_no_committee() -> None:
+    assert route("みんなで旅行に行くならどこがいい") == Route("みんなで旅行に行くならどこがいい", Job.TALK)
+    assert route("みんなで考えて、旅行に行くならどこがいい").together
+
+
+@pytest.mark.parametrize(
+    ("text", "who", "what"),
+    [
+        ("みんなで話し合って、朝型と夜型はどっちがいい", ("cloud",), "朝型と夜型はどっちがいい"),
+        ("朝型と夜型のどっちがいいか、AI同士で議論して", ("cloud",), "朝型と夜型のどっちがいいか"),
+        (
+            "みんなでよく相談して決めて、夕飯はカレーとパスタのどっち",
+            ("cloud",),
+            "夕飯はカレーとパスタのどっち",
+        ),
+        ("AIたちに議論させて、犬と猫のどっちがかわいい", ("cloud",), "犬と猫のどっちがかわいい"),
+        ("ほかのAIとも相談してから答えて。転職したほうがいい？", ("cloud",), "転職したほうがいい?"),
+        ("ジェミニとグロックで話し合って、宇宙人はいると思う", ("gemini", "groq"), "宇宙人はいると思う"),
+        ("ジェミニと相談して、宇宙人はいると思う", ("gemini", "local"), "宇宙人はいると思う"),
+        ("みんなで相談して", ("cloud",), ""),
+    ],
+)
+def test_several_can_talk_it_over(text: str, who: tuple[str, ...], what: str) -> None:
+    asked = route(text)
+    assert asked.together
+    assert asked.thorough
+    assert (asked.ask, asked.text) == (who, what)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "みんなに聞いて、朝型と夜型はどっちがいい",
+        "みんなに相談して、朝型と夜型はどっちがいい",
+        "妻と相談してから決めるよ",
+        "家族みんなで相談して決めた",
+        "来週の会議で、みんなで話し合ってほしい議題を考えて",
+        "ジェミニに相談して、転職したほうがいい？",
+    ],
+)
+def test_nobody_else_talks_it_over(text: str) -> None:
+    assert not route(text).thorough
+
+
 @pytest.mark.parametrize("text", ["調べて", "ネットで調べてください", "ググって", "検索してみて。"])
 def test_look_it_up_alone_means_the_last_question(text: str) -> None:
     assert route(text) == Route("", Job.SEARCH)
+
+
+@pytest.mark.parametrize(
+    "text", ["詳しく調べて", "ネットで詳しく調べて", "もっと詳しく調べてください", "徹底的に調査して"]
+)
+def test_so_does_look_it_up_in_depth(text: str) -> None:
+    assert route(text) == Route("", Job.SEARCH, thorough=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "量子コンピューターの今の状況を詳しく調べて",
+        "来月の沖縄旅行で、雨の日に楽しめる場所を詳しく調べてほしい",
+        "最近の円安の原因を徹底的に調べて",
+        "ワイヤレスイヤホンをいろいろ調べて、どれがいいか教えて",
+        "おすすめのノートパソコンを調べて比較して",
+        "引っ越しの費用を調べて表にまとめて",
+        "電気自動車の補助金について調査して",
+        "電気自動車の補助金についてリサーチしておいて",
+        "市場調査をお願い",
+        "Rustの非同期ランタイムの違いを詳しく調べて",
+        "ジェミニで半導体の市場を詳しく調べて",
+    ],
+)
+def test_some_questions_are_worth_more_than_one_search(text: str) -> None:
+    asked = route(text)
+    assert (asked.job, asked.thorough, asked.together) == (Job.SEARCH, True, False)
+
+
+@pytest.mark.parametrize(
+    ("text", "job"),
+    [
+        ("今日の天気を調べて", Job.SEARCH),
+        ("ニュースをざっと調べて", Job.SEARCH),
+        ("最新のiPhoneについて詳しく教えて", Job.SEARCH),
+        ("富士山の高さを詳しく教えて", Job.TALK),
+        ("調査していた件はどうなった", Job.TALK),
+        ("このコードのエラーの原因を詳しく調べて", Job.CODE),
+    ],
+)
+def test_most_questions_take_one_answer(text: str, job: Job) -> None:
+    assert (route(text).job, route(text).thorough) == (job, False)
 
 
 @pytest.mark.parametrize(
