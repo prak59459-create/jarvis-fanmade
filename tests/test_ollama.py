@@ -168,6 +168,27 @@ async def test_errors(stub: StubServer) -> None:
                 await anext(pieces)
 
 
+@pytest.mark.parametrize(
+    ("reason", "kind"),
+    [
+        ("an error was encountered while running the model: unexpected EOF", ModelUnreachable),
+        ("llama-server process has terminated: exit status 0xc0000409", ModelUnreachable),
+        ("llama-server process no longer running: 1 ", ModelUnreachable),
+        ("model runner has unexpectedly stopped, this may be due to resource limitations", ModelUnreachable),
+        ("model requires more system memory (12.1 GiB) than is available (3.0 GiB)", ModelError),
+        ("the request exceeds the available context size, try increasing it", TooLong),
+    ],
+)
+async def test_whether_another_try_may_go_well(stub: StubServer, reason: str, kind: type[ModelError]) -> None:
+    async with client(stub.url) as http:
+        model = OllamaModel(http, "big", {}, "30m")
+        for answer in ((500, {"error": reason}), [said("途中"), {"error": reason}]):
+            stub.routes["POST /api/chat"] = lambda request, answer=answer: answer  # type: ignore[misc]
+            with pytest.raises(ModelError) as caught:
+                [piece async for piece in model.stream([], max_tokens=10)]
+            assert type(caught.value) is kind
+
+
 async def test_load_uses_the_same_options_as_the_answers(stub: StubServer) -> None:
     """Otherwise Ollama would load the model a second time for the first answer."""
     stub.routes["POST /api/chat"] = lambda request: {"done": True, "done_reason": "load"}

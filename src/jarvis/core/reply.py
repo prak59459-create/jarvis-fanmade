@@ -99,10 +99,22 @@ class Answer:
         self._turn.looked_up = True
         self.pages = tuple(pages)
 
-    def close(self) -> None:
-        """Ends the reply, finished or not. What was said stays in the conversation."""
+    def pause(self) -> None:
+        """Nothing more comes for now, so something else can be said."""
         if self._speech:
             self._speech.close()
+            self._speech = None
+
+    def begin_anew(self) -> None:
+        """What was said so far has broken off. The answer comes once more, from its beginning."""
+        self.pause()
+        self._splitter = SentenceSplitter()
+        self._whole = ""
+        self.told = self._code_mentioned = False
+
+    def close(self) -> None:
+        """Ends the reply, finished or not. What was said stays in the conversation."""
+        self.pause()
         if self.told:
             self._turn.finish(self.whole, Source.EXPERT)
 

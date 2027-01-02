@@ -198,7 +198,7 @@ class Listener:
         self._next_search = _SEARCHED
         self._search: asyncio.Task[None] | None = None
         self._jobs: set[asyncio.Task[None]] = set()
-        self._reader = ThreadPoolExecutor(1, "stt")
+        self._reader: ThreadPoolExecutor
 
     @property
     def mode(self) -> Mode:
@@ -230,6 +230,7 @@ class Listener:
 
         `microphone` opens it. The sound comes in pairs: what was heard, and what JARVIS played meanwhile.
         """
+        self._reader = ThreadPoolExecutor(1, "stt")
         try:
             while True:
                 await self._awake.wait()

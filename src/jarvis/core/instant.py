@@ -40,6 +40,9 @@ NOTHING_TO_REPEAT = "まだ何もお話ししていません。"
 QUEUED = "今の作業が終わりしだい、取りかかります。"
 SEARCH_QUEUED = "少し待ってから、お調べします。"
 STILL_WORKING = "もう少しかかります。"
+# The model has ended in the middle of its work.
+STARTS_AGAIN = "考えるためのモデルを、起動し直しています。少しお待ちください。"
+ANSWERS_ANEW = "途中で切れてしまったので、もう一度はじめから答えます。"
 CODE_ON_SCREEN = "画面に表示しました。"
 CUT_SHORT = "長いので、ここで切りました。「続きを書いて」と言えば、続けます。"
 # Only shown, not said.
@@ -104,6 +107,11 @@ def only_one(who: str) -> str:
 
 def not_there(who: str) -> str:
     return _NOT_THERE.format(who)
+
+
+def got_so_far(done: Iterable[str]) -> str:
+    """What was done of something before it broke off"""
+    return f"{''.join(dict.fromkeys(done))}そのあとは、途中で止まってしまいました。"
 
 
 def not_done(what: str, why: str = "") -> str:
@@ -394,6 +402,8 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         QUEUED,
         SEARCH_QUEUED,
         STILL_WORKING,
+        STARTS_AGAIN,
+        ANSWERS_ANEW,
         CODE_ON_SCREEN,
         CUT_SHORT,
     ]

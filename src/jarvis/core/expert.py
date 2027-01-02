@@ -125,6 +125,19 @@ class Expert(Protocol):
         ...
 
 
+class Keeper(Protocol):
+    """Whoever looks after the program in which the model here runs."""
+
+    @property
+    def starts_it(self) -> bool:
+        """Whether the program is started again if it has ended."""
+        ...
+
+    async def back(self, within: float) -> bool:
+        """After the model has broken off: whether it can be asked again, now or within so many seconds."""
+        ...
+
+
 class LocalExpert:
     """The big model on the GPU of this computer."""
 
@@ -144,6 +157,7 @@ class LocalExpert:
         self.model = model
         # Set when other programs have left too little room on the GPU, so that part of the model is on the CPU.
         self.crowded_out = False
+        self.keeper: Keeper | None = None
         self.pages: list[WebPage] = []
         self._max_tokens = max_tokens
         self._timeout = timeout

@@ -87,6 +87,12 @@ class Task:
             self.producing = True
             self._on_change()
 
+    def stands_still(self) -> None:
+        """Called by the work when the result has broken off and has to come anew."""
+        if self.producing:
+            self.producing = False
+            self._on_change()
+
     async def outcome_of_start(self, limit: float) -> TaskStatus:
         """Waits until it is known whether the work began, but no longer than the limit."""
         try:

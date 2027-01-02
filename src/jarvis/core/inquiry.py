@@ -18,7 +18,7 @@ from .events import Asking, ErrandOver, Opinion, Outcome, PartLookedUp, Source
 from .expert import HERE, Assignment, Expert, NeedsTheHands, NeedsTheWeb, unless_it_gives_up, weight
 from .instant import Work
 from .mind import Known
-from .model import Message, ModelError, ModelTooSlow
+from .model import Message, ModelError, ModelTooSlow, ModelUnreachable
 from .reach import WithinReach
 from .reply import Answer
 from .router import Consent, Job, Route, Switch
@@ -35,6 +35,8 @@ _ALL_ANSWER_LIMIT = 60.0
 _LATE_ANSWER_LIMIT = 10.0
 # The free services answer only so much per minute. That is waited for if it takes no longer than this.
 _WORTH_WAITING = 30.0
+# If Ollama has ended in the middle of its work, it is on its way up again, and that does not take longer.
+_COMES_BACK = 30.0
 # How much of the conversation an AI service gets to read. The free ones allow only so many words per minute.
 _MOST_LETTERS = 3000
 # When a question is looked up from several sides, each of them is worth a longer wait, but only once. What is
@@ -85,6 +87,9 @@ class Inquiry:
         # What the answer was made from, if several have worked on it
         self._details: dict[str, str] = {}
         self._waited = False
+        # An answer that has broken off is given once more, and only once.
+        self._began_anew = False
+        self._reach: WithinReach | None = None
         # Who has been shown to have the question.
         self._shown: tuple[str, bool] | None = None
 
@@ -103,6 +108,8 @@ class Inquiry:
         except Exception as error:
             outcome = Outcome.FAILED
             await self.after_the_first_reply(task)
+            if self._done and not self._answer.told:
+                self.core.say(self.turn, instant.got_so_far(self._done), Source.HANDS)
             self.core.tell_failure(self.turn, error)
             raise WorkFailed from error
         finally:
@@ -155,11 +162,45 @@ class Inquiry:
             except ModelError as error:
                 log.info("turn %d: %s could not answer: %s", self.turn.id, expert.name, error)
                 self._failures.setdefault(expert.id, error)
+                broke_off = isinstance(error, ModelUnreachable) and not self._began_anew and not self._done
+                if broke_off and await self._is_worth_another_try(task, expert, left):
+                    left = [expert, *left]
                 if self._answer.told:
-                    break
-                if not left and await self._wait_for_search(task):
+                    # Another model of the same service is behind the same line.
+                    left = [other for other in left if other.id == HERE or other.id != expert.id]
+                    if not (broke_off and left):
+                        break
+                    self._answer.begin_anew()
+                    self._began_anew = True
+                    if left[0].id == HERE or core.may_go_out(self.route, left[0]):
+                        core.say(self.turn, instant.ANSWERS_ANEW, Source.NOTICE)
+                elif not left and await self._wait_for_search(task):
                     left = self._line_up()
         raise self._failure()
+
+    @property
+    def _done(self) -> Sequence[str]:
+        """What the expert has done so far, as it would be told."""
+        return self._reach.done if self._reach else ()
+
+    async def _is_worth_another_try(self, task: Task, expert: Expert, left: Sequence[Expert]) -> bool:
+        """Whether the model here can be asked again after it has broken off. That is waited for, unless somebody
+        else can take over at once."""
+        core, keeper = self.core, self.core.pool.here.keeper
+        if expert.id != HERE or keeper is None or (left and core.may_go_out(self.route, left[0])):
+            return False
+        self._began_anew = True
+        self._answer.pause()
+        task.stands_still()
+        back = await keeper.back(0)
+        if not back and keeper.starts_it:
+            await self.after_the_first_reply(task)
+            if not self.turn.late:
+                core.say(self.turn, instant.STARTS_AGAIN, Source.NOTICE)
+            back = await keeper.back(_COMES_BACK)
+        if back:
+            self._failures.pop(HERE, None)
+        return back
 
     async def _wait_for_search(self, task: Task) -> bool:
         """Waits once until somebody can look things up again, if that is soon; False if not."""
@@ -237,7 +278,7 @@ class Inquiry:
         reach = None
         if route.job is Job.DO:
             wish = f"{route.after}\n{route.text}".strip()
-            reach = WithinReach(self, task, wish[-_LONGEST_WISH:], wary=wary)
+            reach = self._reach = WithinReach(self, task, wish[-_LONGEST_WISH:], wary=wary)
         known = await self._recollect(past, outside=outside)
         return Assignment(self.turn, route.job, tuple(past), web, replaceable, abilities, known, reach)
 

@@ -430,7 +430,7 @@ class Spawned:
         self.tasks: dict[str, asyncio.Task[None]] = {}
 
     def __call__(self, work: Any, what: str) -> asyncio.Task[None]:
-        self.tasks[what] = task = asyncio.create_task(work)
+        self.tasks[what] = task = asyncio.create_task(work())
         return task
 
 

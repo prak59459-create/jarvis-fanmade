@@ -35,13 +35,16 @@ if sys.platform == "win32":
         """Belongs to one thread: Windows remembers which one wants to stay awake."""
 
         def __init__(self) -> None:
-            self._timer = _kernel.CreateWaitableTimerW(None, False, None)
+            self._timer: int | None = None
             self._at: datetime | None = None
             self._awake = False
 
         def wake_at(self, at: datetime | None) -> None:
             """When the computer is not to be asleep. Whether it may wake by itself is a setting of Windows."""
-            if at == self._at or not self._timer:
+            if at == self._at:
+                return
+            self._timer = self._timer or _kernel.CreateWaitableTimerW(None, False, None)
+            if not self._timer:
                 return
             self._at = at
             if at is None:
@@ -61,7 +64,7 @@ if sys.platform == "win32":
             self.stay_awake(False)
             if self._timer:
                 _kernel.CloseHandle(self._timer)
-                self._timer = None
+                self._timer = self._at = None
 
 else:
 

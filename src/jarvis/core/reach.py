@@ -27,6 +27,8 @@ class WithinReach:
         self._wary = wary
         # What the programs of others have told, by their names
         self._told: dict[str, list[str]] = {}
+        # What was done, as it would be told
+        self.done: list[str] = []
         self.acted = self.looked = False
 
     @property
@@ -74,7 +76,9 @@ class WithinReach:
             done = await core.hands.perform(deed, wish=turn.user, agreed=agreed, late=turn.late)
         finally:
             self._task.acts(False)
-        self.acted |= not deed.looks
+        if not deed.looks:
+            self.acted = True
+            self.done.append(done.said)
         # 「覚えておいて」 and 「忘れて」 are not to leave another trace.
         turn.hushed |= deed.hushed and not deed.looks
         return done.said

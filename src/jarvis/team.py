@@ -1,7 +1,7 @@
 """Who works for JARVIS: the models on this computer, and the AI services that the user has a key for."""
 
 from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,9 +12,11 @@ from . import keys
 from .config import Config
 from .core.cloud import PROVIDERS, Provider, internet
 from .core.expert import LocalExpert
+from .core.model import ModelError
 from .core.ollama import OllamaModel
 from .core.pool import Pool
 from .core.usage import Usage
+from .server import Server
 
 # Ollama frees a model that was not used for this long. JARVIS asks for the models more often than
 # that, so they stay; and in an Ollama that is not its own they are still gone soon after JARVIS is.
@@ -55,6 +57,26 @@ def expert_model(http: httpx.AsyncClient, config: Config, name: str) -> OllamaMo
     """A model that works on the GPU."""
     options = {"num_ctx": config.expert.context, "temperature": config.expert.temperature}
     return OllamaModel(http, name, options, _KEEP if config.expert.keep_loaded else _KEEP_FOR_NOW)
+
+
+class OllamaKeeper:
+    """Looks after the Ollama in which the expert here runs."""
+
+    def __init__(self, server: Server, expert: Callable[[], OllamaModel]) -> None:
+        self._server = server
+        self._expert = expert
+
+    @property
+    def starts_it(self) -> bool:
+        return self._server.command is not None
+
+    async def back(self, within: float) -> bool:
+        if not await self._server.version():
+            return bool(within) and await self._server.back(within)
+        # Only the model has ended. What may be left of it is not to get the next question.
+        with suppress(ModelError):
+            await self._expert().unload()
+        return True
 
 
 def services(config: Config) -> list[tuple[Provider, str | None]]:

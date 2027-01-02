@@ -29,6 +29,10 @@ class _Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+# The line goes dead in the middle of an answer.
+CUT = object()
+
+
 class StubServer:
     """A real HTTP server with scripted answers.
 
@@ -72,6 +76,9 @@ class StubServer:
                         if isinstance(line, int | float):
                             time.sleep(line)
                             continue
+                        if line is CUT:
+                            self.close_connection = True
+                            return
                         data = line if isinstance(line, bytes) else json.dumps(line).encode() + b"\n"
                         self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
                         self.wfile.flush()

@@ -11,7 +11,8 @@ from .book import BookError, Plug
 from .line import Line, Status
 from .plugged import Plugged
 
-type Spawn = Callable[[Coroutine[Any, Any, None], str], asyncio.Task[None]]
+# Keeps something going that has this name, and begins it again if it stops by mistake.
+type Keep = Callable[[Callable[[], Coroutine[Any, Any, None]], str], asyncio.Task[None]]
 
 _WHAT_TO_DO = {
     Status.SIGN_IN: "「道具を足す」を開いて、サインインしてください。",
@@ -20,8 +21,8 @@ _WHAT_TO_DO = {
 
 
 class Rack:
-    def __init__(self, spawn: Spawn, parts: list[Part], tell: Callable[[str], None]) -> None:
-        self._spawn = spawn
+    def __init__(self, keep: Keep, parts: list[Part], tell: Callable[[str], None]) -> None:
+        self._keep = keep
         self._parts = parts
         self._tell = tell
         self._there: dict[str, tuple[Plugged, asyncio.Task[None]]] = {}
@@ -51,7 +52,7 @@ class Rack:
             line.changed = lambda line=line: self._look_at(line)  # type: ignore[misc]
             plugged = Plugged(line)
             self._parts.append(plugged)
-            self._there[name] = plugged, self._spawn(line.run(), f"{name} との接続")
+            self._there[name] = plugged, self._keep(line.run, f"{name} との接続")
         self.lines = {name: plugged.line for name, (plugged, _) in self._there.items()}
 
     def _look_at(self, line: Line) -> None:

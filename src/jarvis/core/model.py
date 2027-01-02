@@ -22,7 +22,7 @@ class ModelError(Exception):
 
 
 class ModelUnreachable(ModelError):
-    """The server of the model does not answer, or stopped half way."""
+    """The model, or its server, does not answer, or stopped half way. Another try may go well."""
 
 
 class ModelMissing(ModelError):

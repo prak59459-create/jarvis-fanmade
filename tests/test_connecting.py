@@ -249,7 +249,10 @@ class VirtualBox:
         self.broken: dict[str, str] = {}
         # It does not react to its button.
         self.deaf = False
+        # Where it notes down which machines there are
+        self.file = config.home() / "VirtualBox" / "VirtualBox.xml"
         self._card = card
+        monkeypatch.setenv("VBOX_USER_HOME", str(self.file.parent))
         monkeypatch.setattr(machine, "manager", lambda: "VBoxManage")
         monkeypatch.setattr(machine, "_run", self._run)
         monkeypatch.setattr(pairing, "addresses", lambda: ["192.168.1.5"])
@@ -277,6 +280,7 @@ class VirtualBox:
                 written.parent.mkdir(parents=True, exist_ok=True)
                 written.write_text("how it is made", encoding="utf-8")
                 self.machines[name] = {}
+                self._note_down(f'<MachineEntry uuid="{{1-2-3}}" src="{written}"/>')
             case "modifyvm", name, *rest:
                 options = [word for word in rest if word.startswith("--")]
                 self.machines[name] |= {
@@ -284,6 +288,10 @@ class VirtualBox:
                 }
             case "unregistervm", name, "--delete":
                 del self.machines[name]
+                self._note_down("")
+            case "unregistervm", "{1-2-3}":
+                self.machines.clear()
+                self._note_down("")
             case "startvm", name, *_:
                 self.running.add(name)
             case "controlvm", name, "acpipowerbutton" if self.deaf:
@@ -296,6 +304,14 @@ class VirtualBox:
             case "showvminfo", name, _:
                 return "\n".join(f'{what}="{how}"' for what, how in self.machines[name].items())
         return ""
+
+    def _note_down(self, entry: str) -> None:
+        self.file.parent.mkdir(exist_ok=True)
+        self.file.write_text(
+            '<?xml version="1.0"?>\n<VirtualBox xmlns="http://www.virtualbox.org/" version="1.12-windows">'
+            f"<Global><MachineRegistry>{entry}</MachineRegistry></Global></VirtualBox>",
+            encoding="utf-8",
+        )
 
 
 @pytest.fixture
@@ -352,8 +368,9 @@ async def test_a_machine_is_made(
     assert "もうあります" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("noticed", [True, False])
 async def test_the_folder_was_taken_somewhere_else(
-    home: Path, image: list[Path], monkeypatch: pytest.MonkeyPatch
+    home: Path, image: list[Path], monkeypatch: pytest.MonkeyPatch, noticed: bool
 ) -> None:
     """All that Home Assistant knows is on the disk, so that is used again."""
     box = VirtualBox(monkeypatch)
@@ -363,10 +380,11 @@ async def test_the_folder_was_taken_somewhere_else(
     (home / "data" / "home_assistant" / "home-assistant.vdi").write_bytes(b"what was set up")
     new = home / "elsewhere"
     (home / "data" / "home_assistant").rename(new)
-    # VirtualBox lists it as one that it can't find.
-    box.machines.clear()
-    with pytest.raises(NotBuilt, match="仮想のパソコンがありません"):
-        await machine.start(home / "data" / "home_assistant")
+    if noticed:
+        # VirtualBox lists it as one that it can't find.
+        box.machines.clear()
+        with pytest.raises(NotBuilt, match="仮想のパソコンがありません"):
+            await machine.start(home / "data" / "home_assistant")
     await machine.start(new, "http://127.0.0.1:8123")
     assert len(image) == 1 and await machine.is_running()
     # It can be reached where it was before.

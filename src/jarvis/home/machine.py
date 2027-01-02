@@ -18,6 +18,7 @@ import zipfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 import psutil
 
@@ -103,13 +104,20 @@ async def start(folder: Path, url: str = "") -> None:
         raise NotBuilt("VirtualBox がありません。")
     if await is_running():
         return
+    disk = folder / _DISK_NAME
+    if disk.exists():
+        for id, file in _entries():
+            if not file.exists():
+                # VirtualBox would go on listing it, and may even take it for the one that there is.
+                with contextlib.suppress(NotBuilt):
+                    await _manage("unregistervm", id)
     if not await is_built():
-        if not (folder / _DISK_NAME).exists():
+        if not disk.exists():
             raise NotBuilt(
                 "仮想のパソコンがありません。「家電をつなぐ…」の「このパソコンに作る…」で作れます。"
             )
         log.warning("VirtualBox has lost the machine; it is made again around its disk")
-        await _make(folder, folder / _DISK_NAME, "" if url == _BEHIND else await _adapter())
+        await _make(folder, disk, "" if url == _BEHIND else await _adapter())
     try:
         await _manage("startvm", NAME, "--type", "headless")
     except NotBuilt as error:
@@ -332,6 +340,23 @@ async def _run(*command: str, limit: float) -> str:
     if process.returncode:
         raise NotBuilt(said.strip()[-1000:] or f"{Path(command[0]).stem}: {process.returncode}")
     return said
+
+
+def _entries() -> Iterator[tuple[str, Path]]:
+    """The machines of this name that VirtualBox knows: what it calls each, and where it is described.
+
+    What VirtualBox prints is in an alphabet that may not have the letters of the folder.
+    """
+    folder = Path(os.environ.get("VBOX_USER_HOME") or Path.home() / ".VirtualBox")
+    try:
+        content = ElementTree.parse(folder / "VirtualBox.xml")
+    except (OSError, ElementTree.ParseError) as error:
+        log.warning("the list of VirtualBox can't be read: %s", error)
+        return
+    for entry in content.iter("{http://www.virtualbox.org/}MachineEntry"):
+        file = folder / entry.get("src", "")
+        if file.name == f"{NAME}.vbox":
+            yield entry.get("uuid", ""), file
 
 
 def _registered() -> str | None:

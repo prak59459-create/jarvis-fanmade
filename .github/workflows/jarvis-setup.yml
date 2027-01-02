@@ -14,6 +14,7 @@ on:
       - src/jarvis/downloads.py
       - src/jarvis/install.py
       - src/jarvis/moving.py
+      - src/jarvis/server.py
       - src/jarvis/services.py
       - src/jarvis/winjob.py
       - src/jarvis/voice/**

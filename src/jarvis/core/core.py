@@ -694,7 +694,10 @@ class Core:
                 problem = f"モデル {self.pool.here.name} がありません。「準備と点検」（setup.bat）で入れてください。"
             case ModelUnreachable():
                 said = instant.EXPERT_UNREACHABLE
-                problem = "Ollama につながりません。Ollama が起動しているか確認してください。"
+                problem = (
+                    "Ollama が動いていません。JARVIS が起動し直します。"
+                    "しばらくしても直らないときは、「準備と点検」で調べてください。"
+                )
             case ModelTooSlow():
                 said = instant.EXPERT_TOO_SLOW
                 problem = ""

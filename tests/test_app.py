@@ -315,19 +315,48 @@ async def test_jarvis_on_the_ipad(
     assert "stopped" not in caplog.text
 
 
+async def test_what_stops_by_mistake_begins_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("jarvis.app._BEGINS_AGAIN", (0.01, 0.02))
+    app = App(Config(), voice=False, screen=Silent)
+    told: list[str] = []
+    monkeypatch.setattr(app, "_tell", told.append)
+    runs = 0
+
+    async def work() -> None:
+        nonlocal runs
+        runs += 1
+        if runs < 5:
+            raise ValueError("a mistake")
+
+    async with asyncio.timeout(5):
+        await app._keep(work, "記憶の整理")
+    assert runs == 5
+    # Once is enough to know that something is wrong.
+    assert told == ["記憶の整理が止まったので、やり直しています: a mistake（詳しくは data/logs/jarvis.log）"]
+    assert caplog.text.count("Traceback") == 4
+
+
 async def test_a_port_that_is_taken(ollama: StubServer, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JARVIS_IPAD_CODE", "ABCDE")
+    monkeypatch.setattr("jarvis.app._TRIES_THE_DOOR", 0.05)
     app = App(load(), voice=False, screen=Silent)
     told: list[str] = []
     monkeypatch.setattr(app, "_tell", told.append)
-    with socket.create_server(("", 0)) as taken:
-        port = taken.getsockname()[1]
-        app.let_ipad_in(IpadConfig(True, port))
-        async with asyncio.timeout(10):
+    async with asyncio.timeout(10):
+        with socket.create_server(("", 0)) as taken:
+            port = taken.getsockname()[1]
+            app.let_ipad_in(IpadConfig(True, port))
             while not told:
                 await asyncio.sleep(0.01)
-    assert f"ポート {port} を開けない" in told[0]
+            await asyncio.sleep(0.2)
+        assert len(told) == 1 and f"ポート {port} を開けない" in told[0]
+        # Now it is free.
+        while not hasattr(app._door, "port"):
+            await asyncio.sleep(0.01)
     app.let_ipad_in(IpadConfig(False))
+    await asyncio.sleep(0.05)
     assert app._open_door is None
 
 

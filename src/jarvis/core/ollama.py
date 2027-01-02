@@ -13,6 +13,11 @@ from .model import Call, Message, ModelError, ModelMissing, ModelUnreachable, To
 
 # What it says about a question that does not fit in differs from model to model.
 _TOO_LONG = re.compile(r"exceed\w* .*\bcontext\b", re.I)
+# What it says if the process of the model has ended, or can't go on.
+_BROKE_OFF = re.compile(
+    r"running the model|runner has .*stopped|(process|server) (has terminated|no longer|not responding)|\bEOF\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -182,7 +187,7 @@ class OllamaModel:
                         continue
                     part = json.loads(line)
                     if "error" in part:
-                        raise ModelError(part["error"])
+                        raise self._trouble(part["error"])
                     said = part.get("message", {})
                     self.calls += [_call(asked) for asked in said.get("tool_calls") or ()]
                     if (piece := said.get("content")) or said.get("thinking"):
@@ -233,11 +238,19 @@ class OllamaModel:
             reason = json.loads(body)["error"]
         except (ValueError, KeyError, TypeError):
             reason = body.decode(errors="replace")[:200]
-        if status == 404:
-            return ModelMissing(f"{self.name}: {reason}")
-        if _TOO_LONG.search(str(reason)):
-            return TooLong(f"{self.name}: {reason}")
-        return ModelError(f"{self.name}: {status} {reason}")
+        return (
+            ModelMissing(f"{self.name}: {reason}") if status == 404 else self._trouble(f"{status} {reason}")
+        )
+
+    def _trouble(self, reason: str) -> ModelError:
+        kind = (
+            TooLong
+            if _TOO_LONG.search(reason)
+            else ModelUnreachable
+            if _BROKE_OFF.search(reason)
+            else ModelError
+        )
+        return kind(f"{self.name}: {reason}")
 
 
 def _described(tool: Tool) -> dict[str, Any]:

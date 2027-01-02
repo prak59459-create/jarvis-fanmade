@@ -7,7 +7,7 @@ import json
 import logging
 import wave
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +22,23 @@ log = logging.getLogger(__name__)
 # Seconds of silence around a sentence. VOICEVOX adds 0.1 s in front, which would only be waiting.
 _BEFORE, _AFTER = 0.02, 0.2
 _KEEP = 200
+# How long a sentence may take, and how long it may take to load the voice. That is for a slow computer that has
+# something else to do.
+_LIMIT, _LOADING = 30.0, 120.0
+# If the engine has ended, it is on its way up again. A sentence can wait for so long.
+_COMES_BACK = 20.0
 
 
 class VoiceError(Exception):
     """No speech could be made."""
+
+
+class VoiceGone(VoiceError):
+    """The engine does not answer. It may come back."""
+
+
+async def _stays_away(within: float) -> bool:
+    return False
 
 
 class Voicevox:
@@ -35,11 +48,21 @@ class Voicevox:
     next time JARVIS starts.
     """
 
-    def __init__(self, http: httpx.AsyncClient, config: VoiceConfig, cache: Path) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        config: VoiceConfig,
+        cache: Path,
+        back: Callable[[float], Awaitable[bool]] = _stays_away,
+    ) -> None:
+        """`back`: waits for so many seconds at most until the engine answers again, and says whether it does."""
         self.name = f"{config.speaker}（{config.style}）"
         self._http = http
         self._config = config
         self._cache = cache
+        self._back = back
+        # It was waited for in vain. The next sentences don't wait as well.
+        self._gone = False
         self._style: int | None = None
         self._version = ""
         self._made: OrderedDict[str, Samples] = OrderedDict()
@@ -47,9 +70,10 @@ class Voicevox:
 
     async def prepare(self) -> None:
         """Finds the configured voice and has the engine load it."""
+        self._gone = False
         self._version = str((await self._get("/version")).json())
         self._style = _find_style((await self._get("/speakers")).json(), self._config)
-        await self._post("/initialize_speaker", {"skip_reinit": "true"})
+        await self._post("/initialize_speaker", {"skip_reinit": "true"}, limit=_LOADING)
 
     async def synthesize(self, text: str) -> Samples:
         key = self._key(text)
@@ -57,7 +81,14 @@ class Voicevox:
             self._made.move_to_end(key)
             return made
         async with self._one_at_a_time:
-            samples = await self._make(text)
+            try:
+                samples = await self._make(text)
+            except VoiceGone:
+                if self._gone or not await self._back(_COMES_BACK):
+                    self._gone = True
+                    raise
+                samples = await self._make(text)
+            self._gone = False
         self._remember(key, samples)
         return samples
 
@@ -110,15 +141,20 @@ class Voicevox:
     async def _get(self, path: str) -> httpx.Response:
         return await self._ask("GET", path)
 
-    async def _post(self, path: str, params: dict[str, str], body: Any = None) -> httpx.Response:
-        return await self._ask("POST", path, params={"speaker": str(self._style), **params}, json=body)
+    async def _post(
+        self, path: str, params: dict[str, str], body: Any = None, limit: float = _LIMIT
+    ) -> httpx.Response:
+        params = {"speaker": str(self._style), **params}
+        return await self._ask("POST", path, limit, params=params, json=body)
 
-    async def _ask(self, method: str, path: str, **details: Any) -> httpx.Response:
+    async def _ask(self, method: str, path: str, limit: float = _LIMIT, **details: Any) -> httpx.Response:
         try:
-            answer = await self._http.request(method, path, timeout=60, **details)
-            answer.raise_for_status()
+            answer = await self._http.request(method, path, timeout=limit, **details)
         except httpx.HTTPError as error:
-            raise VoiceError(f"{path}: {type(error).__name__}: {error}") from error
+            raise VoiceGone(f"{path}: {type(error).__name__}: {error}") from error
+        if answer.is_error:
+            # Its address would tell what was to be said.
+            raise VoiceError(f"{path}: {answer.status_code} {answer.text[:100]}")
         return answer
 
 

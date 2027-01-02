@@ -769,7 +769,7 @@ AI モデルなどの約 12 GB は、好きなドライブに置けます。何�
 | `config.toml` | 設定 |
 | `data\jarvis.db` | 覚えたこと、会話、頼んだことと答え、予約、操作の記録、選んだフォルダの書類の文 |
 | `mcp.json`、`data\mcp` | 足した道具と、そのサインインの記録（暗号化されています） |
-| `data\logs` | 動作の記録。思わぬエラーが起きたときは、頼んだ文も残ることがあります。読み上げた文は `voicevox.log` に残り、次に起動したときに消えます |
+| `data\logs` | 動作の記録。思わぬエラーが起きたときは、頼んだ文も残ることがあります |
 | `data\cloud` | クラウドの AI を使った日時、サービス、秒数、料金。話した内容は入りません |
 | `data\bench` | 測定の結果 |
 | `data\voice` | よく使う返事の声 |
@@ -834,7 +834,8 @@ jarvis-fanmade/
 │  ├─ window/               Windows の画面（Qt）
 │  ├─ console.py / commands.py   コマンドプロンプトの中の会話、「/」で始まる命令
 │  ├─ store.py / keys.py / config.py   覚えておくもの、キー、設定の読み書き
-│  ├─ services.py / team.py / winjob.py   Ollama と VOICEVOX の起動と後始末、AI をそろえる
+│  ├─ server.py / services.py / winjob.py   Ollama と VOICEVOX の起動、見張り、後始末
+│  ├─ team.py               AI をそろえる
 │  ├─ install.py / downloads.py / moving.py   準備の中身
 │  └─ doctor.py / hearing.py / bench.py / compare.py   点検、聞こえ方の確認、測定、比較
 ├─ ipad/                    iPad のアプリ（SwiftUI）

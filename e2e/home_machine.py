@@ -102,9 +102,7 @@ async def move(folder: Path, url: str, link: Link) -> None:
             # VirtualBox keeps the files open for a moment.
             assert time.monotonic() - began < 120
             await asyncio.sleep(2)
-    while await machine.is_built():
-        assert time.monotonic() - began < 180, await machine._manage("list", "vms")
-        await asyncio.sleep(2)
+    # For a while VirtualBox goes by what it has read before.
     print(f"moved after {time.monotonic() - began:.0f} s: {await machine._manage('list', 'vms')}")
     began = time.monotonic()
     await start(new, url)
@@ -114,7 +112,7 @@ async def move(folder: Path, url: str, link: Link) -> None:
     async with asyncio.timeout(120):
         while link.status is not Status.ONLINE:
             await asyncio.sleep(0.1)
-    print(f"connected; {len(await link.everything())} things")
+    print(f"connected; {len(await link.everything())} things: {await machine._manage('list', 'vms')}")
     running.cancel()
 
 
