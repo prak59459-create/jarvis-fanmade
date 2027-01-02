@@ -211,7 +211,7 @@ async def test_services_that_are_there_are_used(
         "/model groq",
         "/model",
     )
-    asked = lines.index("        … Groq で調べています")
+    asked = lines.index("        Groq で調べています…")
     assert lines.index("JARVIS（Groq）  晴れです。") > asked
     assert "        出典: 天気の例  https://example.com/" in lines
     assert any(line.startswith("今日クラウドの AI に送った回数: Groq 1 回、Gemini 0 回") for line in lines)

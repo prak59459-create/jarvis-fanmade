@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from enum import StrEnum
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,8 @@ class Task:
         # Who works on it, once that is known.
         self.who = ""
         self.created = time.perf_counter()
+        # What several do for it side by side
+        self.parts: list[Task] = []
         self._on_change = on_change
         self._settled = asyncio.Event()
 
@@ -145,6 +147,19 @@ class TaskManager:
         job.add_done_callback(lambda job: self._over(task, job))
         self._on_change()
         return task
+
+    @contextmanager
+    def part(self, whole: Task, title: str) -> Iterator[Task]:
+        """A piece of some work, to be shown by itself as long as this lasts."""
+        self._count += 1
+        part = Task(self._count, title, self._on_change)
+        whole.parts.append(part)
+        self._on_change()
+        try:
+            yield part
+        finally:
+            whole.parts.remove(part)
+            self._on_change()
 
     async def cancel_all(self) -> int:
         """Ends everything, waiting or running; returns how many there were."""

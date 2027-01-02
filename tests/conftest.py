@@ -121,11 +121,17 @@ class Cloud:
         self._stub = stub
 
     def answers(self, provider: Provider, *answers: Any) -> None:
-        """What a service answers to one question after the other; the last answer is given again and again."""
+        """What a service answers to one question after the other; the last answer is given again and again.
+
+        An answer can also be a function of the request.
+        """
         left = list(answers)
-        self._stub.routes[f"POST /{provider.id}/chat/completions"] = lambda request: (
-            left.pop(0) if len(left) > 1 else left[0]
-        )
+
+        def answer(request: Any) -> Any:
+            given = left.pop(0) if len(left) > 1 else left[0]
+            return given(request) if callable(given) else given
+
+        self._stub.routes[f"POST /{provider.id}/chat/completions"] = answer
         self.has_key(provider)
 
     def has_key(self, provider: Provider) -> None:

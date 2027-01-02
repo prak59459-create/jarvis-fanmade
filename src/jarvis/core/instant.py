@@ -44,8 +44,10 @@ CODE_ON_SCREEN = "画面に表示しました。"
 CUT_SHORT = "長いので、ここで切りました。「続きを書いて」と言えば、続けます。"
 # Only shown, not said.
 NO_OPINION = "（答えがありませんでした）"
+NOT_PUT_TOGETHER = "調べましたが、一つにまとめられませんでした。分かったことは、画面に表示しました。"
 SHARED_OUT = "はい、それぞれ進めます。"
 ASKING_EVERYBODY = "はい、みんなに聞いてみます。"
+TALKING_IT_OVER = "はい、みんなで話し合ってみます。"
 NOT_SENT = "わかりました。外には送りません。"
 LEFT_ALONE = "わかりました。やめておきます。"
 NO_ANSWER = "お返事がありませんでした。"
@@ -267,6 +269,7 @@ class Work(StrEnum):
     ADVISE = "advise"
     EXPLAIN = "explain"
     SEARCH = "search"
+    RESEARCH = "research"
     OTHER = "other"
 
 
@@ -367,6 +370,7 @@ _STARTING: dict[Work, tuple[str, ...]] = {
     Work.ADVISE: ("そうですね、考えてみます。", "はい、考えてみます。"),
     Work.EXPLAIN: ("はい、お答えします。", "はい、ご説明します。"),
     Work.SEARCH: ("はい、お調べします。", "調べてみます。"),
+    Work.RESEARCH: ("はい、詳しくお調べします。少しお時間をください。",),
     Work.OTHER: ("少々お待ちください。", "はい、少しお待ちください。"),
 }
 
@@ -394,8 +398,8 @@ def fixed_phrases(services: Iterable[str] = ()) -> list[str]:
         CUT_SHORT,
     ]
     phrases += [EXPERT_UNREACHABLE, EXPERT_MISSING, EXPERT_TOO_SLOW, EXPERT_FAILED, TOO_LONG]
-    phrases += [SHARED_OUT, ASKING_EVERYBODY, NOT_SENT, *_SWITCHED.values()]
+    phrases += [SHARED_OUT, ASKING_EVERYBODY, TALKING_IT_OVER, NOT_SENT, *_SWITCHED.values()]
     phrases += [LEFT_ALONE, NOT_ALLOWED, DEED_FAILED]
-    phrases += [SEARCH_FAILED, NOBODY_ANSWERED, NOBODY_OUTSIDE]
+    phrases += [SEARCH_FAILED, NOT_PUT_TOGETHER, NOBODY_ANSWERED, NOBODY_OUTSIDE]
     phrases += [say(who) for who in services for say in (i_ask, may_i_ask, switched)]
     return list(dict.fromkeys(segment.text for phrase in phrases for segment in cut(phrase)))

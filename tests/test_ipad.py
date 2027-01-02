@@ -28,6 +28,7 @@ from jarvis.core.events import (
     MicrophoneTurned,
     Opinion,
     Panel,
+    PartLookedUp,
     Preferred,
     Problem,
     Rings,
@@ -66,6 +67,10 @@ def test_what_is_said_is_put_together_as_in_the_window() -> None:
             JarvisSaid(1, "Bye.", Source.EXPERT, first=False, by="Groq", new_line=False),
             LookedUp(1, (("Python", "https://python.org"), ("", "https://example.com"))),
             Opinion(1, "Gemini", "同じです。"),
+            Opinion(1, "Gemini", "違います。", reconsidered=True),
+            Asking(1, "Groq", True, "値段の動き"),
+            PartLookedUp(1, "値段の動き", "Groq", "- 下がった", (("店の例", "https://example.com"),)),
+            PartLookedUp(1, "色の種類"),
             Problem("上限です。"),
             Aside("覚えました: コーヒーは無糖"),
         )
@@ -80,6 +85,10 @@ def test_what_is_said_is_put_together_as_in_the_window() -> None:
             ["こうです。短いです。", "print('Hello')\nprint('World')", "- See you. Bye."],
         ),
         ("opinion", "Gemini の答え", ["同じです。"]),
+        ("opinion", "Gemini の見直した答え", ["違います。"]),
+        ("aside", "", ["「値段の動き」を Groq で調べています…"]),
+        ("opinion", "値段の動き", ["- 下がった"]),
+        ("opinion", "色の種類", ["（調べられませんでした）"]),
         ("problem", "", ["上限です。"]),
         ("aside", "", ["覚えました: コーヒーは無糖"]),
     ]
@@ -89,6 +98,7 @@ def test_what_is_said_is_put_together_as_in_the_window() -> None:
         ("Python", "https://python.org"),
         ("https://example.com", "https://example.com"),
     ]
+    assert board.everything()["entries"][7]["pages"] == [("店の例", "https://example.com")]
     # Only what is new is told while an answer grows.
     assert news[4] == {"more": {"id": 4, "text": "短いです。", "code": False}}
     assert news[6] == {"more": {"id": 4, "text": "\nprint('World')", "code": True}}

@@ -156,6 +156,14 @@ class Asking:
     turn: int
     who: str
     search: bool
+    # The question itself, if it is only a part of what the user has asked
+    what: str = ""
+
+    @property
+    def shown(self) -> str:
+        """For the screens: it is a sign that something has left the computer."""
+        about = f"「{self.what}」を " if self.what else ""
+        return f"{about}{self.who} {'で調べています…' if self.search else 'に質問を送りました'}"
 
 
 @dataclass(frozen=True)
@@ -165,6 +173,28 @@ class Opinion:
     turn: int
     who: str
     text: str
+    # It has read what the others have answered.
+    reconsidered: bool = False
+
+    @property
+    def title(self) -> str:
+        return f"{self.who} の{'見直した' if self.reconsidered else ''}答え"
+
+
+@dataclass(frozen=True)
+class PartLookedUp:
+    """What was found about one part of a question that is looked up from several sides."""
+
+    turn: int
+    question: str
+    who: str = ""
+    # Empty if nobody has found anything
+    text: str = ""
+    pages: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def shown(self) -> str:
+        return self.text or "（調べられませんでした）"
 
 
 @dataclass(frozen=True)
@@ -229,6 +259,7 @@ type Event = (
     | Remembered
     | Asking
     | Opinion
+    | PartLookedUp
     | LookedUp
     | ErrandOver
     | Problem

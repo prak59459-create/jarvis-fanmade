@@ -115,8 +115,13 @@ class Expert(Protocol):
         """The answer piece by piece. An empty piece only says that the expert is at work."""
         ...
 
-    def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
-        """One answer made from the answers of several experts."""
+    def work_on(
+        self,
+        messages: Sequence[Message],
+        job: Job = Job.WRITE,
+        on_delivered: Callable[[], None] = lambda: None,
+    ) -> AsyncGenerator[str]:
+        """The answer to a request that is worded already, such as to put together what several have found."""
         ...
 
 
@@ -240,8 +245,15 @@ class LocalExpert:
                 messages.append({"role": "tool", "tool_name": call.name, "content": found})
                 yield ""
 
-    async def put_together(self, messages: Sequence[Message]) -> AsyncGenerator[str]:
-        pieces = self.model.stream(messages, max_tokens=self._max_tokens)
+    async def work_on(
+        self,
+        messages: Sequence[Message],
+        job: Job = Job.WRITE,
+        on_delivered: Callable[[], None] = lambda: None,
+    ) -> AsyncGenerator[str]:
+        pieces = self.model.stream(
+            messages, max_tokens=longest(job, self._max_tokens), on_delivered=on_delivered
+        )
         async with aclosing(in_time(pieces, self._timeout)) as timed:
             async for piece in timed:
                 yield piece

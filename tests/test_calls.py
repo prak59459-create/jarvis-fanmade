@@ -9,10 +9,10 @@ from test_core import DELIVERED, Table, with_hands
 from jarvis.core import calls, core
 from jarvis.core.calls import Call, Reaction, Tone
 from jarvis.core.cloud import GEMINI
-from jarvis.core.core import Consent
 from jarvis.core.events import Aside, Rings, Source, WaitsForYes
 from jarvis.core.hands import CannotDo, Deed, Done, Leave
 from jarvis.core.model import ModelError
+from jarvis.core.router import Consent
 
 
 @pytest.fixture

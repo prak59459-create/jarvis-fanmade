@@ -10,11 +10,11 @@ from test_core import DELIVERED, Hands, Table, ready, soon, source
 from jarvis.core import instant
 from jarvis.core.cloud import GROQ
 from jarvis.core.conversation import Turn
-from jarvis.core.core import Consent
 from jarvis.core.events import ErrandOver, Outcome, Source
 from jarvis.core.hands import Deed, Done
 from jarvis.core.mind import Known, NoMind
 from jarvis.core.model import Call, ModelError
+from jarvis.core.router import Consent
 
 __all__ = ["soon"]
 
@@ -103,6 +103,32 @@ async def test_what_was_private_stays_here_and_names_are_hidden(cloud: Cloud, mi
     said = [message["content"] for message in request["messages"]]
     assert said[1:] == ["なぜ空は青いの", "持ち主さんさん、光が散るからです。", "なぜ海は青いの"]
     assert mind.asked[-1] == ("なぜ海は青いの", True, False)
+
+
+async def test_who_words_what_goes_out_is_not_told_what_must_not(cloud: Cloud, mind: Mind) -> None:
+    mind.known = Known(("短く答えて",), ("住まいは港の近く",), private=True)
+    table = table_with(mind)
+    plan = "量子計算機の技術はどこまで進んだか\n量子計算機を作る会社の動き"
+    table.expert.scripts = [[DELIVERED, plan], [DELIVERED, "順調です。"]]
+    ready(cloud, table, answer=events("- 誤りが減った"))
+    await table.say("量子計算機の今の様子を詳しく調べて")
+    await table.quiet()
+    split, report = table.expert.asked
+    assert last_of(split) == "量子計算機の今の様子を詳しく調べて"
+    assert "短く答えて" in report[0]["content"] and "港の近く" not in str(table.expert.asked)
+    assert not mind.kept[-1].private
+
+
+async def test_what_one_of_several_says_is_read_by_the_others(cloud: Cloud, mind: Mind) -> None:
+    """So the expert here gets to know no more than they do."""
+    mind.known = Known(facts=("卵が食べられない子がいる",), private=True)
+    table = table_with(mind)
+    table.expert.scripts = [[DELIVERED, "和食です。"], ["和食がいいでしょう。"]]
+    ready(cloud, table, answer=events("洋食です。"))
+    await table.say("みんなに聞いて、夕飯は何がいい")
+    await table.quiet()
+    assert "卵" not in str(table.expert.asked)
+    assert table.heard[-1] == (Source.EXPERT, "和食がいいでしょう。")
 
 
 async def test_a_question_about_the_last_one_is_understood_with_it(mind: Mind) -> None:

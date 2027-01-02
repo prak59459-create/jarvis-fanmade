@@ -29,6 +29,10 @@ class LimitReached(ModelError):
         self.wait = wait
 
 
+class Garbled(ModelError):
+    """The service can't read what its own model has written. It happens now and then, but seldom twice."""
+
+
 class NoMoney(LimitReached):
     """No more requests because they cost more than there is on the account."""
 
@@ -326,6 +330,8 @@ def _failure(error: Any, status: int, wait: str | None) -> ModelError:
     reason = f"{status} {reason}"[:300]
     if "context_length_exceeded" in reason:
         return TooLong(reason)
+    if "output_parse_failed" in reason:
+        return Garbled(reason)
     if status == 402:
         return NoMoney(reason, _NO_MONEY_WAIT)
     if status in (413, 429):

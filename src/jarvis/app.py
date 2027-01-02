@@ -31,7 +31,7 @@ from .config import (
 from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
-from .core.core import Consent, Core
+from .core.core import Core
 from .core.events import (
     Aside,
     EventBus,
@@ -49,6 +49,7 @@ from .core.model import ModelError, ModelMissing
 from .core.ollama import OllamaModel, client
 from .core.pool import Pool
 from .core.quick import QuickAI
+from .core.router import Consent
 from .gateway.gateway import Gateway
 from .gateway.record import Entry, Record
 from .home import machine, sign_in, view

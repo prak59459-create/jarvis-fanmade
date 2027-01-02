@@ -2,7 +2,7 @@
 
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -18,6 +18,7 @@ from ..core.events import (
     MicrophoneTurned,
     Opinion,
     Panel,
+    PartLookedUp,
     Preferred,
     Problem,
     Rings,
@@ -57,6 +58,10 @@ class Entry:
     pages: list[tuple[str, str]] = field(default_factory=list)
     # Seconds since 1970
     at: float = field(default_factory=lambda: round(time.time(), 1))
+
+
+def _named(pages: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(title or url, url) for title, url in pages[:_MOST_PAGES]]
 
 
 class Board:
@@ -130,13 +135,15 @@ class Board:
                 return self._add("user", text)
             case JarvisSaid():
                 return self._say(event)
-            case Asking(who=who, search=search):
-                return self._add("aside", f"{who} {'で調べています…' if search else 'に質問を送りました'}")
-            case Opinion(who=who, text=text):
-                return self._add("opinion", text, name=f"{who} の答え")
+            case Asking():
+                return self._add("aside", event.shown)
+            case Opinion(text=text):
+                return self._add("opinion", text, name=event.title)
+            case PartLookedUp(question=question, pages=pages):
+                return self._add("opinion", event.shown, name=question, pages=pages)
             case LookedUp(turn=turn, pages=pages):
                 entry = self._answers.get(turn) or self._new("aside")
-                entry.pages = [(title or url, url) for title, url in pages[:_MOST_PAGES]]
+                entry.pages = _named(pages)
                 return {"entry": asdict(entry)}
             case Aside(text=text):
                 return self._add("aside", text)
@@ -179,9 +186,10 @@ class Board:
         last.text += more
         return {"more": {"id": entry.id, "text": more, "code": event.code}}
 
-    def _add(self, kind: str, text: str, *, name: str = "") -> News:
+    def _add(self, kind: str, text: str, *, name: str = "", pages: Sequence[tuple[str, str]] = ()) -> News:
         entry = self._new(kind, name=name)
         entry.parts.append(Part(text))
+        entry.pages = _named(pages)
         return {"entry": asdict(entry)}
 
     def _new(self, kind: str, *, name: str = "") -> Entry:

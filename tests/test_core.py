@@ -14,7 +14,7 @@ from jarvis.config import home
 from jarvis.core import core, instant
 from jarvis.core.calls import Tone
 from jarvis.core.cloud import GEMINI, GROQ, LimitReached, Provider
-from jarvis.core.core import Consent, Core
+from jarvis.core.core import Core
 from jarvis.core.events import (
     Asking,
     Errands,
@@ -34,7 +34,7 @@ from jarvis.core.hands import CannotDo, Deed, Done, Leave, NoHands, Tool
 from jarvis.core.model import Call, Message, ModelError, ModelMissing, ModelUnreachable, TooLong
 from jarvis.core.pool import Pool
 from jarvis.core.quick import QuickAI
-from jarvis.core.router import Job
+from jarvis.core.router import Consent, Job
 from jarvis.core.text import cut
 from jarvis.core.usage import Usage
 
@@ -262,7 +262,7 @@ class Table:
     def connect(self, cloud: Cloud) -> None:
         """Gives JARVIS a key for the services that answer."""
         usage = Usage(home(), daily_requests=100, monthly_dollars=0)
-        self.core._pool = Pool(self.here, usage, cloud.services, patience=2)
+        self.core.pool = Pool(self.here, usage, cloud.services, patience=2)
 
     def _sleep(self) -> None:
         self.slept += 1
@@ -825,8 +825,8 @@ async def test_a_short_rest_of_the_search_is_waited_for(cloud: Cloud, stub: Stub
     assert len([e for e in table.events if isinstance(e, Asking)]) == 1
 
     # Whoever knows that nobody can search right now says so.
-    for expert in table.core._pool._outside(Job.SEARCH, search=True):
-        table.core._pool.failed(expert, LimitReached("slow down", 0.5))
+    for expert in table.core.pool._outside(Job.SEARCH, search=True):
+        table.core.pool.failed(expert, LimitReached("slow down", 0.5))
     cloud.answers(GROQ, events("雨です。"))
     await table.say("明日の東京の天気を教えて")
     assert table.heard == [(Source.INSTANT, instant.SEARCH_QUEUED)]
@@ -1117,7 +1117,7 @@ async def test_several_answer_side_by_side_and_are_put_together(cloud: Cloud) ->
 async def test_nobody_waits_long_for_the_last_of_several(
     cloud: Cloud, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("jarvis.core.core._LATE_ANSWER_LIMIT", 0.05)
+    monkeypatch.setattr("jarvis.core.inquiry._LATE_ANSWER_LIMIT", 0.05)
     table = Table()
     table.expert.scripts = [[DELIVERED, "手元の意見。"], ["二人とも賛成です。"]]
     cloud.answers(GROQ, events("グロックの意見。"))

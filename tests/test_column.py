@@ -1,12 +1,12 @@
 """What comes in at the bottom, as it gets painted."""
 
 from conftest import Desk
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
-from jarvis.core.events import JarvisSaid, Source, UserSaid
+from jarvis.core.events import Asking, JarvisSaid, Opinion, PartLookedUp, Source, UserSaid
 from jarvis.tell import Finding
-from jarvis.window.chat import Bubble, Conversation
+from jarvis.window.chat import Bubble, Conversation, Words
 from jarvis.window.column import Column
 from jarvis.window.report import Report
 
@@ -67,6 +67,31 @@ def test_the_lines_of_a_report_are_never_cut_off(desk: Desk, screen: QApplicatio
     report.clear()
     assert not (inner := report.widget()) or not inner.findChildren(QLabel)
     report.close()
+
+
+def test_what_several_have_found_is_shown_by_itself(screen: QApplication) -> None:
+    talk = Conversation()
+    followed: list[str] = []
+    talk.followed.connect(followed.append)
+    talk.show_event(Asking(1, "Groq", True, "値段の動き"))
+    found = "- 春に下がった（店の例 2026年4月）\n- 秋に上がった"
+    talk.show_event(PartLookedUp(1, "値段の動き", "Groq", found, (("店の例", "https://example.com/"),)))
+    talk.show_event(PartLookedUp(1, "色の種類"))
+    talk.show_event(Opinion(1, "Groq", "青です。", reconsidered=True))
+    asking, prices, colours, opinion = (
+        [label.text() for label in bubble.findChildren(QLabel)]
+        + [part.toPlainText() for part in bubble._parts if isinstance(part, Words)]
+        for bubble in talk._bubbles
+    )
+    assert asking == ["「値段の動き」を Groq で調べています…"]
+    assert prices == ["値段の動き", "•  春に下がった（店の例 2026年4月）\n•  秋に上がった", "出典: 店の例"]
+    assert colours == ["色の種類", "（調べられませんでした）"]
+    assert opinion == ["Groq の見直した答え", "青です。"]
+    sources = talk._bubbles[1]._parts[-1]
+    assert isinstance(sources, Words)
+    sources.anchorClicked.emit(QUrl("https://example.com/"))
+    assert followed == ["https://example.com/"]
+    talk.close()
 
 
 def test_the_bubbles_never_lie_on_top_of_each_other(desk: Desk, screen: QApplication) -> None:

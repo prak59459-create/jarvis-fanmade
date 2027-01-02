@@ -2,7 +2,7 @@
 
 import asyncio
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 
 from prompt_toolkit import PromptSession, print_formatted_text
 from prompt_toolkit.formatted_text import FormattedText
@@ -18,6 +18,7 @@ from .core.events import (
     LookedUp,
     MicrophoneTurned,
     Opinion,
+    PartLookedUp,
     Problem,
     State,
     StateChanged,
@@ -83,15 +84,17 @@ class Console:
             case JarvisSaid(text=text, first=first, by=by):
                 name = f"JARVIS（{by}）  " if by else "JARVIS  "
                 self._print((_JARVIS, name if first else "        "), ("", text))
-            case Asking(who=who, search=search):
-                self._print(
-                    (_NOTE, f"        … {who} {'で調べています' if search else 'に質問を送りました'}")
-                )
-            case Opinion(who=who, text=text):
-                self._print((_NOTE, f"        [{who}] {text}"))
+            case Asking():
+                self._print((_NOTE, f"        {event.shown}"))
+            case Opinion(text=text):
+                self._print((_NOTE, f"        [{event.title}] {text}"))
+            case PartLookedUp(question=question, pages=pages):
+                self._print((_NOTE, f"        [{question}]"))
+                for line in event.shown.splitlines():
+                    self._print((_NOTE, f"        {line}"))
+                self._show_pages(pages)
             case LookedUp(pages=pages):
-                for title, url in pages[:_MOST_PAGES]:
-                    self._print((_NOTE, f"        出典: {title}  {url}"))
+                self._show_pages(pages)
             case Aside(text=text):
                 self._print((_NOTE, f"        {text}"))
             case Problem(text=text):
@@ -106,6 +109,10 @@ class Console:
 
     def _toolbar(self) -> str:
         return f" {self._state}   Enter: 黙る・会話の開始と終了   /help   /quit"
+
+    def _show_pages(self, pages: Sequence[tuple[str, str]]) -> None:
+        for title, url in pages[:_MOST_PAGES]:
+            self._print((_NOTE, f"        出典: {title}  {url}"))
 
     def _print(self, *parts: tuple[str, str]) -> None:
         if self._terminal:
