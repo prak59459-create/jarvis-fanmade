@@ -59,7 +59,7 @@ TLS 1.3 では、iPadOS の側で同じことができません（2026 年 12 �
 
 ### アプリ：SwiftUI だけで作る
 
-外の部品は使いません。IPA は約 0.7 MB です。GitHub Actions の Mac で作り、模擬の iPad で、本物の JARVIS CORE につないで試します。
+外の部品は使いません。IPA は約 1 MB です。GitHub Actions の Mac で作り、模擬の iPad で、本物の JARVIS CORE につないで試します。
 
 ### 測定
 
