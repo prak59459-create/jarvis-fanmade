@@ -7,6 +7,8 @@ final class DisplayTests: XCTestCase {
     private static let code = "ABCDEFGHJKMNPQRSTVWXYZ012"
     private static let invitation =
         "jarvis-fanmade://pair?name=DESKTOP-JARVIS&port=11437&code=\(code)&host=127.0.0.1"
+    /// How long something may take. A Mac that plays an iPad for the tests is slow at times.
+    private static let patience: TimeInterval = 40
 
     override func setUp() async throws {
         continueAfterFailure = false
@@ -101,8 +103,11 @@ final class DisplayTests: XCTestCase {
         use.tap()
         try comes(app.staticTexts["止めているもの"].firstMatch)
         XCTAssertEqual(use.value as? String, "0")
-        timer.swipeLeft()
-        app.buttons["消す"].firstMatch.tap()
+        // To swipe over the name alone is too short a way.
+        app.cells.containing(.staticText, identifier: "タイマー").firstMatch.swipeLeft()
+        let drop = app.buttons["消す"].firstMatch
+        try comes(drop)
+        drop.tap()
         try goes(timer)
         app.buttons["完了"].tap()
 
@@ -227,7 +232,7 @@ final class DisplayTests: XCTestCase {
     }
 
     @MainActor private func comes(_ element: XCUIElement, line: UInt = #line) throws {
-        if !element.waitForExistence(timeout: 15) {
+        if !element.waitForExistence(timeout: Self.patience) {
             take("missing")
             XCTFail("\(element) does not come", line: line)
             throw Stop()
@@ -235,7 +240,7 @@ final class DisplayTests: XCTestCase {
     }
 
     @MainActor private func goes(_ element: XCUIElement, line: UInt = #line) throws {
-        if !element.waitForNonExistence(timeout: 15) {
+        if !element.waitForNonExistence(timeout: Self.patience) {
             take("still there")
             XCTFail("\(element) does not go away", line: line)
             throw Stop()
@@ -247,7 +252,7 @@ final class DisplayTests: XCTestCase {
         let state = app.staticTexts["state"]
         let expected = NSPredicate(format: "exists == true AND label == %@", words)
         let seen = XCTNSPredicateExpectation(predicate: expected, object: state)
-        if XCTWaiter().wait(for: [seen], timeout: 15) != .completed {
+        if XCTWaiter().wait(for: [seen], timeout: Self.patience) != .completed {
             take("not what was expected")
             XCTFail("\(state.exists ? state.label : "nothing") is shown, and not \(words)", line: line)
             throw Stop()

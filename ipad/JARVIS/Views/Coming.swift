@@ -154,6 +154,8 @@ private struct Add: View {
                     .buttonStyle(.borderless)
                     .disabled(text.allSatisfy(\.isWhitespace))
             }
+            // Otherwise the line below begins at the button, whose text is the first.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))], spacing: 10) {
                 ForEach(Self.minutes, id: \.self) { minutes in
                     Button {
