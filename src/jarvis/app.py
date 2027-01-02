@@ -15,7 +15,7 @@ from typing import Any, Protocol
 import httpx
 import numpy as np
 
-from . import agenda, commands, downloads, health, keys, places, services, system, team, weather
+from . import agenda, commands, downloads, health, keys, places, services, speed, system, team, weather
 from . import config as settings
 from .backup import copies
 from .backup.daily import Daily
@@ -33,7 +33,17 @@ from .console import Console
 from .core import instant
 from .core.cloud import PROVIDERS
 from .core.core import Core
-from .core.events import Aside, EventBus, Experts, MicrophoneTurned, Panel, Preferred, Problem, Recorded
+from .core.events import (
+    Aside,
+    EventBus,
+    Experts,
+    MicrophoneTurned,
+    Panel,
+    Preferred,
+    Problem,
+    Recorded,
+    Waited,
+)
 from .core.expert import HERE
 from .core.hands import CannotDo, Deed, Leave
 from .core.model import ModelError, ModelMissing
@@ -194,7 +204,7 @@ class App:
                 await asyncio.gather(*self._replies, *self._jobs, return_exceptions=True)
 
     async def _start(self, at_end: AsyncExitStack[Any]) -> None:
-        config = self._config
+        config, began = self._config, time.perf_counter()
         store, trouble = await asyncio.to_thread(copies.open_memory)
         at_end.callback(store.close)
         store.complain = self._tell
@@ -250,12 +260,16 @@ class App:
         self._keep(self._daily.run, "毎日の控え")
         helpers = lambda: [one for one in (server, self._studio.engine) if one]  # noqa: E731
         self._keep(health.Diary(helpers).run, "稼働の記録")
+        self._keep(speed.Stopwatch(self._bus).run, "返事の速さの記録")
         if self._with_voice:
             self._keep(self._studio.keep_up, "VOICEVOX の見守り")
             self._keep(self._studio.read, "読み上げ")
             self._listener = await self._open_ears(core)
         waits = self._listener and self._begins is Mode.STANDBY
         core.announce(instant.READY_WHEN_CALLED if waits else instant.READY)
+        took = time.perf_counter() - began
+        log.info("JARVIS was ready after %.1f s", took)
+        self._bus.publish(Waited("start", "jarvis", False, took))
         if self._listener:
             self._listener.mode = self._begins
         else:

@@ -81,12 +81,12 @@ class Diary:
         self._busy = sum(self._own.cpu_times()[:2])
 
     async def run(self) -> None:
-        await asyncio.to_thread(_make_room)
+        await asyncio.to_thread(_table().make_room)
         await asyncio.sleep(_FIRST_LOOK)
         while True:
             reading = await self.look()
             try:
-                await asyncio.to_thread(_add, reading)
+                await asyncio.to_thread(_table().add, str(reading))
             except OSError as error:
                 log.warning("nothing is noted about how JARVIS fares: %s", error)
             await asyncio.sleep(_LOOK_AGAIN)
@@ -145,31 +145,16 @@ def _processes(helper: Server) -> list[psutil.Process]:
         return []
 
 
-def _make_room() -> None:
-    with suppress(OSError):
-        lines = file().read_text("utf-8").splitlines()
-        if len(lines) > _MOST:
-            disk.write(file(), "\n".join([_HEAD, *lines[-_KEPT:], ""]))
-
-
-def _add(reading: Reading) -> None:
-    file().parent.mkdir(parents=True, exist_ok=True)
-    with file().open("a", encoding="utf-8") as diary:
-        if not diary.tell():
-            diary.write(_HEAD + "\n")
-        diary.write(f"{reading}\n")
-
-
-_HEAD = ",".join(field.name for field in fields(Reading))
+def _table() -> disk.Table:
+    return disk.Table(file(), ",".join(field.name for field in fields(Reading)), _MOST, _KEPT)
 
 
 def readings() -> list[Reading]:
     """All that was noted down, the oldest first."""
     found = []
-    with suppress(OSError):
-        for line in file().read_text("utf-8", errors="replace").splitlines():
-            with suppress(ValueError):
-                found.append(Reading.of(line))
+    for line in _table().lines():
+        with suppress(ValueError):
+            found.append(Reading.of(line))
     return found
 
 

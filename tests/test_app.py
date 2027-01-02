@@ -117,6 +117,15 @@ def test_a_typed_conversation(ollama: StubServer, home: Path) -> None:
     assert {r["model"] for r in requests if r["keep_alive"] == 0} == {"small", "big"}
     assert all(r["options"]["num_gpu"] == 0 for r in requests if r["model"] == "small")
     assert "first reply after" in (home / "data" / "logs" / "jarvis.log").read_text(encoding="utf-8")
+    # How long it took is known later as well, but not what it was about.
+    noted = (home / "data" / "logs" / "waits.csv").read_text(encoding="utf-8")
+    assert [line.split(",")[1:3] for line in noted.splitlines()[1:]] == [
+        ["start", "jarvis"],
+        ["first reply", "instant"],
+        ["first reply", "quick"],
+        ["first reply", "instant"],
+        ["answer", "expert"],
+    ]
 
 
 def test_without_ollama_it_still_starts_and_says_why(home: Path) -> None:

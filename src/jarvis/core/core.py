@@ -27,6 +27,7 @@ from .events import (
     State,
     StateChanged,
     UserSaid,
+    Waited,
     WaitsForYes,
 )
 from .expert import HERE, Expert
@@ -218,7 +219,7 @@ class Core:
             return
 
         def begun() -> None:
-            log.info("the claps were answered after %.0f ms", (time.perf_counter() - called) * 1000)
+            self.bus.publish(Waited("claps", Source.INSTANT, True, time.perf_counter() - called))
 
         self.mouth.interrupt()
         self.bus.publish(JarvisSaid(0, instant.CALLED, Source.INSTANT))
@@ -716,7 +717,8 @@ class Core:
 
     def say(self, turn: Turn, text: str, source: Source, tone: Tone | None = None) -> None:
         self.bus.publish(JarvisSaid(turn.id, text, source))
-        speech = self.mouth.open(urgent=True, on_start=lambda: note(turn, "first reply"), tone=tone)
+        begun = lambda: note(self.bus, turn, "first reply", source)  # noqa: E731
+        speech = self.mouth.open(urgent=True, on_start=begun, tone=tone)
         read(speech, text)
 
     def _refresh_state(self) -> None:

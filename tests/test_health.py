@@ -14,6 +14,7 @@ from jarvis.health import Diary, Reading, Run
 from jarvis.server import Server
 
 NOW = datetime.now().replace(microsecond=0)
+HEAD = "at,hours,jarvis,ollama,voicevox,threads,open,tasks,cpu,returns"
 
 
 def reading(hours: float, memory: int, ago: float = 0.0) -> Reading:
@@ -22,7 +23,7 @@ def reading(hours: float, memory: int, ago: float = 0.0) -> Reading:
 
 def note(*lines: object) -> None:
     health.file().parent.mkdir(parents=True, exist_ok=True)
-    health.file().write_text("".join(f"{line}\n" for line in (health._HEAD, *lines)))
+    health.file().write_text("".join(f"{line}\n" for line in (HEAD, *lines)))
 
 
 async def test_it_is_noted_down_now_and_then(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,11 +61,11 @@ def test_a_line_says_the_same_when_it_is_read() -> None:
 
 
 def test_only_a_month_is_kept(home: Path) -> None:
-    health._make_room()
+    health._table().make_room()
     note(*(reading(n / 6, 400) for n in range(health._MOST + 10)))
-    health._make_room()
+    health._table().make_room()
     lines = health.file().read_text().splitlines()
-    assert len(lines) == health._KEPT + 1 and lines[0] == health._HEAD
+    assert len(lines) == health._KEPT + 1 and lines[0] == HEAD
     assert len(health.readings()) == health._KEPT
 
 

@@ -9,7 +9,7 @@ from typing import Protocol
 from . import instant
 from .calls import Bell, Tone
 from .conversation import Conversation, Turn
-from .events import EventBus, JarvisSaid, LookedUp, Source
+from .events import EventBus, JarvisSaid, LookedUp, Source, Waited
 from .expert import HERE, Expert
 from .text import Segment, SentenceSplitter, cut, speakable, without_label
 
@@ -127,7 +127,9 @@ class Answer:
         turn = self._turn
         if self._speech is None:
             self._speech = self._mouth.open(
-                urgent=False, on_start=lambda: note(turn, "answer"), tone=self._tone
+                urgent=False,
+                on_start=lambda: note(self._bus, turn, "answer", self._by or Source.EXPERT),
+                tone=self._tone,
             )
             if self._one_of_many or self._conversation.latest is not turn:
                 self._tell_which()
@@ -176,8 +178,10 @@ def read(speech: Speech, text: str) -> None:
     speech.close()
 
 
-def note(turn: Turn, what: str) -> None:
-    """Logs how long the user waited for the first sound of a reply."""
-    if what not in turn.waited:
-        turn.waited[what] = time.perf_counter() - turn.heard
-        log.info("turn %d: %s after %.0f ms", turn.id, what, turn.waited[what] * 1000)
+def note(bus: EventBus, turn: Turn, what: str, who: str) -> None:
+    """Tells how long the user has waited for the first sound of a reply."""
+    if what in turn.waited or turn.late:
+        return
+    seconds = turn.waited[what] = time.perf_counter() - turn.heard
+    log.info("turn %d: %s after %.0f ms", turn.id, what, seconds * 1000)
+    bus.publish(Waited(what, who, turn.by_voice, seconds))

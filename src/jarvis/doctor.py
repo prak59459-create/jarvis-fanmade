@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import autostart, downloads, firewall, guard, health, services, store, system, team
+from . import autostart, downloads, firewall, guard, health, services, speed, store, system, team
 from . import config as settings
 from .backup import copies
 from .config import Config
@@ -23,6 +23,8 @@ from .voice.tts import VoiceError, Voicevox
 
 _SETUP = "「準備と点検」（setup.bat）で入れてください。"
 _SOUND = "Windows のサウンド設定を確認してください。なくても、文字だけで使えます。"
+# Who has to wait longer than this, in seconds, does not feel that somebody answers.
+_SLOW_REPLY, _SLOW_ANSWER = 2.5, 20.0
 _VC_RUNTIME = "https://aka.ms/vs/17/release/vc_redist.x64.exe を入れてください。"
 
 
@@ -36,7 +38,7 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             found = await check
             tell.show(found)
             findings += found
-    tell.show([_autostart(), *_ipad(config), stability(), endurance()])
+    tell.show([_autostart(), *_ipad(config), stability(), endurance(), quickness()])
     found = memory(config)
     tell.show(found)
     findings += found
@@ -164,6 +166,29 @@ def endurance() -> Finding:
         "JARVIS を起動し直すと減ります。続くなら、data\\logs の health.csv で、いつ増えたかを見てください。"
     )
     return Finding(what, not run.grows, detail, advice, needed=False)
+
+
+def quickness() -> Finding:
+    """How long the user has had to wait for JARVIS in the last days."""
+    what = "返事の速さ"
+    usual = speed.usual()
+    if not usual:
+        return Finding(what, True, "何度か話しかけると分かります", needed=False)
+    how = "声で" if usual.by_voice else "文字で"
+    detail = f"最初の返事まで {usual.first:.1f} 秒"
+    if usual.answer is not None:
+        detail += f"、本格的な答えまで {usual.answer:.1f} 秒"
+    detail += f"（この 7 日間に{how}頼んだ {usual.count} 回の中央値）"
+    if usual.start is not None:
+        detail += f"、起動に {usual.start:.0f} 秒"
+    if usual.first > _SLOW_REPLY:
+        advice = "CPU を使うほかのプログラムを閉じてください。どこが遅いかは、jarvis.bat bench で分かります。"
+        return Finding(what, False, detail, advice, needed=False)
+    advice = (
+        "「答える AI」でクラウドの AI を選ぶか、jarvis.bat compare --download で、"
+        "このパソコンに合うモデルを選んでください。"
+    )
+    return Finding(what, (usual.answer or 0.0) <= _SLOW_ANSWER, detail, advice, needed=False)
 
 
 def memory(config: Config) -> list[Finding]:

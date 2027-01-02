@@ -2,6 +2,7 @@
 
 import os
 import time
+from contextlib import suppress
 from pathlib import Path
 
 # An editor or a virus scanner may have the file open just now, and Windows does not replace it then.
@@ -36,3 +37,30 @@ def put(unfinished: Path, file: Path) -> None:
             if not left:
                 raise
             time.sleep(_PAUSE)
+
+
+class Table:
+    """A file to which lines are added for years. Now and then the oldest ones go."""
+
+    def __init__(self, file: Path, head: str, most: int, kept: int) -> None:
+        self._file, self._head = file, head
+        self._most, self._kept = most, kept
+
+    def add(self, *lines: str) -> None:
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        with self._file.open("a", encoding="utf-8") as table:
+            if not table.tell():
+                table.write(f"{self._head}\n")
+            table.writelines(f"{line}\n" for line in lines)
+
+    def make_room(self) -> None:
+        with suppress(OSError):
+            lines = self.lines()
+            if len(lines) > self._most:
+                write(self._file, "\n".join([self._head, *lines[-self._kept :], ""]))
+
+    def lines(self) -> list[str]:
+        try:
+            return self._file.read_text("utf-8", errors="replace").splitlines()
+        except OSError:
+            return []

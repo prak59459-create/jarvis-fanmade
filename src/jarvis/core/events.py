@@ -110,6 +110,18 @@ class JarvisSaid:
 
 
 @dataclass(frozen=True)
+class Waited:
+    """The user has had to wait for so many seconds until they heard something of JARVIS."""
+
+    # "start", "claps", "first reply" or "answer"
+    what: str
+    # Who has worded it: a source, or the name of an AI service
+    who: str
+    by_voice: bool
+    seconds: float
+
+
+@dataclass(frozen=True)
 class WaitsForYes:
     """JARVIS has asked something that takes a yes or a no, or that is settled."""
 
@@ -253,6 +265,7 @@ type Event = (
     | Preferred
     | UserSaid
     | JarvisSaid
+    | Waited
     | WaitsForYes
     | Rings
     | IpadsConnected
