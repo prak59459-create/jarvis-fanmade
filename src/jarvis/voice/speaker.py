@@ -284,6 +284,10 @@ class Speaker:
         self._reading.append(reply)
         try:
             await self._read_all(reply)
+        except asyncio.CancelledError:
+            # JARVIS ends. Once it is not being read any more, nobody else can tell it that it is over.
+            reply.drop()
+            raise
         finally:
             self._reading.remove(reply)
             self._on_talking(bool(self._reading))
@@ -301,8 +305,10 @@ class Speaker:
                     return None if reply.dropped else sentence.result()
                 self._news.clear()
                 news = asyncio.create_task(self._news.wait())
-                await asyncio.wait((sentence, news), return_when=asyncio.FIRST_COMPLETED)
-                news.cancel()
+                try:
+                    await asyncio.wait((sentence, news), return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    news.cancel()
         finally:
             sentence.cancel()
 

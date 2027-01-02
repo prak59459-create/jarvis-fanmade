@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from jarvis.core.calls import Tone
+from jarvis.ending import end
 from jarvis.voice import speaker as speaking
 from jarvis.voice.sound import AudioError, Samples
 from jarvis.voice.speaker import Silence, Speaker
@@ -147,6 +148,22 @@ async def test_stop_drops_everything(stage: Stage) -> None:
     stage.say("五。")
     await stage.quiet()
     assert stage.player.finished == ["五。"]
+
+
+@pytest.mark.parametrize("rings", [False, True])
+async def test_what_is_being_read_ends_with_the_reading(rings: bool) -> None:
+    stage, others = Stage(), asyncio.all_tasks()
+    reading = asyncio.create_task(stage.speaker.run())
+    stage.voice.slow.clear()
+    if rings:
+        stage.speaker.ring(Tone.TIMER, lambda: "まだ声になっていない文。")
+    else:
+        stage.say("まだ声になっていない文。")
+    await asyncio.sleep(0.01)
+    assert stage.voice.asked
+    await end(reading)
+    await asyncio.sleep(0)
+    assert asyncio.all_tasks() == others
 
 
 async def test_stop_with_many_sentences_ready(stage: Stage) -> None:
