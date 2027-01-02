@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from ..config import SuggestConfig
 from ..core import instant
 from ..core.calls import Call, Calls, Tone
-from ..core.events import Aside, Event, EventBus, Talking, UserSaid
+from ..core.events import Aside, Event, EventBus, Panel, Talking, UserSaid
 from ..core.hands import CannotDo, Deed, Leave
 from ..ending import end
 from ..gateway.gateway import Gateway
@@ -55,6 +55,8 @@ _JUST_NOW = timedelta(minutes=10)
 _JUST_DONE = 600.0
 # What is kept in the store
 _SEEN, _HUSHED = "user seen", "hushed until"
+# For good, or until the user says otherwise
+ALWAYS = datetime.max
 
 _GOOD_MORNING = re.compile(r"おはよう(?:ございます)?")
 _GOOD_NIGHT = re.compile(r"おやすみ(?:なさい)?")
@@ -127,6 +129,8 @@ class Initiative:
         self._chatted: datetime | None = None
         self._telling: asyncio.Task[None] | None = None
         self._doing: set[asyncio.Task[None]] = set()
+        # What the screens know: until when it is silent
+        self._shown: datetime | None = None
         bus.subscribe(self._hear)
 
     def stir(self) -> None:
@@ -184,6 +188,9 @@ class Initiative:
 
     async def _look_around(self) -> None:
         now = self.now()
+        if self.hushed_until != self._shown:
+            # The time is over.
+            self.show()
         moment = await self._moment(now)
         self._see_whether_somebody_is_up(moment)
         hints = self._noticed(await self._eyes.look(now))
@@ -371,3 +378,32 @@ class Initiative:
     def hush(self, until: datetime | None) -> None:
         """None: it may speak again."""
         set_mark(self._store, _HUSHED, until.isoformat() if until else "")
+        self.show()
+
+    @property
+    def next_morning(self) -> datetime:
+        """When the day begins for which 「今日はもう話しかけないで」 does not count any more."""
+        now = self.now()
+        morning = now.replace(hour=max(1, self.config.quiet_to), minute=0, second=0, microsecond=0)
+        return morning if morning > now else morning + timedelta(days=1)
+
+    def refuse(self, number: int, *, never: bool) -> None:
+        """What was told under this number is not told again, or may be after all."""
+        self.told.answered(number, "never" if never else "")
+        self.show()
+
+    def allow_again(self, about: str) -> None:
+        """What the user did not want to hear of any more may be told again."""
+        self.told.allow_again(about)
+        self.show()
+
+    def show(self) -> None:
+        """Tells the screens whether JARVIS speaks by itself, and of what it is not to speak again."""
+        self._shown = until = self.hushed_until
+        content = {
+            "quiet": until is not None,
+            # Seconds since 1970; None if it is for good
+            "until": until.timestamp() if until and until != ALWAYS else None,
+            "refused": [{"about": one.about, "text": one.said} for one in self.told.refused],
+        }
+        self._bus.publish(Panel("suggest", content))

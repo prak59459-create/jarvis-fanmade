@@ -19,7 +19,7 @@ from ..pc.machine import Snapshot, how_long
 from ..pc.state import Disk, Program
 from .column import Column
 from .look import AMBER
-from .parts import words
+from .parts import heading, words
 
 _EVERY = 2000
 _PROGRAMS = 8
@@ -51,7 +51,7 @@ class ComputerPage(QWidget):
         self._ask.clicked.connect(self._look_at_network)
         network = QVBoxLayout()
         network.setSpacing(6)
-        network.addWidget(_title("ネットワーク"))
+        network.addWidget(heading("ネットワーク"))
         network.addWidget(self._network)
         network.addWidget(self._ask, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -155,7 +155,7 @@ class Dial(QFrame):
         column = QVBoxLayout(self)
         column.setContentsMargins(12, 10, 12, 10)
         column.setSpacing(6)
-        for part in (_title(name), self._number, self._bar, self._about):
+        for part in (heading(name), self._number, self._bar, self._about):
             column.addWidget(part)
         column.addStretch()
 
@@ -180,7 +180,7 @@ class Table(QWidget):
         self._grid.setVerticalSpacing(6)
         self._grid.setColumnStretch(0, 1)
         for at, text in enumerate(head):
-            self._grid.addWidget(_title(text), 0, at, _side(at))
+            self._grid.addWidget(heading(text), 0, at, _side(at))
         self._rows: list[tuple[QLabel, QLabel | QProgressBar, QLabel]] = []
 
     def show_rows(self, rows: Sequence[tuple[str, str | int, str]]) -> None:
@@ -217,12 +217,6 @@ def _bar() -> QProgressBar:
     bar.setRange(0, 100)
     bar.setTextVisible(False)
     return bar
-
-
-def _title(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("kind", "name")
-    return label
 
 
 def _side(column: int) -> Qt.AlignmentFlag:

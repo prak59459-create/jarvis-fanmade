@@ -9,7 +9,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
@@ -24,7 +24,7 @@ from .history import History
 from .learning import SECRET
 from .library import FITS, WORTH_READING, Library, Passage, Sort
 from .meaning import SIZE, Meaning, Vector, packed, unpacked
-from .notes import Kind, Note, Notes, Source
+from .notes import Kind, Note, Notes, Source, tidy
 from .talks import Talks
 from .words import Act
 
@@ -119,19 +119,24 @@ class Memory:
         )
 
     def hide(self, text: str) -> str:
-        name = self.name
-        return text.replace(name, "持ち主さん") if name else text
+        name, shared = self._called
+        return text.replace(name, "持ち主さん") if name and not shared else text
 
     def keep(self, turn: Turn) -> None:
         self.talks.keep(turn)
 
     @property
     def name(self) -> str:
-        """What the user wants to be called, if nobody outside may know."""
+        """What the user wants to be called."""
+        return self._called[0]
+
+    @property
+    def _called(self) -> tuple[str, bool]:
+        """The same, and whether the AI services on the internet may know it, too."""
         for note in self.notes.all:
-            if note.kind is Kind.HOW and not note.shared and (called := _CALLED.fullmatch(note.text)):
-                return called[1]
-        return ""
+            if note.kind is Kind.HOW and (called := _CALLED.fullmatch(note.text)):
+                return called[1], note.shared
+        return "", False
 
     async def _that_matter(self, text: str, facts: list[Note]) -> list[Note]:
         advice = instant.work_for(text) is Work.ADVISE
@@ -271,6 +276,37 @@ class Memory:
         self._spoken_of(note)
         return note
 
+    def write_down(self, text: str, kind: Kind, *, shared: bool, instead_of: int = 0) -> Deed:
+        """What the user has written on a screen, as they have written it. It may correct the note of this number."""
+        if SECRET.search(text):
+            raise CannotDo(_NO_SECRETS)
+        before = self.notes.find(instead_of)
+        if instead_of and before is None:
+            raise CannotDo("それは、もう忘れています。")
+        text, kind = _as_it_is_kept(text, kind)
+        if not text:
+            raise CannotDo("何を覚えるか、書いてください。")
+        # There is one name only, and nothing stands there twice.
+        named = _CALLED.fullmatch(text)
+        gone = [
+            note
+            for note in self.notes.all
+            if note.id != instead_of and (note.text == text or (named and _CALLED.fullmatch(note.text)))
+        ]
+
+        async def do() -> Done:
+            for note in gone:
+                self.notes.remove(note)
+            if before:
+                how = {"text": text, "kind": kind, "source": Source.TYPED, "shared": shared}
+                made = self.notes.change(replace(before, **how, at=time.time()))  # type: ignore[arg-type]
+            else:
+                made = self.notes.add(text, kind, Source.TYPED, shared=shared)
+            self._spoken_of(made)
+            return Done("直しました。" if before else "覚えました。", self._undo(made, before, *gone))
+
+        return Deed("覚えたことを直す" if before else "覚える", do, hushed=True)
+
     def _older(self, text: str) -> Note | None:
         return next((note for note in self.notes.all if _corrects(text, note)), None)
 
@@ -383,6 +419,18 @@ class Memory:
         question = f"覚えていること{count}件と、これまでに話したことの記録を、全部消してもよろしいですか。"
         return Deed("全部忘れる", do, leave=Leave.ASK, question=f"{question}元には戻せません。", hushed=True)
 
+    def drop_request(self, number: int) -> None:
+        """Forgets one thing that was asked, and what was found out about it."""
+        self.history.drop([number])
+        self._library.drop(Sort.RESEARCH, [str(number)])
+        self._changed()
+
+    def drop_requests(self) -> None:
+        """Forgets all that was ever asked."""
+        self.history.drop_all()
+        self._library.drop_all(Sort.RESEARCH)
+        self._changed()
+
     def _about(self, topic: str) -> list[Note]:
         return [note for note in self.notes.all if letters.share(topic, note.text) >= _ABOUT_IT]
 
@@ -439,6 +487,22 @@ _HOW = {Sort.TALK: "話したこと", Sort.RESEARCH: "調べたこと", Sort.FIL
 def _fit_of_words(text: str, note: str) -> float:
     """How well a note fits a question if only the words can tell. That is never sure."""
     return min(FITS, letters.likeness(text, note))
+
+
+def _as_it_is_kept(text: str, kind: Kind) -> tuple[str, Kind]:
+    """「ボスと呼んで」 is kept as 「「ボス」と呼ぶ」, and 「明日」 as the day itself, however it came in."""
+    # What is written down is to last: 「短く答えて」 is not meant for one answer only.
+    order = words.read(text) or words.read(f"これからは{text}")
+    match order and order.act:
+        case Act.NAME:
+            assert order
+            return f"「{order.text}」と呼ぶ", Kind.HOW
+        case Act.MANNER if order and order.text:
+            return order.text, Kind.HOW
+        case Act.KEEP:
+            assert order
+            return tidy(order.text), kind
+    return tidy(text if kind is Kind.HOW else words.dated(text, date.today())), kind
 
 
 def _corrects(text: str, note: Note) -> bool:

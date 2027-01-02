@@ -9,7 +9,7 @@ from an_evening import NOW, Evening
 
 from jarvis.agenda import Appointment
 from jarvis.core.hands import CannotDo, Leave
-from jarvis.routines import conditions
+from jarvis.routines import conditions, talk, view
 from jarvis.routines.rules import Kind, Rule, Rules
 from jarvis.routines.times import Every, Interval, Once, Sun
 
@@ -512,6 +512,29 @@ async def use(evening: Evening, name: str, /, **filled_in: object) -> str:
     if isinstance(deed, str):
         return deed
     return (await evening.gateway.perform(deed, wish="", agreed=True)).said
+
+
+async def test_what_the_screens_show(evening: Evening) -> None:
+    for text in (
+        *("パスタのタイマーを8分で", "平日の7時に起こして", "明日の9時に歯医者に行くように言って"),
+        *("10分後に休憩しようって言って", "玄関のドアが開くたびに教えて", "ドアが開いたら電気をつけて"),
+    ):
+        await evening.says(text)
+    evening.routines.pause(next(rule.id for rule in evening.rules.all if rule.kind is Kind.ALARM), True)
+    shown = view.shown(evening.rules.all, NOW)["rules"]
+    assert [(rule["kind"], rule["what"], rule["when"], rule["pauses"]) for rule in shown] == [
+        ("timer", "パスタ", "", False),
+        # It is said as it stands, but in a list a full stop looks odd.
+        ("reminder", "休憩しよう", "", False),
+        ("reminder", "歯医者に行く", "", False),
+        ("alarm", "アラーム", "平日の7時", True),
+        ("reminder", "お知らせ", "玄関のドアが開いたら（毎回）", True),
+        ("task", "リビングの電気をつける", "玄関のドアが開いたら", True),
+    ]
+    assert (shown[0]["due"], shown[0]["length"]) == ((NOW + timedelta(minutes=8)).timestamp(), 480)
+    assert [rule["active"] for rule in shown] == [True, True, True, False, True, True]
+    assert shown[3]["due"] is None and shown[4]["due"] is None and shown[1]["length"] == 0
+    assert talk.called(evening.rules.all[1], NOW) == "今日の15時30分の「休憩しよう」のお知らせ"
 
 
 async def test_the_expert_plans_something(evening: Evening) -> None:

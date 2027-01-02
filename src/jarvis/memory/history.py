@@ -24,6 +24,11 @@ class Past:
     answer: str
     pages: tuple[tuple[str, str], ...]
 
+    @property
+    def took(self) -> float:
+        """Seconds. Nothing is done in no time at all."""
+        return max(1.0, self.ended - self.began)
+
 
 class History:
     def __init__(self, store: sqlite3.Connection) -> None:

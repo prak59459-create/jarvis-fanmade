@@ -563,6 +563,15 @@ def test_every_setting_in_the_window_can_be_written(
         "allow.power": "auto",
         "allow.commands": "never",
         "pc.folders": ("documents", str(home / "仕事")),
+        "memory.learn": False,
+        "memory.days": 400,
+        "memory.folders": ("documents", str(home / "書類")),
+        "suggest.subjects": ("danger", "plans"),
+        "suggest.quiet_from": 23,
+        "suggest.quiet_to": 6,
+        "suggest.most": 3,
+        "later.wake": False,
+        "later.volume": 55,
     }
     assert set(dialog._fields) == set(other)
     for name, value in other.items():

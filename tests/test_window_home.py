@@ -28,7 +28,7 @@ from jarvis.window.connect import Connecting
 from jarvis.window.home import Slider, Steps, Tile
 from jarvis.window.main import Window
 
-CHAT, HOME, COMPUTER, RECORD = range(4)
+CHAT, HOME, COMPUTER, LATER, MEMORY, RECORD = range(6)
 
 
 @pytest.fixture
@@ -52,17 +52,17 @@ def window(
     config.change({"home.url": ha.url, "home.room": "リビング"})
     window: Window = open_window()
     desk.wait(is_ready(window))
-    desk.wait(lambda: window._home._tiles)
+    desk.wait(lambda: window._views.home._tiles)
     show(window, HOME)
     return window
 
 
 def show(window: Window, view: int) -> None:
-    window._tabs.button(view).click()
+    window._views.tabs.button(view).click()
 
 
 def tile(window: Window, id: str) -> Tile:
-    return window._home._tiles[id]
+    return window._views.home._tiles[id]
 
 
 # The home
@@ -74,20 +74,20 @@ def test_without_a_home_the_page_says_how_to_get_one(
     window = open_window()
     desk.wait(is_ready(window))
     show(window, HOME)
-    assert "まだつながっていません" in seen(window._home)
-    button(window._home, "家電をつなぐ…").click()
+    assert "まだつながっていません" in seen(window._views.home)
+    button(window._views.home, "家電をつなぐ…").click()
     assert window._connecting
     assert window._connecting.isVisible()
     window._connecting.reject()
 
 
 def test_every_room_is_there(window: Window) -> None:
-    rooms = [seen(room) for room in window._home._rooms]
+    rooms = [seen(room) for room in window._views.home._rooms]
     assert rooms[0].startswith("リビング 21.4°  38% ")
     assert [text.split()[0] for text in rooms] == ["リビング", "寝室", "キッチン", "玄関", "そのほか"]
     assert "エアコン 暖房 22°" in rooms[0]
     assert "ガレージ 閉" in rooms[4]
-    assert button(window._home, "映画モード").isVisible()
+    assert button(window._views.home, "映画モード").isVisible()
 
 
 def test_a_click_switches_the_lamp(desk: Desk, window: Window, ha: HomeAssistant) -> None:
@@ -135,7 +135,7 @@ def test_a_slider(desk: Desk, window: Window, ha: HomeAssistant) -> None:
 
 
 def test_down_to_nothing_is_off(desk: Desk, window: Window, ha: HomeAssistant) -> None:
-    window._home.touched.emit("light.ceiling", "set_brightness", 0.0, False)
+    window._views.home.touched.emit("light.ceiling", "set_brightness", 0.0, False)
     desk.wait(lambda: ha.calls)
     assert ha.calls == [("light.turn_off", ("light.ceiling",), {})]
 
@@ -175,16 +175,16 @@ def test_the_door_takes_a_second_click(
 
 
 def test_a_scene(desk: Desk, window: Window, ha: HomeAssistant) -> None:
-    button(window._home, "映画モード").click()
+    button(window._views.home, "映画モード").click()
     desk.wait(lambda: ("scene.turn_on", ("scene.movie",), {}) in ha.calls)
 
 
 def test_what_is_said_is_seen_there_too(desk: Desk, window: Window) -> None:
     write(window, "寝室の電気をつけて")
-    desk.wait(lambda: window._latest.isVisible())
-    assert window._latest.text() == "寝室の電気をつけました。"
+    desk.wait(lambda: window._views._latest.isVisible())
+    assert window._views._latest.text() == "寝室の電気をつけました。"
     show(window, CHAT)
-    assert not window._latest.isVisible()
+    assert not window._views._latest.isVisible()
     assert ("jarvis", "寝室の電気をつけました。") in [
         (kind, text.split("\n")[-1]) for kind, text in bubbles(window)
     ]
@@ -193,16 +193,16 @@ def test_what_is_said_is_seen_there_too(desk: Desk, window: Window) -> None:
 def test_home_assistant_goes_away_and_comes_back(desk: Desk, window: Window, ha: HomeAssistant) -> None:
     assert window._app
     told = window._app._door._board.everything()["home"]
-    window._home.show_home({**told, "status": "unreachable"})
-    assert "つながりません" in seen(window._home)
-    assert not window._home._list.isVisible()
-    window._home.show_home({**told, "status": "refused"})
-    assert button(window._home, "家電をつなぐ…").isVisible()
-    window._home.show_home(told)
-    assert window._home._list.isVisible()
-    window._home.show_home({**told, "rooms": [], "scenes": []})
-    assert "まだ選ばれていません" in seen(window._home)
-    button(window._home, "使う家電を選ぶ…").click()
+    window._views.home.show_home({**told, "status": "unreachable"})
+    assert "つながりません" in seen(window._views.home)
+    assert not window._views.home._list.isVisible()
+    window._views.home.show_home({**told, "status": "refused"})
+    assert button(window._views.home, "家電をつなぐ…").isVisible()
+    window._views.home.show_home(told)
+    assert window._views.home._list.isVisible()
+    window._views.home.show_home({**told, "rooms": [], "scenes": []})
+    assert "まだ選ばれていません" in seen(window._views.home)
+    button(window._views.home, "使う家電を選ぶ…").click()
     assert window._connecting
     desk.wait(lambda: window._connecting and window._connecting._things.topLevelItemCount())
     window._connecting.reject()
@@ -215,11 +215,11 @@ def test_the_record(desk: Desk, window: Window, ha: HomeAssistant, monkeypatch: 
     ha.stuck.add("cover.living")
     write(window, "寝室の電気をつけて")
     desk.wait(lambda: ha.states["light.bed"]["state"] == "on")
-    window._home.touched.emit("lock.entrance", "unlock", None, True)
+    window._views.home.touched.emit("lock.entrance", "unlock", None, True)
     desk.wait(lambda: ha.states["lock.entrance"]["state"] == "unlocked")
     desk.rest(0.1)
     show(window, RECORD)
-    page = window._record
+    page = window._views.record
     desk.wait(lambda: "玄関のスマートロックを開ける" in seen(page))
     assert "画面で操作、確認済み" in seen(page)
     assert "「寝室の電気をつけて」" in seen(page)
@@ -309,7 +309,7 @@ def test_the_user_signs_in(
     assert kept == {"home assistant": HomeAssistant.KEY}
     assert "「うち」とつながっています。28 個のうち 28 個を使えます。" in dialog._state.text()
     # JARVIS has them already.
-    desk.wait(lambda: "light.bed" in window._home._tiles)
+    desk.wait(lambda: "light.bed" in window._views.home._tiles)
     dialog.reject()
 
 
@@ -322,7 +322,7 @@ def test_what_jarvis_may_use(desk: Desk, window: Window, ha: HomeAssistant) -> N
     assert "玄関/スマートロック（鍵）" in things
     things["玄関/スマートロック（鍵）"].setCheckState(0, Qt.CheckState.Unchecked)
     desk.wait(lambda: "lock.entrance" not in ha.open)
-    desk.wait(lambda: "lock.entrance" not in window._home._tiles)
+    desk.wait(lambda: "lock.entrance" not in window._views.home._tiles)
     # A whole room at once
     room = dialog._things.topLevelItem(1)
     assert room
@@ -341,7 +341,7 @@ def test_the_home_is_let_go(desk: Desk, window: Window, kept: dict[str, str]) ->
     button(dialog, "つながないようにする").click()
     assert kept == {}
     assert config.load().home.url == ""
-    desk.wait(lambda: "まだつながっていません" in seen(window._home))
+    desk.wait(lambda: "まだつながっていません" in seen(window._views.home))
     dialog.reject()
 
 

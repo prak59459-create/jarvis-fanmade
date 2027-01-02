@@ -7,9 +7,9 @@ import sqlite3
 import ssl
 import sys
 import time
-from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -64,6 +64,8 @@ from .ipad import pairing
 from .ipad.server import Door
 from .keys import KeyStoreError
 from .memory.archive import Archive
+from .memory.history import Past
+from .memory.notes import Kind, Note
 from .pc import presence
 from .pc.computer import Computer
 from .pc.machine import Snapshot
@@ -122,6 +124,16 @@ class Screen(Protocol):
 
     def lines(self) -> AsyncGenerator[str]:
         """Each line the user types, until they want to leave."""
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What JARVIS has in mind, for a screen."""
+
+    notes: tuple[Note, ...]
+    # How many documents can be looked up, and how many are still to be read
+    documents: int
+    unread: int
 
 
 class App:
@@ -272,6 +284,7 @@ class App:
         self._spawn(self._runner.run(), "予約の見張り")
         self._spawn(self.initiative.run(core), "気づいたことのお知らせ")
         self._show_rules()
+        self.initiative.show()
 
     def _rules_changed(self) -> None:
         self._show_rules()
@@ -321,6 +334,10 @@ class App:
     def set_suggest(self, config: SuggestConfig) -> None:
         self.initiative.config = config
         self.initiative.stir()
+
+    def hush(self, now: bool) -> None:
+        """JARVIS does not speak by itself any more today, or may again."""
+        self.initiative.hush(self.initiative.next_morning if now else None)
 
     async def _wake(self, server: Server, quick: OllamaModel) -> None:
         if not await server.ensure():
@@ -601,6 +618,13 @@ class App:
             log.exception("what was tapped has failed")
             self._tell(f"うまくいきませんでした: {error}")
 
+    async def perform(self, deed: Deed, wish: str = "") -> str:
+        """Does what somebody has clicked or typed who knows what it is, and returns what there is to say about it.
+
+        Raises CannotDo.
+        """
+        return (await self._gateway.perform(deed, wish=wish, agreed=True)).said
+
     def look_at_home_again(self) -> None:
         if self._home:
             self._home.link.look_again()
@@ -621,9 +645,9 @@ class App:
         return self._gateway.latest()
 
     def take_back(self, number: int) -> None:
-        self._answer(self._handle(lambda: self._need_undo(number), agreed=True))
+        self._answer(self._handle(lambda: self.undoing(number), agreed=True))
 
-    def _need_undo(self, number: int) -> Deed:
+    def undoing(self, number: int) -> Deed:
         if undo := self._gateway.undo_of(number):
             return undo
         raise CannotDo("それは、もう元に戻せません。")
@@ -659,6 +683,14 @@ class App:
         """In which folders JARVIS may read and write from now on."""
         self._reach = config
 
+    def change(self, config: Config) -> None:
+        """Takes over what can be set while JARVIS runs: what it may do, what it keeps, and when it speaks up."""
+        self.allow(config.allow)
+        self.let_into(config.pc)
+        self.set_later(config.later)
+        self.set_suggest(config.suggest)
+        self.archive.change(config.memory)
+
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""
         return loudness(self._heard), loudness(self._own_voice.latest())
@@ -683,7 +715,7 @@ class App:
     async def plan_later(self, text: str) -> str:
         """「平日の7時に起こして」, written where that can only mean this. Raises CannotDo."""
         if deed := self._routines.grasp(text):
-            return (await self._gateway.perform(deed, wish=text, agreed=True)).said
+            return await self.perform(deed, text)
         raise CannotDo(
             "いつ何をするのか、分かりませんでした。「平日の7時に起こして」のように書いてください。"
         )
@@ -696,9 +728,9 @@ class App:
             self._tell(str(why))
 
     def drop_rule(self, number: int) -> None:
-        self._answer(self._handle(lambda: self._need_rule(number), agreed=True))
+        self._answer(self._handle(lambda: self.cancelling(number), agreed=True))
 
-    def _need_rule(self, number: int) -> Deed:
+    def cancelling(self, number: int) -> Deed:
         if deed := self._routines.cancel(number):
             return deed
         raise CannotDo("その予約は、もうありません。")
@@ -711,6 +743,34 @@ class App:
         self._later = config
         if self._runner:
             self._runner.stir()
+
+    # What is kept in mind
+
+    async def kept(self) -> Kept:
+        memory = self.archive.memory
+        return Kept(tuple(memory.notes.all), *self.archive.documents)
+
+    async def write_down(self, text: str, kind: Kind, *, shared: bool, instead_of: int = 0) -> str:
+        """Keeps what the user has written on a screen. Raises CannotDo."""
+        return await self.perform(
+            self.archive.memory.write_down(text, kind, shared=shared, instead_of=instead_of)
+        )
+
+    def forget(self, number: int) -> None:
+        self._answer(self._handle(lambda: self.forgetting(number), agreed=True))
+
+    def forgetting(self, number: int) -> Deed:
+        memory = self.archive.memory
+        if note := memory.notes.find(number):
+            return memory.drop(note)
+        raise CannotDo("それは、もう忘れています。")
+
+    def forget_all(self) -> None:
+        self._answer(self._handle(self.archive.memory.drop_all, agreed=True))
+
+    async def requests(self) -> Sequence[Past]:
+        """What the experts were asked, the newest first."""
+        return self.archive.memory.history.latest()
 
     async def halt(self) -> None:
         """Ends the talking and all work."""

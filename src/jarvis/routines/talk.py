@@ -68,12 +68,14 @@ def called(rule: Rule, now: datetime, *, this_time: bool = False) -> str:
     at = when(rule, now)
     if this_time and rule.due:
         at = f"{days.called(rule.due.date(), now.date())}の{days.clock(rule.due)}"
-    what = rule.deed or f"「{rule.text}」"
+    # With a full stop it is what is said then word for word.
+    text = f"「{rule.text.removesuffix('。')}」" if rule.text else ""
+    what = rule.deed or text
     if rule.kind is Kind.TIMER:
         long = f"{length(rule.when.after)}の" if isinstance(rule.when, Once) and rule.when.after else ""
-        return f"{f'「{rule.text}」の' if rule.text else long}タイマー"
+        return f"{f'{text}の' if text else long}タイマー"
     if rule.waits_for_something:
-        about = f"「{rule.text}」と" if rule.text else ""
+        about = f"{text}と" if text else ""
         return f"{at}、{f'{about}お知らせ' if rule.kind is Kind.REMINDER else what}"
     if isinstance(rule.when, Once) and rule.when.after:
         at = f"{days.called(rule.when.at.date(), now.date())}の{days.clock(rule.when.at)}"
@@ -81,8 +83,7 @@ def called(rule: Rule, now: datetime, *, this_time: bool = False) -> str:
         case Kind.TASK:
             return f"{at}に{what}"
         case _:
-            about = f"「{rule.text}」の" if rule.text else ""
-            return f"{at}の{about}{NAMES[rule.kind]}"
+            return f"{at}の{f'{text}の' if text else ''}{NAMES[rule.kind]}"
 
 
 def setting(rule: Rule, now: datetime) -> str:

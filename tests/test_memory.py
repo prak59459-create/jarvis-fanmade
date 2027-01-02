@@ -67,6 +67,13 @@ class World:
         assert deed, text
         return (await self.gateway.perform(deed, wish=text, agreed=True)).said
 
+    async def write(
+        self, text: str, kind: Kind = Kind.FACT, *, shared: bool = False, instead_of: int = 0
+    ) -> str:
+        """The same for what was written on a screen."""
+        deed = self.memory.write_down(text, kind, shared=shared, instead_of=instead_of)
+        return (await self.gateway.perform(deed, wish="", agreed=True)).said
+
     async def use(self, name: str, **filled_in: object) -> str:
         tool = next(tool for tool in self.gateway.tools() if tool.name == name)
         deed = await tool.use(filled_in)
@@ -506,6 +513,72 @@ def test_notes_are_short_and_none_is_there_twice(store: sqlite3.Connection) -> N
     assert len(notes.add("あ" * 500, Kind.HOW).text) == 200
 
 
+# What the user writes on a screen
+
+
+async def test_what_is_written_down(world: World) -> None:
+    assert await world.write("  妹の誕生日は\n5月3日 ", shared=True) == "覚えました。"
+    # The screens offer a place for it, but it may also be written as it would be said.
+    await world.write("コーヒーはブラックが好きだから覚えておいて")
+    await world.write("短く答えて")
+    await world.write("語尾に「にゃ」をつける", Kind.HOW)
+    await world.write("明日は歯医者")
+    kept = {note.text: (note.kind, note.shared) for note in world.memory.notes.all}
+    tomorrow = datetime.now() + timedelta(days=1)
+    assert kept == {
+        "妹の誕生日は 5月3日": (Kind.FACT, True),
+        "コーヒーはブラックが好き": (Kind.FACT, False),
+        "短く答えて": (Kind.HOW, False),
+        "語尾に「にゃ」をつける": (Kind.HOW, False),
+        f"{tomorrow.month}月{tomorrow.day}日は歯医者": (Kind.FACT, False),
+    }
+    assert {note.source for note in world.memory.notes.all} == {From.TYPED}
+    assert await world.say("今覚えたことを忘れて") and len(world.texts) == 4
+    # Nobody reads in the record what it was.
+    assert {entry.what for entry, _ in world.gateway.latest()} == {"覚える", "忘れる"}
+
+
+async def test_what_is_kept_is_corrected(world: World, store: sqlite3.Connection) -> None:
+    await world.write("妹の誕生日は5月3日")
+    await world.write("駐車場は3番")
+    first = world.memory.notes.all[0]
+    assert await world.write("妹の誕生日は5月4日", shared=True, instead_of=first.id) == "直しました。"
+    now = Notes(store).find(first.id)
+    assert now and (now.text, now.shared, now.at >= first.at) == ("妹の誕生日は5月4日", True, True)
+    assert await world.say("さっきの取り消して") == "元に戻しました。"
+    before = Notes(store).find(first.id)
+    assert before and (before.text, before.shared) == ("妹の誕生日は5月3日", False)
+    # What already stands elsewhere does not stand there twice.
+    await world.write("駐車場は3番", instead_of=first.id)
+    assert [(note.id, note.text) for note in world.memory.notes.all] == [(first.id, "駐車場は3番")]
+
+
+@pytest.mark.parametrize("text", ["Wi-Fiのパスワードはabc12345", "カードの暗証番号は1234", " \n "])
+async def test_what_cannot_be_written_down(world: World, text: str) -> None:
+    with pytest.raises(CannotDo):
+        await world.write(text)
+    assert not world.texts
+
+
+async def test_what_was_forgotten_meanwhile_cannot_be_corrected(world: World) -> None:
+    await world.write("駐車場は3番")
+    (note,) = world.memory.notes.all
+    await world.say("覚えてることを全部忘れて")
+    with pytest.raises(CannotDo, match="もう忘れています"):
+        await world.write("駐車場は4番", instead_of=note.id)
+
+
+async def test_there_is_one_name_however_it_was_told(world: World) -> None:
+    await world.say("太郎さんと呼んで")
+    assert world.memory.name == "太郎さん" and world.memory.hide("太郎さん、雨です") == "持ち主さん、雨です"
+    await world.write("ボスと呼んで", shared=True)
+    assert world.texts == ["「ボス」と呼ぶ"] and world.memory.notes.all[0].kind is Kind.HOW
+    # The AI services may know this one.
+    assert world.memory.name == "ボス" and world.memory.hide("ボス、雨です") == "ボス、雨です"
+    await world.say("さっきの取り消して")
+    assert world.memory.name == "太郎さん"
+
+
 # What JARVIS was asked for
 
 
@@ -532,6 +605,20 @@ async def test_what_was_asked_is_kept_and_can_be_forgotten(world: World) -> None
     assert len(history.latest()) == 1
     await world.say("覚えてることを全部忘れて")
     assert not history.latest()
+
+
+async def test_what_was_asked_is_crossed_out_on_a_screen(world: World, library: Library) -> None:
+    history = world.memory.history
+    for asked in ("大阪の天気は？", "猫の餌はどれがいい？", "蓄電池の値段は？"):
+        number = history.add(over(asked, f"{asked}の答え"))
+        library.put(Sort.RESEARCH, str(number), asked, [f"{asked}の答え"], stamp="", at=time.time())
+    battery, cat, _ = history.latest()
+    world.memory.drop_request(cat.id)
+    assert [one.asked for one in history.latest()] == ["蓄電池の値段は？", "大阪の天気は？"]
+    assert str(battery.id) in library.stamps(Sort.RESEARCH) and library.count(Sort.RESEARCH) == 2
+    world.memory.drop_requests()
+    assert not history.latest() and not library.count(Sort.RESEARCH)
+    assert world.news == 2
 
 
 async def test_with_the_talk_of_just_now_goes_what_was_asked_in_it(world: World) -> None:

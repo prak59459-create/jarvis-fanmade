@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -35,15 +33,16 @@ from ..core.cloud import PROVIDERS, Provider
 from ..core.model import ModelError
 from ..core.ollama import client, installed
 from ..gateway.permissions import PERMISSIONS, WORDS
+from ..initiative.subjects import SUBJECTS
 from ..voice.sound import AudioError
 from ..voice.tts import VoiceError, voices
 from . import desktop, markup
 from .folders import FolderList
-from .parts import Choice
+from .parts import Choice, Decimal, Whole
 from .prepare import fill_models
 from .worker import Job
 
-TABS = ("全般", "声", "マイク", "AI", "クラウド", "許可")
+TABS = ("全般", "声", "マイク", "AI", "クラウド", "許可", "記憶と提案")
 
 _USUAL = "Windows の既定の機器"
 # As wide as the fields of a page can be
@@ -124,7 +123,10 @@ class Settings(QDialog):
         self._tabs = QTabWidget()
         for name, page in zip(
             TABS,
-            (self._general(), self._voice(), self._mic(), self._ai(), self._cloud(), self._allow()),
+            (
+                *(self._general(), self._voice(), self._mic(), self._ai(), self._cloud(), self._allow()),
+                self._by_itself(),
+            ),
             strict=True,
         ):
             area = QScrollArea()
@@ -223,7 +225,7 @@ class Settings(QDialog):
 
     def _voice(self) -> QWidget:
         page, form = _page()
-        self._speaker, self._style = QComboBox(), QComboBox()
+        self._speaker, self._style = Choice(), Choice()
         self._speaker.currentTextChanged.connect(self._offer_styles)
         form.addRow("声", self._speaker)
         form.addRow("スタイル", self._style)
@@ -267,7 +269,7 @@ class Settings(QDialog):
 
     def _ai(self) -> QWidget:
         page, form = _page()
-        self._model = QComboBox()
+        self._model = Choice()
         self._model.activated.connect(self._ask_for_model)
         self._fields["expert.model"] = self._model.currentData, partial(self._offer_models, ())
         form.addRow("手元の AI モデル", self._model)
@@ -285,7 +287,7 @@ class Settings(QDialog):
 
     def _cloud(self) -> QWidget:
         page, form = _page()
-        use, first = QComboBox(), QComboBox()
+        use, first = Choice(), Choice()
         for name, box, known in (("cloud.use", use, _USE), ("cloud.first", first, _FIRST)):
             for value, text in known.items():
                 box.addItem(text, value)
@@ -323,6 +325,43 @@ class Settings(QDialog):
         form.addRow("", _Small("JARVIS がファイルを読み書きするのは、選んだフォルダの中だけです。"))
         return page
 
+    def _by_itself(self) -> QWidget:
+        """What JARVIS keeps in mind, and what it says and does without having been asked just then."""
+        page, form = _page()
+        learn = QCheckBox("会話の中から、好みや習慣などを自分で覚える")
+        self._fields["memory.learn"] = learn.isChecked, learn.setChecked
+        form.addRow("記憶", learn)
+        form.addRow("", _Small("覚えたことは「記憶」のページで見られます。直すことも、消すこともできます。"))
+        form.addRow("会話の記録を残す", self._whole("memory.days", 1, 36500, 30, " 日"))
+        papers = FolderList()
+        self._fields["memory.folders"] = papers.chosen, papers.choose
+        form.addRow("答えに使う書類", papers)
+        form.addRow(
+            "",
+            _Small(
+                "選んだフォルダの PDF・Word・メモなどを読んでおき、答えるときに調べます。外には送りません。"
+            ),
+        )
+        topics = Topics()
+        self._fields["suggest.subjects"] = topics.chosen, topics.choose
+        form.addRow("自分から話すこと", topics)
+        hours = QHBoxLayout()
+        hours.setSpacing(8)
+        hours.addWidget(self._whole("suggest.quiet_from", 0, 23, 1, " 時から"))
+        hours.addWidget(self._whole("suggest.quiet_to", 0, 23, 1, " 時まで"))
+        hours.addStretch()
+        form.addRow("話しかけない時間", hours)
+        form.addRow("1 日に話しかける回数", self._whole("suggest.most", 0, 100, 1, " 回まで"))
+        form.addRow("", _Small("危険・予定・あいさつは、数えません。"))
+        wake = QCheckBox("スリープ中でも、起こして鳴らす")
+        self._fields["later.wake"] = wake.isChecked, wake.setChecked
+        form.addRow("タイマーとアラーム", wake)
+        form.addRow("鳴るときの音量の下限", self._whole("later.volume", 0, 100, 5, " %"))
+        form.addRow(
+            "", _Small("パソコンの音量がこれより小さければ、鳴っている間だけ上げます。0 なら変えません。")
+        )
+        return page
+
     def _key_changed(self) -> None:
         self.keys_changed = True
         if self._saving:
@@ -339,7 +378,7 @@ class Settings(QDialog):
     def _decimal(
         self, name: str, low: float, high: float, step: float, unit: str = "", *, decimals: int = 2
     ) -> QWidget:
-        box = QDoubleSpinBox()
+        box = Decimal()
         box.setDecimals(decimals)
         box.setRange(low, high)
         box.setSingleStep(step)
@@ -355,7 +394,7 @@ class Settings(QDialog):
         return box
 
     def _whole(self, name: str, low: int, high: int, step: int, unit: str) -> QWidget:
-        box = QSpinBox()
+        box = Whole()
         box.setRange(low, high)
         box.setSingleStep(step)
         box.setSuffix(unit)
@@ -364,7 +403,7 @@ class Settings(QDialog):
         return box
 
     def _device(self, name: str) -> QComboBox:
-        box = QComboBox()
+        box = Choice()
         box.addItem(_USUAL, "")
         self._fields[name] = box.currentData, partial(_choose_data, box)
         return box
@@ -441,12 +480,39 @@ class Settings(QDialog):
         self._do(self._sample(voice), over)
 
 
+class Topics(QWidget):
+    """What JARVIS may speak of without having been asked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._boxes = {subject.id: QCheckBox(subject.name) for subject in SUBJECTS}
+        # In config.toml they may stand in another order, which is no change.
+        self._given: tuple[str, ...] = ()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        for subject in SUBJECTS:
+            about = _Small(subject.about)
+            about.setContentsMargins(24, 0, 0, 6)
+            column.addWidget(self._boxes[subject.id])
+            column.addWidget(about)
+
+    def chosen(self) -> tuple[str, ...]:
+        chosen = tuple(id for id, box in self._boxes.items() if box.isChecked())
+        return self._given if set(chosen) == set(self._given) else chosen
+
+    def choose(self, subjects: tuple[str, ...]) -> None:
+        self._given = subjects
+        for id, box in self._boxes.items():
+            box.setChecked(id in subjects)
+
+
 class Where(QWidget):
     """A prefecture, and a town in it."""
 
     def __init__(self) -> None:
         super().__init__()
-        self._prefecture, self._town = QComboBox(), QComboBox()
+        self._prefecture, self._town = Choice(), Choice()
         self._prefecture.setAccessibleName("都道府県")
         self._town.setAccessibleName("市区町村")
         self._prefecture.addItem("調べない", "")

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from a_window import Open, bubbles, button, is_ready, seen, write
 from conftest import Desk, StubServer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QProgressBar
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QProgressBar, QWidget
 
 from jarvis import config
 from jarvis.pc.machine import Machine, Snapshot
@@ -39,13 +39,13 @@ def now(monkeypatch: pytest.MonkeyPatch) -> list[Snapshot]:
 def window(desk: Desk, ollama: StubServer, open_window: Open, now: list[Snapshot]) -> Window:
     window: Window = open_window()
     desk.wait(is_ready(window))
-    window._tabs.button(COMPUTER).click()
-    desk.wait(window._computer._all.isVisible)
+    window._views.tabs.button(COMPUTER).click()
+    desk.wait(window._views.computer._all.isVisible)
     return window
 
 
 def test_how_the_computer_is_doing(desk: Desk, window: Window, now: list[Snapshot]) -> None:
-    page = window._computer
+    page = window._views.computer
     desk.wait(lambda: "Google Chrome" in seen(page))
     shown = seen(page)
     for text in ("12%", "起動から5時間20分", "44%", "14.0 / 32 GB", "38%", "52℃", "8.4 / 12 GB"):
@@ -71,17 +71,17 @@ def test_how_the_computer_is_doing(desk: Desk, window: Window, now: list[Snapsho
 
 
 def test_nobody_measures_while_nobody_looks(desk: Desk, window: Window, now: list[Snapshot]) -> None:
-    window._tabs.button(0).click()
+    window._views.tabs.button(0).click()
     desk.rest(0.2)
     now[:] = [NOW, NOW, NOW]
     desk.rest(0.3)
     assert len(now) == 3
-    window._tabs.button(COMPUTER).click()
+    window._views.tabs.button(COMPUTER).click()
     desk.wait(lambda: len(now) == 1)
 
 
 def test_the_network_is_looked_at_when_it_is_asked_for(desk: Desk, window: Window) -> None:
-    page = window._computer
+    page = window._views.computer
     button(page, "ネットワークを調べる").click()
     assert "調べています…" in seen(page) and not page._ask.isEnabled()
     desk.wait(lambda: "有線でインターネットにつながっています。" in seen(page))
@@ -91,7 +91,7 @@ def test_the_network_is_looked_at_when_it_is_asked_for(desk: Desk, window: Windo
 def test_it_fits_into_a_small_window(desk: Desk, window: Window) -> None:
     window.resize(760, 560)
     desk.rest()
-    page = window._computer
+    page = window._views.computer
     assert {page._places.itemAtPosition(1, column).widget() for column in (0, 1)} == {  # type: ignore[union-attr]
         page._dials["GPU"],
         page._dials["GPU のメモリ"],
@@ -106,6 +106,14 @@ def test_it_can_be_typed_too(desk: Desk, window: Window, monkeypatch: pytest.Mon
     desk.wait(lambda: ("note", "CPU: 12%\n \n- Google Chrome") in bubbles(window))
 
 
+def permissions(window: Window) -> tuple[Settings, QWidget]:
+    """The settings, and the page in them that says what JARVIS may do."""
+    window.open_settings("許可")
+    dialog = window._dialog
+    assert isinstance(dialog, Settings)
+    return dialog, dialog._tabs.currentWidget()
+
+
 def test_the_folders_that_jarvis_may_use(
     desk: Desk, window: Window, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -113,17 +121,15 @@ def test_the_folders_that_jarvis_may_use(
     work.mkdir()
     app = window._app
     assert app
-    window.open_settings("許可")
-    dialog = window._dialog
-    assert isinstance(dialog, Settings)
-    boxes = {box.text(): box for box in dialog.findChildren(QCheckBox)}
+    dialog, page = permissions(window)
+    boxes = {box.text(): box for box in page.findChildren(QCheckBox)}
     assert boxes["ダウンロード"].isChecked()
     boxes["ピクチャ"].setChecked(False)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: work.as_posix())
-    button(dialog, "ほかのフォルダを足す…").click()
-    button(dialog, "ほかのフォルダを足す…").click()
+    button(page, "ほかのフォルダを足す…").click()
+    button(page, "ほかのフォルダを足す…").click()
     desk.rest()
-    assert seen(dialog).count(str(work)) == 1
+    assert seen(page).count(str(work)) == 1
     dialog.accept()
     chosen = ("desktop", "documents", "downloads", "music", "videos", str(work))
     desk.wait(lambda: config.load().pc.folders == chosen)
@@ -131,9 +137,7 @@ def test_the_folders_that_jarvis_may_use(
     desk.wait(lambda: app._reach.folders == chosen)
     assert window._app is app
 
-    window.open_settings("許可")
-    dialog = window._dialog
-    assert isinstance(dialog, Settings)
-    button(dialog, "外す").click()
+    dialog, page = permissions(window)
+    button(page, "外す").click()
     dialog.accept()
     desk.wait(lambda: app._reach.folders == chosen[:-1])

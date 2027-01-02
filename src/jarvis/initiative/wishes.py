@@ -2,18 +2,16 @@
 
 import re
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from .. import days
 from ..core.hands import Deed, Done, Tool
 from ..routines import times
 from ..routines.times import DURATION, lasts, length
-from .initiative import Initiative
+from .initiative import ALWAYS, Initiative
 from .status import Status
 
 _USUALLY = timedelta(hours=2)
-# For good, or until the user says otherwise
-ALWAYS = datetime.max
 
 _PLEASE = r"(?:ください|下さい|くれる|くれますか|ほしい|欲しい|もらえる|ね|よ|って)*"
 _THAT = r"(?:それ|これ|今の|[そこ](?:の|んな)(?:話|こと|件|お知らせ|提案|通知)|そういうの)(?:は|について(?:は)?|なら|も)?"
@@ -62,14 +60,12 @@ class Wishes:
         return self._status.grasp(text)
 
     def _tell_no_more(self, number: int) -> Deed:
-        told = self._initiative.told
-
         async def back() -> Done:
-            told.answered(number, "")
+            self._initiative.refuse(number, never=False)
             return Done("はい。またお知らせします。")
 
         async def do() -> Done:
-            told.answered(number, "never")
+            self._initiative.refuse(number, never=True)
             return Done("わかりました。これについては、もう言いません。", Deed("またお知らせする", back))
 
         return Deed("これについては、もう知らせない", do)
@@ -87,10 +83,7 @@ class Wishes:
             until, when = ALWAYS, "これからは"
             again = "「話しかけていいよ」と言えば、元に戻ります。"
         elif found["today"]:
-            morning = now.replace(
-                hour=max(1, self._initiative.config.quiet_to), minute=0, second=0, microsecond=0
-            )
-            until = morning if morning > now else morning + timedelta(days=1)
+            until = self._initiative.next_morning
             when = f"{days.called(until.date(), now.date())}の{days.clock(until)}まで"
         else:
             seconds = lasts(found.groupdict()) or _USUALLY.total_seconds()

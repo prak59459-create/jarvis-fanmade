@@ -58,7 +58,7 @@ QPushButton[kind="part"] {{ border-radius: 0; padding: 7px 4px; margin: 0; }}
 QPushButton[kind="part"]:checked {{ background: {CYAN}; color: #04121c; border-color: {CYAN}; font-weight: 600; }}
 QPushButton[kind="tab"] {{
     background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: {DIM};
-    padding: 6px 16px;
+    padding: 6px 12px;
 }}
 QPushButton[kind="tab"]:hover {{ color: {TEXT}; }}
 QPushButton[kind="tab"]:checked {{ color: {TEXT}; border-bottom-color: {CYAN}; }}
@@ -82,6 +82,8 @@ QFrame[kind="jarvis"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-
 QFrame[kind="opinion"] {{ background: transparent; border: 1px solid #1c2a45; border-radius: 12px; }}
 QFrame[kind="note"] {{ background: transparent; border: 1px dashed {LINE}; border-radius: 12px; }}
 QFrame[kind="problem"] {{ background: #2a2213; border: 1px solid #7a5a22; border-radius: 12px; }}
+QFrame[kind="rings"] {{ background: #33280f; border: 1px solid {AMBER}; border-radius: 10px; }}
+QFrame[kind="rings"] QLabel {{ font-size: 13pt; font-weight: 600; }}
 QFrame[kind="code"] {{ background: #060a12; border: 1px solid {LINE}; border-radius: 8px; }}
 QFrame[kind="panel"] {{ background: {PANEL}; border: 1px solid #1c2a45; border-radius: 10px; }}
 QFrame[kind="line"] {{ background: #1c2a45; }}

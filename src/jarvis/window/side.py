@@ -1,9 +1,12 @@
 """The left side of the window: what JARVIS is doing, and what it can be told at a click."""
 
+import time
+from collections.abc import Sequence
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from ..core.events import State
+from ..core.events import Errand, State
 from ..voice.listener import Mode
 from .look import AMBER, BLUE, CYAN, GREEN, RED
 from .orb import Orb
@@ -21,6 +24,10 @@ _WORK = {
     State.GENERATING: ("答えています", CYAN, 1.2),
 }
 _LEVELS_EVERY = 33
+# So many of the things that JARVIS works on are told here, one in each line.
+_MOST_ERRANDS = 3
+# What takes no longer is over before anybody has read it.
+_WORTH_READING = 2.0
 
 
 class Side(QWidget):
@@ -40,6 +47,7 @@ class Side(QWidget):
         self._hint.setProperty("kind", "dim")
         self._hint.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self._hint.setWordWrap(True)
+        self._hint.setTextFormat(Qt.TextFormat.PlainText)
         self._hint.setMinimumHeight(58)
 
         self._modes = QButtonGroup(self)
@@ -89,6 +97,10 @@ class Side(QWidget):
         self._levels = QTimer(self)
         self._levels.setInterval(_LEVELS_EVERY)
         self._levels.timeout.connect(self.wants_levels)
+        self._errands: Sequence[Errand] = ()
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._look_again)
 
         self.claps = True
         self._ready = False
@@ -106,10 +118,16 @@ class Side(QWidget):
     def talking(self) -> bool:
         return self._talking
 
+    @property
+    def ready(self) -> bool:
+        """Whether JARVIS is there."""
+        return self._ready
+
     def rest(self, why: str, *, trouble: bool = False) -> None:
         """JARVIS is not running."""
         self._ready = self._talking = False
         self._doing, self._mode, self._passing = State.IDLE, None, ""
+        self.work_on(())
         self._show("止まっています", why, RED if trouble else BLUE, 0.1 if trouble else 0.0, lively=False)
         self._enable()
 
@@ -131,6 +149,30 @@ class Side(QWidget):
         else:
             self._hint.setText(passing)
 
+    def work_on(self, errands: Sequence[Errand]) -> None:
+        """What goes on in the background, whatever else JARVIS does."""
+        self._errands = errands
+        if errands:
+            self._clock.start()
+        else:
+            self._clock.stop()
+        self._look_again()
+
+    def _told_errands(self) -> str:
+        """Each in one line: what it is, and for how long it has been going on."""
+        now = time.perf_counter()
+        errands = [errand for errand in self._errands if now - errand.since >= _WORTH_READING]
+        lines = []
+        for errand in errands[: _MOST_ERRANDS if len(errands) <= _MOST_ERRANDS else _MOST_ERRANDS - 1]:
+            how = f"  {now - errand.since:.0f}秒" if errand.doing is not State.IDLE else "  順番待ち"
+            metrics = self._hint.fontMetrics()
+            room = self._hint.width() - metrics.horizontalAdvance(how) - 4
+            title = " ".join(errand.title.split())
+            lines.append(metrics.elidedText(title, Qt.TextElideMode.ElideRight, room) + how)
+        if len(errands) > _MOST_ERRANDS:
+            lines.append(f"ほか{len(errands) - len(lines)}件")
+        return "\n".join(lines)
+
     def become(self, state: State) -> None:
         self._doing = state
         self._look_again()
@@ -151,7 +193,7 @@ class Side(QWidget):
     def _look_again(self) -> None:
         if not self._ready:
             return
-        hint = self._passing
+        hint = self._passing or self._told_errands()
         if self._talking:
             self._show("話しています", hint, CYAN, 0.7, lively=True)
         elif self._doing in _WORK:

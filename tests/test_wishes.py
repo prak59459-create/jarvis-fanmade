@@ -9,31 +9,25 @@ import pytest
 from jarvis.core.events import Outcome
 from jarvis.core.hands import Deed
 from jarvis.core.tasks import Task, TaskStatus
+from jarvis.initiative.initiative import ALWAYS
 from jarvis.initiative.status import Status
-from jarvis.initiative.wishes import ALWAYS, Wishes
+from jarvis.initiative.wishes import Wishes
 from jarvis.memory.history import Past
 
 NOW = datetime(2027, 1, 6, 15, 20)
 
 
-class Told:
-    def __init__(self) -> None:
-        self.answers: list[tuple[int, str]] = []
-
-    def answered(self, number: int, answer: str) -> None:
-        self.answers.append((number, answer))
-
-
-class Config:
-    quiet_to = 7
-
-
 class Initiative:
+    next_morning = datetime(2027, 1, 7, 7)
+
     def __init__(self) -> None:
-        self.told = Told()
-        self.config = Config()
+        # What the user said to the things that they were told
+        self.refused: list[tuple[int, bool]] = []
         self.told_just_now: int | None = None
         self.hushed: datetime | None = None
+
+    def refuse(self, number: int, *, never: bool) -> None:
+        self.refused.append((number, never))
 
     def now(self) -> datetime:
         return NOW
@@ -208,7 +202,7 @@ async def test_not_to_hear_of_something_again(talk: Talk, text: str) -> None:
     assert done.said == "わかりました。これについては、もう言いません。"
     assert done.undo
     await done.undo.do()
-    assert talk.initiative.told.answers == [(5, "never"), (5, "")]
+    assert talk.initiative.refused == [(5, True), (5, False)]
 
 
 @pytest.mark.parametrize("text", ["もう言わないで", "それはいらない", "その話はもういいよ"])

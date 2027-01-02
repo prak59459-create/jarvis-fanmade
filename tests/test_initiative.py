@@ -1,7 +1,7 @@
 """JARVIS speaks by itself when something is worth a word, and at a good moment."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,11 +14,11 @@ from an_evening import NOW, Evening
 from jarvis.agenda import Appointment
 from jarvis.config import SuggestConfig
 from jarvis.core.calls import Calls, Tone
-from jarvis.core.events import Aside, Event, EventBus, Outcome, Talking, UserSaid
+from jarvis.core.events import Aside, Event, EventBus, Outcome, Panel, Talking, UserSaid
 from jarvis.core.hands import Deed, Done, Leave
 from jarvis.initiative import initiative as speaking
 from jarvis.initiative.eyes import Eyes
-from jarvis.initiative.initiative import Initiative
+from jarvis.initiative.initiative import ALWAYS, Initiative
 from jarvis.initiative.status import Status
 from jarvis.initiative.wishes import Wishes
 from jarvis.pc.presence import Stage
@@ -224,6 +224,50 @@ async def test_what_the_user_has_had_enough_of(day: Day) -> None:
     # and it can be had back.
     day.initiative.told.allow_again("left open cover.garage")
     assert await day.later(minutes=30) == [f"{GARAGE}閉めましょうか。"]
+
+
+def on_the_screens(day: Day) -> Mapping[str, Any]:
+    (*_, latest) = [e.content for e in day.shown if isinstance(e, Panel) and e.name == "suggest"]
+    return latest
+
+
+async def test_the_screens_know_when_it_is_silent(day: Day) -> None:
+    day.initiative.show()
+    assert on_the_screens(day) == {"quiet": False, "until": None, "refused": []}
+    assert day.initiative.next_morning == datetime(2027, 1, 7, 7)
+    day.initiative.hush(day.initiative.next_morning)
+    assert on_the_screens(day) == {
+        "quiet": True,
+        "until": datetime(2027, 1, 7, 7).timestamp(),
+        "refused": [],
+    }
+    # The time is over, and nobody has said a word.
+    await day.later(hours=15)
+    assert on_the_screens(day)["quiet"]
+    await day.later(hours=1)
+    assert not on_the_screens(day)["quiet"]
+    day.initiative.hush(ALWAYS)
+    assert (on_the_screens(day)["quiet"], on_the_screens(day)["until"]) == (True, None)
+
+
+async def test_what_is_not_told_again_is_on_the_screens(day: Day) -> None:
+    day.another(subjects=("home",))
+    await day.becomes(cover__garage="open")
+    assert await day.later(minutes=10)
+    deed = day.deed("もう言わないで")
+    assert deed
+    await deed.do()
+    assert on_the_screens(day)["refused"] == [{"about": "left open cover.garage", "text": GARAGE}]
+    day.initiative.allow_again("left open cover.garage")
+    assert on_the_screens(day)["refused"] == []
+
+
+async def test_the_next_morning_comes_when_the_quiet_hours_are_over(day: Day) -> None:
+    day.another(quiet_to=5)
+    day.now = datetime(2027, 1, 7, 3, 30)
+    assert day.initiative.next_morning == datetime(2027, 1, 7, 5)
+    day.another(quiet_to=0)
+    assert day.initiative.next_morning == datetime(2027, 1, 8, 1)
 
 
 # A good moment

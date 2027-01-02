@@ -456,6 +456,33 @@ async def test_the_home_can_be_typed_too(
     await running
 
 
+async def test_what_is_kept_and_what_is_to_come_can_be_typed_too(
+    ollama: StubServer, cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = await converse(
+        *(monkeypatch, capsys, cloud),
+        *("/timer", "/timer 平日の7時に起こして", "/timer パスタのタイマーを8分で", "/timer いい感じにして"),
+        *("/pause 1", "/timer", "/pause 1", "/cancel 2", "/cancel 2", "/cancel x", "/pause 9", "/undo"),
+        *("/memory", "猫の名前はモモって覚えて", "これからは敬語を使わないで", "/memory", "/memory 猫"),
+        *("/forget 1", "/forget 1", "/forget", "/history", "17かける23は？", "/history", "/history 1"),
+        "/history 7",
+    )
+    said = "\n".join(lines)
+    for answer in (
+        *("予約はありません（足すには、例: /timer", "平日の7時に、アラームを鳴らします。"),
+        *("「パスタ」のタイマーを、8分で始めました。", "いつ何をするのか、分かりませんでした。"),
+        *("平日の7時のアラームを、止めておきます。", "1  平日の7時のアラーム（止めています）"),
+        *("2  「パスタ」のタイマー（あと", "平日の7時のアラームを、また使います。"),
+        *("「パスタ」のタイマーを取り消しました。", "その予約は、もうありません。"),
+        *("番号は /timer で見られます（例: /cancel 3）", "番号は /timer で見られます（例: /pause 3）"),
+        *("元に戻しました。", "何も覚えていません", "1  猫の名前はモモ", "［話し方］敬語を使わず"),
+        *("それは、もう忘れています。", "番号は /memory で見られます（例: /forget 5）"),
+        *("まだ何も頼まれていません。", "✓ 17かける23は?（big、1秒）", "番号は /history で見られます"),
+    ):
+        assert answer in said
+    assert "\n17かける23は?\n\n391です。\n" in said
+
+
 async def test_the_computer(
     ollama: StubServer,
     tmp_path_factory: pytest.TempPathFactory,

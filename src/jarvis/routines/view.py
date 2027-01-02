@@ -35,10 +35,13 @@ def _shown(rule: Rule, now: datetime) -> dict[str, Any]:
         # How long it takes in all, if it is a timer
         "length": once.after if once and rule.kind is Kind.TIMER else 0.0,
         "active": rule.active,
+        # Whether it can be told to do nothing for a while. What comes only once is either wanted or not.
+        "pauses": rule.repeats or rule.waits_for_something,
     }
 
 
 def _what(rule: Rule) -> str:
     if rule.kind is Kind.TASK:
         return rule.deed or rule.text
-    return rule.text or talk.NAMES[rule.kind]
+    # With a full stop it is what is said then word for word.
+    return rule.text.removesuffix("。") or talk.NAMES[rule.kind]
