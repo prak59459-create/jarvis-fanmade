@@ -153,7 +153,8 @@ class App:
         self._sky = weather.Sky()
         self._agenda = agenda.Agenda()
         self._home: Home | None = None
-        self._at_home: asyncio.Task[None] | None = None
+        # The connection to it, and the machine in which it is if that is on this PC
+        self._at_home: list[asyncio.Task[None]] = []
         self._home_news: asyncio.TimerHandle | None = None
         self._gauges = system.Gauges()
         self._reach = config.pc
@@ -557,25 +558,29 @@ class App:
 
     def connect_home(self, config: HomeConfig) -> None:
         """Connects to Home Assistant as it is set, or lets go of it."""
-        if self._at_home:
-            self._at_home.cancel()
-            self._at_home = None
+        for job in self._at_home:
+            job.cancel()
+        self._at_home = []
         if self._home:
             self._gateway.parts.remove(self._home)
             self._home = None
         if config.machine:
-            self._spawn(self._start_machine(config.url), "Home Assistant の起動")
+            work = self._keep_machine(config.url)
+            self._at_home.append(self._spawn(work, "このパソコンの Home Assistant の見守り"))
         key = keys.find(sign_in.KEY) if config.url else None
         if key:
             link = Link(config.url, key, self._home_changed)
             self._home = Home(link, config.room)
             self._gateway.parts.insert(self._gateway.parts.index(self._routines) + 1, self._home)
-            self._at_home = self._keep(link.run, "家電との接続")
+            self._at_home.append(self._keep(link.run, "家電との接続"))
         self._show_home()
 
-    async def _start_machine(self, url: str) -> None:
+    async def _keep_machine(self, url: str) -> None:
+        def missed() -> bool:
+            return self._home is None or self._home.link.status is not Status.ONLINE
+
         try:
-            await machine.start(self._config.folders.home, url)
+            await machine.keep_up(self._config.folders.home, url, missed)
         except machine.NotBuilt as why:
             self._tell(f"このパソコンの Home Assistant を起動できません: {why}")
 

@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
@@ -54,6 +54,10 @@ _FIRST_SIGN = 300.0
 _FIRST_START = 2400.0
 _LIMIT = 120.0
 _INSTALL_LIMIT = 1200.0
+# VirtualBox itself may fail, and that more than once.
+_TRIES = 3
+# So often it is looked whether it has died. It takes ever longer if that happens again and again.
+_LOOKS, _LOOKS_RARELY = 60.0, 3600.0
 
 
 class NotBuilt(Exception):
@@ -118,10 +122,43 @@ async def start(folder: Path, url: str = "") -> None:
             )
         log.warning("VirtualBox has lost the machine; it is made again around its disk")
         await _make(folder, disk, "" if url == _BEHIND else await _adapter())
+    elif url == _BEHIND and not await _is_behind():
+        # What is changed while it runs may be forgotten if it dies.
+        with contextlib.suppress(NotBuilt):
+            await _manage("modifyvm", NAME, "--natpf1", "delete", _WAY_IN.partition(",")[0])
+        await _manage("modifyvm", NAME, *_network(""))
     try:
         await _manage("startvm", NAME, "--type", "headless")
     except NotBuilt as error:
         raise NotBuilt(_why_not_started(str(error))) from error
+
+
+async def keep_up(folder: Path, url: str, missed: Callable[[], bool]) -> None:
+    """Starts the machine, and again whenever it has died. One that somebody has switched off stays off.
+
+    `missed`: whether nobody gets through to Home Assistant. Otherwise there is nothing to look after.
+    """
+    await start(folder, url)
+    pause = _LOOKS
+    while True:
+        await asyncio.sleep(pause)
+        if not missed():
+            pause = _LOOKS
+            continue
+        try:
+            if await _has_died():
+                log.warning("the machine has died; it is started again")
+                pause = min(2 * pause, _LOOKS_RARELY)
+                await start(folder, url)
+        except NotBuilt as error:
+            log.warning("the machine does not come back: %s", error)
+
+
+async def _has_died() -> bool:
+    """Whether it has ended, but was not switched off."""
+    return bool(
+        re.search(r'^VMState="aborted', await _manage("showvminfo", NAME, "--machinereadable"), re.MULTILINE)
+    )
 
 
 async def stop(patience: float = 90.0) -> None:
@@ -152,7 +189,7 @@ async def build(folder: Path, tell: Teller, *, first_sign: float = _FIRST_SIGN) 
         tell.say(f"  作りました: メモリ {_MEMORY // 1024} GB、ディスク 最大 {_DISK // 1024} GB")
     tell.step(4, 4, "はじめての起動")
     await start(folder)
-    return await _wait(tell, first_sign)
+    return await _wait(folder, tell, first_sign)
 
 
 # The parts of the work
@@ -257,7 +294,7 @@ def _blocks(told: str) -> Iterator[dict[str, str]]:
             yield found
 
 
-async def _wait(tell: Teller, first_sign: float) -> str:
+async def _wait(folder: Path, tell: Teller, first_sign: float) -> str:
     tell.say("  Home Assistant が最初の準備をしています。10〜20 分かかることがあります…")
     url = _BEHIND if await _is_behind() else _OPEN
     if url == _OPEN and not await _until_answer(url, first_sign):
@@ -269,11 +306,16 @@ async def _wait(tell: Teller, first_sign: float) -> str:
         url = _BEHIND
     loop = asyncio.get_running_loop()
     end = loop.time() + _FIRST_START
+    tries = _TRIES
     while loop.time() < end:
         if await is_there(url):
             return url
         if not await is_running():
-            raise NotBuilt("仮想のパソコンが止まりました。もう一度始めてください。")
+            tries -= 1
+            if not tries or not await _has_died():
+                raise NotBuilt("仮想のパソコンが止まりました。もう一度始めてください。")
+            log.warning("the machine has died; it is started again")
+            await start(folder, url)
         await asyncio.sleep(3)
     raise NotBuilt(f"Home Assistant の準備が終わりません。あとで {url} を開いてみてください。")
 

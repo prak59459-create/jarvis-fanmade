@@ -51,7 +51,9 @@ def soon(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def command(port: int) -> list[str]:
-    return [sys.executable, "-c", PROGRAM, str(port)]
+    # On Windows, the Python of a virtual environment only starts another one.
+    python = getattr(sys, "_base_executable", sys.executable)
+    return [python, "-I", "-c", PROGRAM, str(port)]
 
 
 async def until(so: Callable[[], bool]) -> None:

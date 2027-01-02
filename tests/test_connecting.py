@@ -244,6 +244,8 @@ class VirtualBox:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, card: str = "192.168.1.5") -> None:
         self.machines: dict[str, dict[str, str]] = {}
         self.running: set[str] = set()
+        # Those that were not switched off, but have ended all the same
+        self.dead: set[str] = set()
         self.told: list[tuple[str, ...]] = []
         # Which command fails, and with which words
         self.broken: dict[str, str] = {}
@@ -281,7 +283,12 @@ class VirtualBox:
                 written.write_text("how it is made", encoding="utf-8")
                 self.machines[name] = {}
                 self._note_down(f'<MachineEntry uuid="{{1-2-3}}" src="{written}"/>')
+            case "modifyvm", name, "--natpf1", "delete", _:
+                if "natpf1" not in self.machines[name]:
+                    raise NotBuilt("VBoxManage: error: Code NS_ERROR_INVALID_ARG")
+                del self.machines[name]["natpf1"]
             case "modifyvm", name, *rest:
+                assert name not in self.running
                 options = [word for word in rest if word.startswith("--")]
                 self.machines[name] |= {
                     option.removeprefix("--"): rest[rest.index(option) + 1] for option in options
@@ -294,6 +301,7 @@ class VirtualBox:
                 self._note_down("")
             case "startvm", name, *_:
                 self.running.add(name)
+                self.dead.discard(name)
             case "controlvm", name, "acpipowerbutton" if self.deaf:
                 pass
             case "controlvm", name, "nic1" | "natpf1" as part, how:
@@ -302,8 +310,14 @@ class VirtualBox:
             case "controlvm", name, _:
                 self.running.discard(name)
             case "showvminfo", name, _:
-                return "\n".join(f'{what}="{how}"' for what, how in self.machines[name].items())
+                state = "running" if name in self.running else "aborted" if name in self.dead else "poweroff"
+                about = {**self.machines[name], "VMState": state}
+                return "\n".join(f'{what}="{how}"' for what, how in about.items())
         return ""
+
+    def die(self) -> None:
+        self.dead |= self.running
+        self.running.clear()
 
     def _note_down(self, entry: str) -> None:
         self.file.parent.mkdir(exist_ok=True)
@@ -408,6 +422,73 @@ async def test_the_home_network_does_not_let_it_in(
     other = VirtualBox(monkeypatch, card="169.254.1.1")
     assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
     assert not [what for what in other.told if what[0] == "controlvm"]
+
+
+@pytest.mark.parametrize("dies", [1, 9])
+async def test_the_machine_dies_while_it_is_set_up(
+    image: list[Path], monkeypatch: pytest.MonkeyPatch, dies: int
+) -> None:
+    box = VirtualBox(monkeypatch)
+    answering(monkeypatch)
+    looks = 0
+
+    async def is_there(url: str) -> bool:
+        nonlocal looks
+        looks += 1
+        if looks <= dies:
+            box.die()
+            # It has forgotten what was changed while it ran.
+            box.machines[machine.NAME] |= {"nic1": "bridged"}
+            return False
+        return url == "http://127.0.0.1:8123" and box.machines[machine.NAME]["nic1"] == "nat"
+
+    monkeypatch.setattr(machine, "is_there", is_there)
+    sleeping = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: sleeping(0))
+    if dies == 1:
+        assert await machine.build(load().folders.home, OnTerminal()) == "http://127.0.0.1:8123"
+        assert box.running and box.machines[machine.NAME]["natpf1"] == "jarvis,tcp,127.0.0.1,8123,,80"
+    else:
+        with pytest.raises(NotBuilt, match="止まりました"):
+            await machine.build(load().folders.home, OnTerminal())
+
+
+async def test_a_machine_that_has_died_is_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(machine, "_LOOKS", 0.01)
+    box = VirtualBox(monkeypatch)
+    box.machines[machine.NAME] = {"nic1": "bridged"}
+    online = False
+    keeping = asyncio.create_task(machine.keep_up(load().folders.home, "", lambda: not online))
+
+    def started() -> int:
+        return [what[0] for what in box.told].count("startvm")
+
+    async with asyncio.timeout(10):
+        while started() < 1:
+            await asyncio.sleep(0.01)
+        box.die()
+        while started() < 2:
+            await asyncio.sleep(0.01)
+        # It was switched off.
+        box.running.clear()
+        await asyncio.sleep(0.1)
+        assert started() == 2
+        # Somebody gets through to it, so it is not even looked.
+        online = True
+        box.die()
+        asked = len(box.told)
+        await asyncio.sleep(0.05)
+        assert len(box.told) - asked <= 1
+        # VirtualBox fails again, and then comes back.
+        online, box.broken["startvm"] = False, "VBoxManage: error: failed"
+        box.dead.add(machine.NAME)
+        while started() < 3:
+            await asyncio.sleep(0.01)
+        del box.broken["startvm"]
+        while not box.running:
+            await asyncio.sleep(0.01)
+    keeping.cancel()
+    await asyncio.gather(keeping, return_exceptions=True)
 
 
 async def test_half_a_machine_is_taken_away(image: list[Path], monkeypatch: pytest.MonkeyPatch) -> None:
