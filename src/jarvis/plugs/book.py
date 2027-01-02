@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import urlsplit
 
-from .. import config, keys
+from .. import config, disk, keys
 from ..core.hands import Leave
 
 log = logging.getLogger(__name__)
@@ -179,10 +179,7 @@ def _servers(content: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _save(content: Mapping[str, Any]) -> None:
-    file = config.home() / _FILE
-    unfinished = file.with_suffix(".part")
-    unfinished.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    unfinished.replace(file)
+    disk.write(config.home() / _FILE, json.dumps(content, ensure_ascii=False, indent=2) + "\n")
 
 
 def _plug(name: str, about: Mapping[str, Any]) -> Plug:

@@ -1,11 +1,12 @@
 """What JARVIS knows about the user for good: short notes, each of one thing. The user can see, change and drop them."""
 
-import sqlite3
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
+
+from ..store import Store
 
 LONGEST = 200
 
@@ -41,7 +42,7 @@ class Note:
 class Notes:
     """All notes. There are never so many that they would not fit into the memory of the program."""
 
-    def __init__(self, store: sqlite3.Connection) -> None:
+    def __init__(self, store: Store) -> None:
         self._store = store
         rows = store.execute("SELECT * FROM notes ORDER BY id")
         self._all = {row["id"]: _note(row) for row in rows}

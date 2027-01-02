@@ -10,7 +10,7 @@ from functools import reduce
 from pathlib import Path
 from typing import Any, get_type_hints
 
-from . import places
+from . import disk, places
 from .core.cloud import PROVIDERS
 from .gateway.permissions import PERMISSIONS
 from .initiative.subjects import SUBJECTS
@@ -166,6 +166,16 @@ class SuggestConfig:
 
 
 @dataclass(frozen=True)
+class BackupConfig:
+    """Copies of the memory and the settings, in data/backup."""
+
+    # Whether one is made every day
+    daily: bool = True
+    # Another folder in which they are, too, such as one on another drive
+    also: str = ""
+
+
+@dataclass(frozen=True)
 class WeatherConfig:
     # Such as "東京都 渋谷区". Without it nobody is asked for the weather.
     place: str = ""
@@ -207,6 +217,7 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     later: LaterConfig = field(default_factory=LaterConfig)
     suggest: SuggestConfig = field(default_factory=SuggestConfig)
+    backup: BackupConfig = field(default_factory=BackupConfig)
 
     @property
     def models(self) -> tuple[str, ...]:
@@ -244,14 +255,14 @@ def load(path: Path | None = None) -> Config:
     return _parse(_text_of(file))
 
 
-def change(values: Mapping[str, object]) -> Config:
+def change(values: Mapping[str, object], path: Path | None = None) -> Config:
     """Writes new values into config.toml, and gives the settings that come of it.
 
     They are named like "voice.speed". The rest of the file, with all its
     comments, stays as it is; what is as usual again becomes a comment.
     Raises ConfigError, and changes nothing, if that is not possible.
     """
-    file = home() / "config.toml"
+    file = path or home() / "config.toml"
     text = before = _text_of(file) if file.exists() else ""
     usual = Config()
     for name, value in values.items():
@@ -264,9 +275,7 @@ def change(values: Mapping[str, object]) -> Config:
         raise
     if after != _changed(_parse(before), values):
         raise ConfigError("config.toml を書き換えられません。ファイルを直接直してください。")
-    unfinished = file.with_suffix(".part")
-    unfinished.write_text(text, encoding="utf-8", newline="")
-    unfinished.replace(file)
+    disk.write(file, text)
     return after
 
 
@@ -433,6 +442,11 @@ def _check(config: Config) -> None:
                     f"config.toml の {name} の「{folder}」は使えません。{', '.join(KNOWN)} か、"
                     "'D:\\仕事' のような場所を書いてください"
                 )
+    if config.backup.also and not Path(config.backup.also).is_absolute():
+        raise ConfigError(
+            f"config.toml の backup.also の「{config.backup.also}」は使えません。"
+            "'E:\\JARVIS' のような場所を書いてください"
+        )
     if config.weather.place and not places.find(config.weather.place):
         raise ConfigError(
             f"config.toml の weather.place の「{config.weather.place}」が見つかりません。"

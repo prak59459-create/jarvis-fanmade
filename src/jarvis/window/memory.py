@@ -164,7 +164,8 @@ class MemoryPage(QWidget):
     def _ask(self) -> None:
         box = QMessageBox(self)
         box.setText(
-            "覚えていることと、これまでの会話や調べものの記録を、全部消しますか？ 元には戻せません。\n\n"
+            "覚えていることと、これまでの会話や調べものの記録を、全部消しますか？ "
+            "毎日の控えからも消すので、元には戻せません。\n\n"
             "予約と、操作の記録は残ります。"
         )
         yes = box.addButton("全部忘れる", QMessageBox.ButtonRole.DestructiveRole)

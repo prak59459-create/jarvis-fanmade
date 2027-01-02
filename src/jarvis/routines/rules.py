@@ -9,6 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from ..store import Store
 from . import conditions, times
 from .conditions import Condition, Hours
 from .times import Every, Interval, Once, Sun, Time
@@ -95,7 +96,7 @@ class Rule:
 class Rules:
     """All of them, on the disk and in memory."""
 
-    def __init__(self, store: sqlite3.Connection, changed: Callable[[], None] = lambda: None) -> None:
+    def __init__(self, store: Store, changed: Callable[[], None] = lambda: None) -> None:
         self._store = store
         self._changed = changed
         self._rules: dict[int, Rule] = {}
@@ -132,7 +133,7 @@ class Rules:
             return
         self._rules[rule.id] = rule
         what = json.dumps(_what(rule), ensure_ascii=False)
-        with self._store:
+        with self._store.beside():
             self._store.execute(
                 "UPDATE rules SET asked = ?, kind = ?, what = ?, due = ?, active = ?, made = ?, last = ? WHERE id = ?",
                 (rule.asked, rule.kind, what, *_row(rule), rule.id),
@@ -142,7 +143,7 @@ class Rules:
     def drop(self, id: int) -> Rule | None:
         rule = self._rules.pop(id, None)
         if rule:
-            with self._store:
+            with self._store.beside():
                 self._store.execute("DELETE FROM rules WHERE id = ?", (id,))
             self._changed()
         return rule

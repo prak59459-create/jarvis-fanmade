@@ -97,6 +97,7 @@ QSlider::handle:horizontal:disabled {{ background: #5d6d88; }}
 QSlider::handle:horizontal:focus {{ background: {CYAN}; }}
 QTreeWidget {{ background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px; padding: 4px; outline: none; }}
 QTreeWidget::item {{ padding: 3px 0; }}
+QHeaderView::section {{ background: transparent; color: {DIM}; border: none; padding: 2px 3px; font-size: 9pt; }}
 QTreeWidget::item:selected {{ background: {RAISED}; color: {TEXT}; }}
 QTreeWidget::indicator {{ width: 14px; height: 14px; border: 1px solid #6b7fa3; border-radius: 4px; background: {PANEL}; }}
 QTreeWidget::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; image: url("{_MARKS}/check.svg"); }}

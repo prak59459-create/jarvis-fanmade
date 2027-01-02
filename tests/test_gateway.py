@@ -1,6 +1,5 @@
 """What JARVIS may do, what is written down about it, and how it is taken back."""
 
-import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,7 @@ from jarvis.core.hands import CannotDo, Deed, Done, Leave, Tool
 from jarvis.gateway import gateway as gate
 from jarvis.gateway.gateway import Gateway
 from jarvis.gateway.record import Record
-from jarvis.store import open_store
+from jarvis.store import Store, open_store
 
 
 class Lamp:
@@ -61,7 +60,7 @@ class Lamp:
 
 
 @pytest.fixture
-def store(home: Path) -> Iterator[sqlite3.Connection]:
+def store(home: Path) -> Iterator[Store]:
     store = open_store(home / "data" / "jarvis.db")
     yield store
     store.close()
@@ -78,7 +77,7 @@ def allowed() -> dict[str, Leave]:
 
 
 @pytest.fixture
-def gateway(store: sqlite3.Connection, lamp: Lamp, allowed: dict[str, Leave]) -> Gateway:
+def gateway(store: Store, lamp: Lamp, allowed: dict[str, Leave]) -> Gateway:
     gateway = Gateway(Record(store), lambda: allowed, cannot=("買い物",))
     gateway.parts.append(lamp)
     return gateway
@@ -218,17 +217,6 @@ def test_all_parts_together(gateway: Gateway) -> None:
     assert gateway.grasp("富士山の高さは？") is None
 
 
-def test_a_broken_file_is_put_aside(home: Path) -> None:
-    file = home / "data" / "jarvis.db"
-    file.parent.mkdir()
-    file.write_bytes(b"this is no database" * 100)
-    store = open_store(file)
-    assert Record(store).latest() == []
-    store.close()
-    (aside,) = file.parent.glob("jarvis.db.broken-*")
-    assert aside.read_bytes().startswith(b"this is no database")
-
-
 def test_the_record_stays(home: Path) -> None:
     file = home / "data" / "jarvis.db"
     store = open_store(file)
@@ -243,7 +231,7 @@ def test_the_record_stays(home: Path) -> None:
 
 
 async def test_what_was_done_in_a_while(
-    gateway: Gateway, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    gateway: Gateway, store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = 1000.0
     monkeypatch.setattr("jarvis.gateway.record.time.time", lambda: clock)

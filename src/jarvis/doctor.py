@@ -2,12 +2,15 @@
 
 import asyncio
 import platform
+import sqlite3
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
+from pathlib import Path
 from typing import Any
 
-from . import autostart, downloads, firewall, services, system, team
+from . import autostart, downloads, firewall, services, store, system, team
 from . import config as settings
+from .backup import copies
 from .config import Config
 from .core import instant
 from .core.cloud import Provider, check_key, internet, models_of
@@ -33,6 +36,9 @@ async def doctor(config: Config, tell: Teller | None = None) -> bool:
             tell.show(found)
             findings += found
     tell.show([_autostart(), *_ipad(config)])
+    found = memory(config)
+    tell.show(found)
+    findings += found
     found = sound(config)
     tell.show(found)
     findings += found
@@ -132,6 +138,31 @@ def _ipad(config: Config) -> list[Finding]:
     )
     advice = "つながらないなら、メニューの「iPad をつなぐ…」で許可してください。"
     return [Finding("iPad の画面", let_in, detail, advice, needed=False)]
+
+
+def memory(config: Config) -> list[Finding]:
+    """Whether what JARVIS keeps in mind can be read, and whether there are copies of it."""
+    file = settings.home() / "data" / "jarvis.db"
+    if not file.exists():
+        # JARVIS has never run.
+        return []
+    try:
+        with closing(sqlite3.connect(file)) as there:
+            store.check(there)
+        findings = [Finding("記憶のファイル", True, f"異常なし（{copies.how_big(file.stat().st_size)}）")]
+    except (sqlite3.Error, store.Broken) as error:
+        damaged = isinstance(error, store.Broken) or store.is_damage(error)
+        detail = "傷んでいます" if damaged else f"開けません: {error}"
+        findings = [Finding("記憶のファイル", False, detail, "JARVIS を起動し直すと、控えから戻します。")]
+    last = copies.latest()
+    detail = f"{len(copies.there_are())} 個、最後は {last.month}月{last.day}日" if last else "まだありません"
+    findings.append(Finding("控え", last is not None, detail, "「控えと引っ越し」で作れます。", needed=False))
+    if config.backup.also:
+        there_is = Path(config.backup.also).is_dir()
+        detail = config.backup.also if there_is else f"{config.backup.also} が見つかりません"
+        advice = "ドライブがつながっているか、確かめてください。"
+        findings.append(Finding("控えのほかの場所", there_is, detail, advice, needed=False))
+    return findings
 
 
 def sound(config: Config) -> list[Finding]:

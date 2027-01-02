@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
@@ -22,11 +21,11 @@ from jarvis.memory.memory import Memory
 from jarvis.memory.notes import Kind
 from jarvis.memory.notes import Source as From
 from jarvis.memory.shelves import Shelves
-from jarvis.store import open_store
+from jarvis.store import Store, open_store
 
 
 class World:
-    def __init__(self, store: sqlite3.Connection, papers: Path, own: Path) -> None:
+    def __init__(self, store: Store, papers: Path, own: Path) -> None:
         self.meant = Meant()
         self.library = Library(store, self.meant)
         self.memory = Memory(store, self.library, self.meant)

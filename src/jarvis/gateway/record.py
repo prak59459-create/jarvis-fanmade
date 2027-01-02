@@ -1,12 +1,12 @@
 """What JARVIS has done, so that the user can look it up later."""
 
-import sqlite3
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.events import Outcome
+from ..store import Store
 
 _KEPT_DAYS = 365
 _MOST = 20_000
@@ -31,20 +31,21 @@ class Entry:
 
 
 class Record:
-    def __init__(self, store: sqlite3.Connection) -> None:
+    def __init__(self, store: Store) -> None:
         self._store = store
         self._tidy()
 
     def add(
         self, what: str, sort: str, wish: str, agreed: bool, outcome: Outcome, said: str, late: bool = False
     ) -> int:
-        with self._store:
+        with self._store.beside():
             made = self._store.execute(
                 "INSERT INTO deeds (at, what, sort, wish, agreed, outcome, said, late)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (time.time(), what, sort, wish, agreed, outcome, said, late),
             )
-        return made.lastrowid or 0
+            return made.lastrowid or 0
+        return 0
 
     def latest(self, count: int = 200) -> Sequence[Entry]:
         """The last ones, the newest first."""
@@ -62,7 +63,7 @@ class Record:
             self._store.execute("DELETE FROM deeds")
 
     def _tidy(self) -> None:
-        with self._store:
+        with self._store.beside():
             self._store.execute("DELETE FROM deeds WHERE at < ?", (time.time() - _KEPT_DAYS * 86400,))
             self._store.execute(
                 "DELETE FROM deeds WHERE id <= (SELECT max(id) FROM deeds) - ?",

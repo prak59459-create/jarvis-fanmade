@@ -14,7 +14,7 @@ from enum import StrEnum
 import numpy as np
 import numpy.typing as npt
 
-from .. import store as stores
+from ..store import Store, mark, set_mark
 from . import letters
 from .meaning import SIZE, Meaning, Vector, packed, unpacked
 
@@ -76,17 +76,17 @@ class _Shelf:
 
 
 class Library:
-    def __init__(self, store: sqlite3.Connection, meaning: Meaning) -> None:
+    def __init__(self, store: Store, meaning: Meaning) -> None:
         self._store = store
         self._meaning = meaning
         # Read when it is needed
         self._shelf: _Shelf | None = None
-        if stores.mark(store, "meaning") != meaning.name:
+        if mark(store, "meaning") != meaning.name:
             # What another model has made of a text says nothing to this one.
             with store:
                 store.execute("UPDATE passages SET vector = NULL")
                 store.execute("UPDATE notes SET vector = NULL")
-            stores.set_mark(store, "meaning", meaning.name)
+            set_mark(store, "meaning", meaning.name)
 
     def put(self, sort: Sort, place: str, title: str, texts: Sequence[str], *, stamp: str, at: float) -> None:
         """Takes something in, in place of what stood there before."""

@@ -1,11 +1,11 @@
 """What JARVIS has noticed, and what it has told of that already."""
 
-import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ..core.hands import Deed
+from ..store import Store
 
 DAY = 86400.0
 # After each no it waits so many times longer before it comes with the same again.
@@ -50,7 +50,7 @@ class Refused:
 class Told:
     """What was told, on the disk: a new start is no reason to say it all again."""
 
-    def __init__(self, store: sqlite3.Connection) -> None:
+    def __init__(self, store: Store) -> None:
         self._store = store
 
     def may_come(self, hint: Hint, now: datetime) -> bool:
@@ -71,7 +71,7 @@ class Told:
         return now - datetime.fromtimestamp(rows[0]["at"]) >= timedelta(seconds=waits)
 
     def note(self, hint: Hint, now: datetime) -> int:
-        with self._store as store:
+        with self._store.beside() as store:
             store.execute(
                 "DELETE FROM hints WHERE at < ? AND answer != 'never'", (now.timestamp() - _LONGEST,)
             )
@@ -79,11 +79,12 @@ class Told:
                 "INSERT INTO hints (at, kind, about, said, answer) VALUES (?, ?, ?, ?, '')",
                 (now.timestamp(), hint.subject, hint.about, hint.text),
             )
-        return made.lastrowid or 0
+            return made.lastrowid or 0
+        return 0
 
     def answered(self, number: int, answer: str) -> None:
         """「yes」, 「no」, 「never」, or nothing again."""
-        with self._store as store:
+        with self._store.beside() as store:
             store.execute("UPDATE hints SET answer = ? WHERE id = ?", (answer, number))
 
     def count(self, since: datetime, subjects: Sequence[str]) -> int:

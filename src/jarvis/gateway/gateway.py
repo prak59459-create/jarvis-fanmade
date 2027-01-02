@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
@@ -19,6 +20,7 @@ from .. import reasons
 from ..core import instant
 from ..core.events import Outcome
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
+from ..store import trouble
 from .record import Entry, Record
 
 log = logging.getLogger(__name__)
@@ -144,6 +146,10 @@ class Gateway:
         except asyncio.CancelledError:
             outcome = Outcome.STOPPED
             raise
+        except sqlite3.Error as error:
+            log.error("%s: %r", deed.what, error)
+            said = trouble(error)
+            raise CannotDo(said) from error
         except Exception as why:
             said = str(why)
             raise

@@ -4,7 +4,6 @@ import asyncio
 import logging
 import math
 import re
-import sqlite3
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import replace
@@ -24,7 +23,7 @@ from ..pc.presence import Stage
 from ..routines import answers
 from ..routines.routines import Routines
 from ..routines.times import Every
-from ..store import mark, set_mark
+from ..store import Store, mark, set_mark
 from ..verbs import please
 from . import briefing, habits
 from .checks import Seen
@@ -90,7 +89,7 @@ class Presence(Protocol):
 class Initiative:
     def __init__(
         self,
-        store: sqlite3.Connection,
+        store: Store,
         bus: EventBus,
         config: SuggestConfig,
         gateway: Gateway,

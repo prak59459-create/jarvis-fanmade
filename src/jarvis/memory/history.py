@@ -7,6 +7,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from ..core.events import ErrandOver, Outcome
+from ..store import Store
 from . import letters
 
 
@@ -31,12 +32,13 @@ class Past:
 
 
 class History:
-    def __init__(self, store: sqlite3.Connection) -> None:
+    def __init__(self, store: Store) -> None:
         self._store = store
 
     def add(self, over: ErrandOver) -> int:
+        """Its number; 0 if it could not be written down."""
         now = time.time()
-        with self._store as store:
+        with self._store.beside() as store:
             made = store.execute(
                 "INSERT INTO errands (asked, job, who, began, ended, outcome, answer, pages)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -45,7 +47,8 @@ class History:
                     json.dumps(over.pages, ensure_ascii=False),
                 ),
             )
-        return made.lastrowid or 0
+            return made.lastrowid or 0
+        return 0
 
     def latest(self, count: int = 200) -> Sequence[Past]:
         """The last ones, the newest first."""

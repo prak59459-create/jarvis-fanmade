@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .. import autostart, install
 from .. import config as settings
+from ..backup import copies
 from ..config import Config, ConfigError
 from . import desktop, look
 from .main import Window
@@ -57,6 +58,7 @@ def run(*, voice: bool, standby: bool, prepare: bool) -> int:
         config = _load()
         if not config:
             return 1
+        copies.keep_settings()
         window = Window(config, voice=voice, standby=standby)
         bell = Bell()
         bell.rung.connect(window.come_forward)
@@ -149,11 +151,20 @@ def _load() -> Config | None:
             box = QMessageBox(QMessageBox.Icon.Warning, "JARVIS", f"設定に間違いがあります。\n\n{error}")
             edit = box.addButton("config.toml を開く", QMessageBox.ButtonRole.ActionRole)
             again = box.addButton("もう一度読む", QMessageBox.ButtonRole.AcceptRole)
+            former = None
+            if since := copies.former_settings():
+                when = f"{since.month}月{since.day}日"
+                former = box.addButton(f"前の設定に戻す（{when}）", QMessageBox.ButtonRole.ActionRole)
             box.addButton("終了", QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(again)
             box.exec()
             if box.clickedButton() is edit:
                 desktop.open_file("config.toml")
+            elif former and box.clickedButton() is former:
+                try:
+                    copies.settings_back()
+                except OSError as why:
+                    QMessageBox.warning(None, "JARVIS", f"前の設定に戻せません: {why}")
             elif box.clickedButton() is not again:
                 return None
 

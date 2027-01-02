@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import sqlite3
 import ssl
 import sys
 import time
@@ -18,6 +17,8 @@ import numpy as np
 
 from . import agenda, commands, downloads, keys, places, services, system, team, weather
 from . import config as settings
+from .backup import copies
+from .backup.daily import Daily
 from .config import (
     AllowConfig,
     Config,
@@ -71,7 +72,7 @@ from .routines.times import length
 from .routines.words import Reader
 from .routines.world import Around
 from .server import Server
-from .store import open_store
+from .store import Store
 from .voice.listener import Listener, Mode, SpeechToText
 from .voice.mouth import Studio
 from .voice.reference import Reference
@@ -166,6 +167,7 @@ class App:
             config, self._own_voice, self._bus, lambda text: self._screen.note(text, passing=True)
         )
         self._mouth = self._studio.mouth
+        self._daily = Daily(config.backup, self._tell)
         # The models have to be loaded again, and not only looked after.
         self._ollama_is_new = asyncio.Event()
         self._core: Core
@@ -193,8 +195,11 @@ class App:
 
     async def _start(self, at_end: AsyncExitStack[Any]) -> None:
         config = self._config
-        store = open_store(settings.home() / "data" / "jarvis.db")
+        store, trouble = await asyncio.to_thread(copies.open_memory)
         at_end.callback(store.close)
+        store.complain = self._tell
+        if trouble:
+            self._tell(trouble)
         self._gateway = Gateway(
             Record(store),
             lambda: {sort: Leave(leave) for sort, leave in asdict(self._allow).items()},
@@ -242,6 +247,7 @@ class App:
         self._keep(partial(self._keep_loaded, core, models, pool), "モデルの常駐")
         self._spawn(pool.look_around(), "クラウドの AI の確認")
         self._keep(self.archive.run, "記憶の整理")
+        self._keep(self._daily.run, "毎日の控え")
         if self._with_voice:
             self._keep(self._studio.keep_up, "VOICEVOX の見守り")
             self._keep(self._studio.read, "読み上げ")
@@ -259,7 +265,7 @@ class App:
         self._rack.plug_in()
         self.let_ipad_in(self._config.ipad)
 
-    def _keep_rules(self, store: sqlite3.Connection) -> None:
+    def _keep_rules(self, store: Store) -> None:
         """What is to be done later. It is asked first: 「10分後に電気を消して」 is not about the light now."""
         self._around = Around(
             lambda: self._home, self.computer.apps if ON_WINDOWS else None, self._sky, self._knows_the_place
@@ -299,7 +305,7 @@ class App:
         shown = later_view.shown(self._routines.rules.all, datetime.now())
         self._bus.publish(Panel("later", shown))
 
-    def _remember(self, at_end: AsyncExitStack[Any], store: sqlite3.Connection, models: team.Models) -> None:
+    def _remember(self, at_end: AsyncExitStack[Any], store: Store, models: team.Models) -> None:
         """What JARVIS keeps in mind, and what it can look up on this computer."""
         self.archive = Archive(
             *(store, self._config.memory, settings.home(), self._bus),
@@ -308,11 +314,12 @@ class App:
             busy=lambda: bool(self._core.tasks.active) or self._pool.here.crowded_out,
             may_read=lambda: self._allow.files != Leave.REFUSED,
             start_afresh=lambda: self._core.conversation.start_afresh(),
+            cleared=self._copy_anew,
         )
         at_end.push_async_callback(self.archive.close)
         self._gateway.parts += self.archive.parts
 
-    def _look_around(self, store: sqlite3.Connection) -> None:
+    def _look_around(self, store: Store) -> None:
         """What JARVIS tells by itself, and what it answers if somebody asks how things are."""
         eyes = Eyes(
             lambda: self._home,
@@ -658,6 +665,14 @@ class App:
     def clear_record(self) -> None:
         self._gateway.record.clear()
         self._bus.publish(Recorded())
+        self._copy_anew()
+
+    def _copy_anew(self) -> None:
+        """What was cleared is not to be in the copies either."""
+        with suppress(copies.NoCopy):
+            # At once, for JARVIS may end before there is a new one. What goes wrong is told of then.
+            copies.forget()
+        self._spawn(self._daily.start_over(), "控えの作り直し")
 
     @property
     def house(self) -> House | None:
@@ -693,6 +708,7 @@ class App:
         self.set_later(config.later)
         self.set_suggest(config.suggest)
         self.archive.change(config.memory)
+        self._daily.config = config.backup
 
     def levels(self) -> tuple[float, float]:
         """How loud it is at the microphone and at the loudspeaker just now, in dB. Any thread may ask."""

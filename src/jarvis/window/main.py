@@ -35,6 +35,8 @@ from PySide6.QtWidgets import (
 from .. import autostart, commands, install, system
 from .. import config as settings
 from ..app import App
+from ..backup import copies
+from ..backup.copies import Copy
 from ..config import Config, ConfigError
 from ..core.cloud import PROVIDERS
 from ..core.events import (
@@ -58,6 +60,7 @@ from ..voice.listener import Mode
 from . import desktop, markup
 from .chat import Entry
 from .connect import Connecting
+from .copies import Copying
 from .ipad import Pairing
 from .options import Settings
 from .plugs import Plugging
@@ -125,6 +128,7 @@ class Window(QMainWindow):
         self._pairing: Pairing | None = None
         self._connecting: Connecting | None = None
         self._plugging: Plugging | None = None
+        self._copying: Copying | None = None
         self._ipads = 0
         self._experts = Experts(config.expert.model, ())
         self._first = config.cloud.first
@@ -460,6 +464,43 @@ class Window(QMainWindow):
         dialog.setModal(True)
         dialog.show()
 
+    def open_copies(self) -> None:
+        self._copying = dialog = Copying(self._config, self._worker, self)
+        dialog.changed.connect(self._copies_changed)
+        dialog.wanted.connect(self._go_back_to)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setModal(True)
+        dialog.show()
+
+    def _copies_changed(self, config: Config) -> None:
+        self._config = config
+        self._to_app(lambda app: app.change(config))
+
+    def _go_back_to(self, copy: Copy, memory: bool, setup: bool) -> None:
+        """Ends JARVIS, makes everything as it was in the copy, and starts it again."""
+        if self._copying:
+            self._copying.reject()
+        if self._job and not self._app:
+            self._chat.note("今していることが終わってから、もう一度選んでください。")
+            return
+
+        def over(job: Job) -> None:
+            self._job = None
+            if job.error:
+                self._chat.show_event(Problem(f"控えに戻せません。{job.error}"))
+            else:
+                self._config = settings.load()
+                self._chat.note(f"{copy.called} の控えに戻しました。")
+            if not self._go_on():
+                self.begin()
+
+        def work() -> None:
+            self._side.tell("控えに戻しています…")
+            going_back = partial(copies.take_back, copy, memory=memory, setup=setup)
+            self._job = Job(self._worker, asyncio.to_thread(going_back), over)
+
+        self._after(work)
+
     def _home_changed(self, config: Config) -> None:
         self._config = config
         self._to_app(lambda app: app.connect_home(config.home))
@@ -499,6 +540,8 @@ class Window(QMainWindow):
             self.open_home()
         elif link == markup.PLUGS:
             self.open_plugs()
+        elif link == markup.COPIES:
+            self.open_copies()
         elif link.startswith(markup.SETTINGS):
             self.open_settings(link.removeprefix(markup.SETTINGS))
         elif link.startswith(("https://", "http://")):
@@ -548,6 +591,7 @@ class Window(QMainWindow):
         menu.addAction("iPad をつなぐ…", self.open_pairing)
         menu.addAction("家電をつなぐ…", self.open_home)
         menu.addAction("道具を足す…", self.open_plugs)
+        menu.addAction("控えと引っ越し…", self.open_copies)
         menu.addAction("準備と点検…", self._prepare)
         menu.addAction("聞こえ方を確かめる…", lambda: self._go_elsewhere("hear"))
         menu.addSeparator()
@@ -655,5 +699,9 @@ class Window(QMainWindow):
 def _goes_on(before: Config, now: Config) -> bool:
     """Whether JARVIS can take over what was changed without starting again."""
     memory = replace(now.memory, model=before.memory.model)
-    same = replace(before, allow=now.allow, pc=now.pc, later=now.later, suggest=now.suggest, memory=memory)
+    same = replace(
+        *(before,),
+        **{name: getattr(now, name) for name in ("allow", "pc", "later", "suggest", "backup")},
+        memory=memory,
+    )
     return same == now

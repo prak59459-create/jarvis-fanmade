@@ -7,6 +7,7 @@ from datetime import datetime
 
 from ..core.conversation import Turn
 from ..core.events import Source
+from ..store import Store
 from .library import Library, Passage, Sort
 
 # What is not worth keeping: fixed replies, and what was switched. The record of the deeds has that.
@@ -17,7 +18,7 @@ _DAY = 86400.0
 
 
 class Talks:
-    def __init__(self, store: sqlite3.Connection, library: Library) -> None:
+    def __init__(self, store: Store, library: Library) -> None:
         self._store = store
         self._library = library
         # Where the turns of this conversation stand. One may get a second reply.
@@ -26,7 +27,7 @@ class Talks:
     def keep(self, turn: Turn) -> None:
         if turn.source not in _WORTH_KEEPING or turn.hushed:
             return
-        with self._store as store:
+        with self._store.beside() as store:
             row = store.execute(
                 "INSERT OR REPLACE INTO turns (id, at, user, reply, private, outside)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -35,7 +36,7 @@ class Talks:
                     *(turn.private, turn.outside or turn.looked_up),
                 ),
             )
-        self._rows[turn.id] = row.lastrowid or 0
+            self._rows[turn.id] = row.lastrowid or 0
 
     def going_on(self) -> list[Turn]:
         """The turns that have not been put away yet, the oldest first."""

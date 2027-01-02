@@ -5,7 +5,6 @@ the mind that is asked before somebody answers.
 """
 
 import re
-import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -19,6 +18,7 @@ from ..core.conversation import Turn
 from ..core.hands import CannotDo, Deed, Done, Leave, Tool
 from ..core.instant import Work
 from ..core.mind import Known
+from ..store import Store
 from . import letters, words
 from .history import History
 from .learning import SECRET
@@ -70,11 +70,12 @@ class Memory:
 
     def __init__(
         self,
-        store: sqlite3.Connection,
+        store: Store,
         library: Library,
         meaning: Meaning,
         *,
         changed: Callable[[], None] = lambda: None,
+        cleared: Callable[[], None] = lambda: None,
         start_afresh: Callable[[], None] = lambda: None,
         may_quote: Callable[[], bool] = lambda: True,
     ) -> None:
@@ -85,6 +86,8 @@ class Memory:
         self._library = library
         self._meaning = meaning
         self._changed = changed
+        # Everything of a kind is gone for good, so it must not be anywhere else either.
+        self._cleared = cleared
         # Lets the conversation begin anew
         self._start_afresh = start_afresh
         # Whether the documents may be read
@@ -413,11 +416,13 @@ class Memory:
             self._store.commit()
             self._start_afresh()
             self._changed()
+            self._cleared()
             return Done("全部忘れました。")
 
         count = len(self.notes.all)
         question = f"覚えていること{count}件と、これまでに話したことの記録を、全部消してもよろしいですか。"
-        return Deed("全部忘れる", do, leave=Leave.ASK, question=f"{question}元には戻せません。", hushed=True)
+        sure = "毎日の控えからも消すので、元には戻せません。"
+        return Deed("全部忘れる", do, leave=Leave.ASK, question=f"{question}{sure}", hushed=True)
 
     def drop_request(self, number: int) -> None:
         """Forgets one thing that was asked, and what was found out about it."""
@@ -430,6 +435,7 @@ class Memory:
         self.history.drop_all()
         self._library.drop_all(Sort.RESEARCH)
         self._changed()
+        self._cleared()
 
     def _about(self, topic: str) -> list[Note]:
         return [note for note in self.notes.all if letters.share(topic, note.text) >= _ABOUT_IT]

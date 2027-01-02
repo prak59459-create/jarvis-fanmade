@@ -1,7 +1,6 @@
 """What JARVIS keeps in mind for good, and when it makes use of it."""
 
 import asyncio
-import sqlite3
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -27,11 +26,11 @@ from jarvis.memory.meaning import Meaning
 from jarvis.memory.memory import Memory
 from jarvis.memory.notes import Kind, Notes
 from jarvis.memory.notes import Source as From
-from jarvis.store import open_store
+from jarvis.store import Store, open_store
 
 
 @pytest.fixture
-def store(home: Path) -> Iterator[sqlite3.Connection]:
+def store(home: Path) -> Iterator[Store]:
     store = open_store(home / "data" / "jarvis.db")
     yield store
     store.close()
@@ -43,14 +42,14 @@ def meant() -> Meant:
 
 
 @pytest.fixture
-def library(store: sqlite3.Connection, meant: Meant) -> Library:
+def library(store: Store, meant: Meant) -> Library:
     return Library(store, meant)
 
 
 class World:
     """The memory as one of the hands of JARVIS."""
 
-    def __init__(self, store: sqlite3.Connection, library: Library, meant: Meant) -> None:
+    def __init__(self, store: Store, library: Library, meant: Meant) -> None:
         self.fresh = self.news = 0
         self.memory = Memory(
             store, library, meant, changed=self._changed, start_afresh=lambda: setattr(self, "fresh", 1)
@@ -87,7 +86,7 @@ class World:
 
 
 @pytest.fixture
-def world(store: sqlite3.Connection, library: Library, meant: Meant) -> World:
+def world(store: Store, library: Library, meant: Meant) -> World:
     return World(store, library, meant)
 
 
@@ -100,7 +99,7 @@ def turn(user: str, reply: str, *, ago: float = 0, source: Source = Source.EXPER
 # What the user wants kept in mind
 
 
-async def test_what_is_told_stays(world: World, store: sqlite3.Connection) -> None:
+async def test_what_is_told_stays(world: World, store: Store) -> None:
     assert await world.say("私の誕生日は5月3日って覚えておいて") == "誕生日は5月3日、と覚えました。"
     assert await world.say("コーヒーはブラックが好きだから覚えておいて")
     assert Notes(store).all == world.memory.notes.all
@@ -302,7 +301,7 @@ async def test_without_the_model_the_words_have_to_do(world: World, meant: Meant
     assert [fact.partition("（")[0] for fact in known.facts] == ["猫の名前はモモ"]
 
 
-async def test_a_changed_note_means_something_else(world: World, store: sqlite3.Connection) -> None:
+async def test_a_changed_note_means_something_else(world: World, store: Store) -> None:
     await world.say("猫の名前はモモって覚えておいて")
     assert await world.memory.complete() and not await world.memory.complete()
     await world.say("猫の名前はソラって覚えておいて")
@@ -355,7 +354,7 @@ def test_what_is_not_worth_keeping(world: World) -> None:
     assert not talks.going_on()
 
 
-def test_a_talk_goes_on_after_a_new_start(world: World, store: sqlite3.Connection, library: Library) -> None:
+def test_a_talk_goes_on_after_a_new_start(world: World, store: Store, library: Library) -> None:
     talks = world.memory.talks
     talks.keep(turn("古い話", "はい。", ago=7200, private=True))
     talks.keep(turn("新しい話", "ええ。", ago=60, private=True))
@@ -505,7 +504,7 @@ async def test_a_late_answer_holds_up_one_question_only(
         await meaning.close()
 
 
-def test_notes_are_short_and_none_is_there_twice(store: sqlite3.Connection) -> None:
+def test_notes_are_short_and_none_is_there_twice(store: Store) -> None:
     notes = Notes(store)
     first = notes.add("  猫の\n名前は  モモ ")
     assert first.text == "猫の 名前は モモ" and first.source is From.SAID
@@ -538,7 +537,7 @@ async def test_what_is_written_down(world: World) -> None:
     assert {entry.what for entry, _ in world.gateway.latest()} == {"覚える", "忘れる"}
 
 
-async def test_what_is_kept_is_corrected(world: World, store: sqlite3.Connection) -> None:
+async def test_what_is_kept_is_corrected(world: World, store: Store) -> None:
     await world.write("妹の誕生日は5月3日")
     await world.write("駐車場は3番")
     first = world.memory.notes.all[0]

@@ -22,6 +22,10 @@ def main() -> None:
     try:
         if not args.command and not args.console:
             sys.exit(_open_window(args))
+        if args.command == "backup":
+            from .backup import terminal as backup
+
+            sys.exit(0 if backup.choose(args.wish, args.what, setup=args.settings) else 1)
         settings = config.load()
         match args.command:
             case "setup":
@@ -71,7 +75,9 @@ def main() -> None:
                     done = asyncio.run(register.ask_for(PROVIDERS[args.service]))
             case _:
                 from .app import App
+                from .backup import copies
 
+                copies.keep_settings()
                 with autostart.only_one(config.home() / "data"):
                     asyncio.run(App(settings, voice=not args.text, standby=args.standby).run())
                 done = True
@@ -153,6 +159,22 @@ def _arguments() -> argparse.Namespace:
         help="アドレスかコマンドか JSON のファイル（add）、名前と、その後に決めること（ほか）",
     )
     mcp.add_argument("--name", default="", metavar="名前", help="足すときに付ける名前（add の前に書く）")
+    backup = commands.add_parser("backup", help="記憶と設定の控えを作る・見る・戻す・ほかのパソコンに移す")
+    backup.add_argument(
+        "wish",
+        nargs="?",
+        choices=("now", "restore", "settings", "drop", "save", "load", "also", "on", "off"),
+        metavar="now/restore/settings/drop/save/load/also/on/off",
+        help="作る・戻す・前の設定に戻す・消す・書き出す・読み込む・ほかの場所にも置く・毎日作る・作らない。"
+        "省くと一覧を表示",
+    )
+    backup.add_argument(
+        "what",
+        nargs="*",
+        metavar="値",
+        help="番号（restore・drop）、ファイル（save・load）、フォルダ（also）",
+    )
+    backup.add_argument("--settings", action="store_true", help="restore で、記憶だけでなく設定も戻す")
     bench = commands.add_parser("bench", help="速さとメモリ使用量を測る")
     bench.add_argument(
         "--soak", type=float, default=0, metavar="分", help="続けて動かしてメモリの増え方も測る"

@@ -15,7 +15,7 @@ import httpx
 import psutil
 
 from . import config as settings
-from . import downloads, moving, services, team
+from . import disk, downloads, moving, services, team
 from .config import Config
 from .core import instant
 from .core.model import ModelError
@@ -75,7 +75,7 @@ def trouble(place: Path, *, needs_room: bool = True) -> str:
 def leave(place: str) -> None:
     """The big files are to go to another folder. What is in this one has to be carried there."""
     _left().parent.mkdir(exist_ok=True)
-    _left().write_text(json.dumps(list(dict.fromkeys((place, *_left_places())))), encoding="utf-8")
+    disk.write(_left(), json.dumps(list(dict.fromkeys((place, *_left_places())))))
 
 
 def _left() -> Path:
